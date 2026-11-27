@@ -41,6 +41,11 @@ void visitHdAssetFiles(const ProjectPaths& paths,
 // Windows-normalized physical path, shared by the DX inventory and its disk snapshot.
 uint64_t dxFileSignature(const std::string& path, uintmax_t size, int64_t mtime);
 struct AssetChoiceInfo { std::string uuid, name, path, type, source, searchText; };
+struct AtlasAnimationGroup {
+    std::string name;
+    std::vector<std::string> frames;
+    bool duplicateIndices = false;
+};
 std::string creatorAssetType(const ordered_json& meta, const fs::path& file);
 
 struct SpriteMeta {
@@ -118,6 +123,7 @@ public:
     const SpriteMeta* resolveSpriteFrame(const std::string& uuid) const;
     // 图集 uuid + 帧名 → SpriteFrame 子资源（对应 uuid_index.resolve_atlas_frame）
     const SpriteMeta* resolveAtlasFrame(const std::string& atlasUuid, const std::string& name) const;
+    std::vector<AtlasAnimationGroup> atlasAnimationGroups(const std::string& atlasUuid) const;
     // uuid → 贴图 .png 路径（对应 uuid_index.resolve_texture_path）
     std::string resolveTexturePath(const std::string& uuid) const;
 

@@ -1423,6 +1423,7 @@ std::vector<Property> properties(const ordered_json& o, PropertyList list, bool 
     }
     applyDisplayOrder(t, out, list);
     if (t == "cc.Button") dxbutton::addProperties(out, dxProject);
+    if (dxbutton::hasHoverAnimation(t)) dxbutton::addHoverAnimationProperties(out, dxProject);
     return out;
 }
 Property propertyFor(const ordered_json& o, const std::string& key, bool dxProject) {
@@ -1437,7 +1438,9 @@ Property propertyFor(const ordered_json& o, const std::string& key, bool dxProje
             std::find(p.aliases.begin(), p.aliases.end(), key) != p.aliases.end()) return p;
     Property p; p.name = p.key = key; p.label = cleanLabel(key);
     if (o.contains(key)) p.fallback = o[key];
-    p.readOnly = (!dxProject && objectType(o) == "cc.Button" && dxbutton::ownsField(key)) ||
+    const auto type = objectType(o);
+    p.readOnly = (!dxProject && ((type == "cc.Button" && dxbutton::ownsField(key)) ||
+                 (dxbutton::hasHoverAnimation(type) && dxbutton::hoverAnimationField(key)))) ||
                  (isInternalField(key) && key != "_name" && key != "_enabled") ||
                  (!dxProject && key == kBackgroundBlurKey && objectType(o) == kSpriteExtType);
     applyExtraTooltip(objectType(o), p);
@@ -1567,12 +1570,14 @@ bool EditDocument::isDxProject() const {
 std::vector<Property> EditDocument::listProperties(int id, PropertyList list) const {
     if (!validObject(id)) return {};
     const auto& object = doc.arr[id];
-    return properties(object, list, (objectType(object) == kSpriteExtType || objectType(object) == "cc.Button") && isDxProject());
+    const auto type = objectType(object);
+    return properties(object, list, (type == kSpriteExtType || dxbutton::hasHoverAnimation(type)) && isDxProject());
 }
 Property EditDocument::describeProperty(int id, const std::string& key) const {
     if (!validObject(id)) return {};
     const auto& object = doc.arr[id];
-    return propertyFor(object, key, (objectType(object) == kSpriteExtType || objectType(object) == "cc.Button") && isDxProject());
+    const auto type = objectType(object);
+    return propertyFor(object, key, (type == kSpriteExtType || dxbutton::hasHoverAnimation(type)) && isDxProject());
 }
 void EditDocument::setUntitledPrefabDirectory(const fs::path& dir) {
     untitledPrefabDirectory_ = dir;

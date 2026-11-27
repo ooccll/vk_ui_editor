@@ -732,6 +732,7 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
     else if (op == "window-position") ImGui::SetWindowPos(action.value("name", "").c_str(),
         ImVec2(action.value("x", 0.0f), action.value("y", 0.0f)));
     else if (op == "wait") Sleep(std::min(action.value("ms", 0u), 5000u));
+    else if (op == "frame-delta") ImGui::GetIO().DeltaTime = std::max(0.001f, action.value("seconds", 0.001f));
     else if (op == "tree-checkpoint") {
         const auto imageHash=testImageHash(st);
         details["tree"] = nodeTreeTestState(app, st);

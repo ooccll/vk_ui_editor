@@ -20,7 +20,25 @@ struct PreviewFitBounds {
     NodeScreenRect bounds;
 };
 
+struct HoverFramePlayback {
+    struct Control {
+        int owner = -1, target = -1;
+        int playCount = 1;
+        double speed = 1;
+        std::vector<std::string> frames;
+        std::string hoverSprite;
+        inspector::polygon::Outline hitPolygon;
+    };
+    std::vector<Control> controls;
+    std::weak_ptr<inspector::EditDocument> document;
+    std::weak_ptr<const pr::AssetIndex> index;
+    uint64_t revision = 0;
+    int hovered = -1;
+    double started = 0;
+};
+
 struct PreviewState {
+    HoverFramePlayback hoverFrames;
     // 仅明确打开操作重新请求摘要；普通重绘共享缺失告警基准。
     bool openSummaryPending = true;
     std::string loggedDocumentId;

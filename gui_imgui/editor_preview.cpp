@@ -8,6 +8,7 @@
 #include "editor_search.h"
 #include "editor_index_jobs.h"
 #include "background_blur.h"
+#include "dx_button.h"
 
 namespace editor {
 
@@ -1021,6 +1022,33 @@ bool publishPreviewFrame(Application& app, WorkspaceState& st, PreviewRenderFram
 
 } // namespace
 
+static bool redrawPreparedPreview(Application& app, WorkspaceState& st, const GpuPreview::View& view,
+                                  std::string& error) {
+    auto& preview = st.preview;
+    const auto started = std::chrono::steady_clock::now();
+    pr::Image previous;
+    if (!preview.gpuFrame) {
+        // CPU 模式的缩放视口和整图导出共用同一棵树，lastImage 始终保留完整设计画布。
+        pr::RenderStats stats;
+        pr::Image fresh;
+        if (!pr::renderPreview(preview.previewTree->root, *preview.visualProbeIndex, *preview.visualProbeAtlas,
+                               preview.previewRenderOptions, fresh, stats, error)) return false;
+        previous = std::move(preview.lastImage);
+        preview.lastImage = std::move(fresh);
+    }
+    if (!drawPreviewView(app, st, view, error)) {
+        if (!preview.gpuFrame) preview.lastImage = std::move(previous);
+        return false;
+    }
+    preview.previewPixelsStale = preview.gpuFrame;
+    // 这一帧只换了像素，已采集的布局声明和来源仍适用。
+    if (preview.layoutSources.captured && preview.layoutSources.frameSerial == preview.frameSerial)
+        ++preview.layoutSources.frameSerial;
+    ++preview.frameSerial;
+    preview.previewCpuMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    return true;
+}
+
 static bool refreshPreparedPreview(Application& app, WorkspaceState& st) {
     auto& preview = st.preview;
     if (preview.previewInvalidated || st.editDocument->revision != preview.renderedRevision ||
@@ -1029,25 +1057,162 @@ static bool refreshPreparedPreview(Application& app, WorkspaceState& st) {
     if (!st.playback.sfxPixelsDirty) return true;
     if (st.playback.sfxDevForceAll || !preview.visualProbeIndex || !preview.visualProbeAtlas) return false;
     pr::ProfScope timer("gui.redrawSfxPixels");
-    const auto started = std::chrono::steady_clock::now();
     configureSfxRenderOptions(st, preview.previewRenderOptions, st.playback.sfxSelectedId);
-    const auto view = displayedPreviewRect(preview);
     std::string error;
-    if (!preview.gpuFrame) {
-        // CPU 模式的缩放视口和整图导出共用同一棵树，lastImage 始终保留完整设计画布。
-        pr::RenderStats stats;
-        if (!pr::renderPreview(preview.previewTree->root, *preview.visualProbeIndex, *preview.visualProbeAtlas,
-                               preview.previewRenderOptions, preview.lastImage, stats, error)) return false;
-    }
-    if (!drawPreviewView(app, st, view, error)) return false;
-    preview.previewPixelsStale = preview.gpuFrame;
-    // 这一帧只换了像素，已采集的布局声明和来源仍适用。
-    if (preview.layoutSources.captured && preview.layoutSources.frameSerial == preview.frameSerial)
-        ++preview.layoutSources.frameSerial;
-    ++preview.frameSerial;
-    preview.previewCpuMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    if (!redrawPreparedPreview(app, st, displayedPreviewRect(preview), error)) return false;
     st.playback.sfxPixelsDirty = false;
     return true;
+}
+
+static void collectHoverFrameControls(HoverFramePlayback& playback, pr::PrefabTree& tree, const pr::AssetIndex& index) {
+    using namespace inspector::dxbutton;
+    std::map<std::string, std::vector<pr::AtlasAnimationGroup>> atlases;
+    const auto hasSpriteFrame = [](pr::Node* node) {
+        const auto* sprite = node->sprite();
+        return sprite && !pr::strOr(pr::member(pr::member(sprite->json(), "_spriteFrame"), "__uuid__"), "").empty();
+    };
+    const auto visit = [&](const auto& visit, pr::Node& node) -> void {
+        for (const auto& component : node.comps) {
+            if (!hasHoverAnimation(component.type) || !component.enabled()) continue;
+            const auto& data = component.json();
+            if (pr::member(data, hoverAnimationEnabled) != true ||
+                pr::firstNonNull(data, "_N$interactable", "interactable") == false) continue;
+            const auto uuid = pr::strOr(pr::member(pr::member(data, hoverAnimationAtlas), "__uuid__"), "");
+            const auto name = pr::strOr(pr::member(data, hoverAnimationGroup), "");
+            if (uuid.empty() || name.empty()) continue;
+            auto [atlas, added] = atlases.try_emplace(uuid);
+            if (added) atlas->second = index.atlasAnimationGroups(uuid);
+            const auto& groups = atlas->second;
+            const auto group = std::find_if(groups.begin(), groups.end(), [&](const auto& entry) {
+                return entry.name == name && !entry.duplicateIndices;
+            });
+            if (group == groups.end()) continue;
+
+            HoverFramePlayback::Control control;
+            control.owner = node.idx;
+            const auto target = tree.byIdx.find(::refId(pr::firstNonNull(data, "_N$target", "target")));
+            control.target = target != tree.byIdx.end() && target->second->sprite() &&
+                (component.type == "cc.Toggle" || !hasSpriteFrame(&node)) ? target->first : node.idx;
+            const auto& count = pr::member(data, hoverAnimationCount);
+            if (!count.is_null()) {
+                if (!count.is_number()) continue;
+                const auto repeats = count.get<double>();
+                if (repeats < INT32_MIN || repeats > INT32_MAX || std::trunc(repeats) != repeats) continue;
+                control.playCount = static_cast<int>(repeats);
+            }
+            const auto& speedValue = pr::member(data, hoverAnimationSpeed);
+            if (!speedValue.is_null() && !speedValue.is_number()) continue;
+            const double speed = pr::numOr(speedValue, 1);
+            if (speed < std::numeric_limits<float>::denorm_min() || speed > std::numeric_limits<float>::max()) continue;
+            control.speed = static_cast<float>(speed);
+            control.frames = group->frames;
+
+            if (pr::firstNonNull(data, "_N$transition", "transition") == 2) {
+                const bool checked = component.type == "cc.Toggle" &&
+                    pr::firstNonNull(data, "_N$enableCheckedSprites", "enableCheckedSprites") == true &&
+                    pr::firstNonNull(data, "_N$isChecked", "isChecked") != false;
+                const auto& sprite = checked ? pr::firstNonNull(data, "_N$checkedHoverSprite", "checkedHoverSprite")
+                                             : pr::firstNonNull(data, "_N$hoverSprite", "hoverSprite");
+                auto hover = pr::strOr(pr::member(sprite, "__uuid__"), "");
+                if (index.resolveSpriteFrame(hover)) control.hoverSprite = std::move(hover);
+            }
+            if (component.type == "cc.Button" && pr::member(data, "buttonHitPolygonEnabled") == true) {
+                try {
+                    control.hitPolygon = inspector::polygon::read(pr::strOr(pr::member(data, "buttonHitPolygon"), ""));
+                } catch (const std::exception&) {
+                    // A missing or invalid polygon leaves the normal rectangular hit area.
+                }
+            }
+            playback.controls.push_back(std::move(control));
+        }
+        for (auto* child : node.children) visit(visit, *child);
+    };
+    visit(visit, *tree.root);
+}
+
+static bool hitsHoverFrameControl(const pr::Node& node, const pr::RenderOptions& options,
+                                 const inspector::polygon::Outline& outline, double x, double y) {
+    for (auto* n = &node; n; n = n->parent) {
+        if (options.hiddenNodes.count(n->idx) || (!n->active && !options.forcedVisibleNodes.count(n->idx)) ||
+            n->opacity <= 0) return false;
+    }
+    const double det = node.linA * node.linD - node.linB * node.linC;
+    if (std::abs(det) < 1e-12 || node.width <= 0 || node.height <= 0) return false;
+    x -= node.worldAnchorX;
+    y -= node.worldAnchorY;
+    const double u = (node.linD * x - node.linC * y) / det / node.width + node.anchorX;
+    const double v = (node.linA * y - node.linB * x) / det / node.height + node.anchorY;
+    if (outline.empty()) return u >= 0 && u <= 1 && v >= 0 && v <= 1;
+    const inspector::polygon::Point point{u, v};
+    bool inside = false;
+    for (size_t i = 0, j = outline.size() - 1; i < outline.size(); j = i++) {
+        const auto a = outline[j], b = outline[i];
+        if (inspector::polygon::turn(a, b, point) == 0 &&
+            u >= std::min(a.x, b.x) && u <= std::max(a.x, b.x) &&
+            v >= std::min(a.y, b.y) && v <= std::max(a.y, b.y)) return true;
+        if ((a.y > v) != (b.y > v) && u < a.x + (b.x - a.x) * (v - a.y) / (b.y - a.y)) inside = !inside;
+    }
+    return inside;
+}
+
+void updateHoverFrameAnimation(Application& app, WorkspaceState& st, const ImVec2* mouse,
+                               const GpuPreview::View& view) {
+    auto& preview = st.preview;
+    if (!st.hdProject || preview.previewInvalidated || preview.renderedRevision != st.editDocument->revision ||
+        !preview.previewTree || !preview.previewTree->root || !preview.visualProbeIndex || !preview.visualProbeAtlas)
+        return;
+
+    auto& playback = preview.hoverFrames;
+    auto& tree = *preview.previewTree;
+    auto& options = preview.previewRenderOptions;
+    int hovered = -1;
+    if (mouse && options.sprites) {
+        if (playback.document.lock() != st.editDocument || playback.revision != st.editDocument->revision ||
+            playback.index.lock() != preview.visualProbeIndex) {
+            playback = {};
+            playback.document = st.editDocument;
+            playback.index = preview.visualProbeIndex;
+            playback.revision = st.editDocument->revision;
+            collectHoverFrameControls(playback, tree, *preview.visualProbeIndex);
+        }
+        for (int i = int(playback.controls.size()) - 1; i >= 0; --i) {
+            const auto& control = playback.controls[i];
+            const auto node = tree.byIdx.find(control.owner);
+            if (node != tree.byIdx.end() && hitsHoverFrameControl(*node->second, options, control.hitPolygon,
+                    mouse->x / options.scale, (preview.imgH - mouse->y) / options.scale)) {
+                hovered = i;
+                break;
+            }
+        }
+    }
+    const double now = ImGui::GetTime();
+    if (hovered != playback.hovered) {
+        playback.hovered = hovered;
+        playback.started = now;
+    }
+
+    pr::RenderOptions::SpriteFrameOverride next;
+    if (hovered >= 0) {
+        const auto& control = playback.controls[hovered];
+        const double frame = std::floor((now - playback.started) * 30 * control.speed);
+        const double frames = double(control.frames.size());
+        const auto& uuid = control.playCount > 0 && frame >= frames * control.playCount ? control.hoverSprite
+            : control.frames[size_t(std::fmod(frame, frames))];
+        const auto target = tree.byIdx.find(control.target);
+        if (target != tree.byIdx.end() && !uuid.empty()) next = {target->second, uuid};
+    }
+
+    auto& current = options.previewSpriteFrame;
+    if (next.node == current.node && next.uuid == current.uuid) return;
+    auto previous = std::exchange(current, std::move(next));
+    std::string error;
+    const auto region = view.width > 0 ? view : displayedPreviewRect(preview);
+    if (!redrawPreparedPreview(app, st, region, error)) {
+        current = std::move(previous);
+        return;
+    }
+    preview.visualBounds.clear();
+    preview.hasBackgroundBlur = pr::backgroundBlurCount(*tree.root, options) > 0;
 }
 
 bool refreshCurrentPreview(Application& app, WorkspaceState& st) {
@@ -1093,7 +1258,8 @@ bool renderPrefab(Application& app, WorkspaceState& st, const std::string& reque
     if (!st.reference.references.nodes.empty()) st.reference.references.owner = frame.next;
     const bool hasBlur = st.hdProject && pr::backgroundBlurCount(*frame.tree->root, frame.ro);
     // A lower-layer edit can change glass pixels outside the edited node's dirty rectangle.
-    if (st.preview.hasBackgroundBlur || hasBlur) allowIncremental = false;
+    if (st.preview.hasBackgroundBlur || hasBlur || st.preview.previewRenderOptions.previewSpriteFrame.node)
+        allowIncremental = false;
     st.preview.previewRenderOptions = frame.ro;
     calculatePreviewDirtyRegion(app, st, frame, allowIncremental);
     if (!renderPreviewFrame(app, st, frame)) return false;

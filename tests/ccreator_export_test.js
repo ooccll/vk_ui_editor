@@ -176,7 +176,9 @@ function dxBackgroundBlurRegression() {
   fs.mkdirSync(decoded, {recursive: true});
   const core = 'packages/creator-luacpp-support/core';
   copyDirectory(path.join(dxProject, core, 'parser'), path.join(project, core, 'parser'));
-  for (const relative of [core + '/Project.js', core + '/ProjectPaths.js',
+  const hoverDependencies = fs.existsSync(path.join(dxProject, core, 'parser/HoverFrameAnim.js'))
+    ? ['packages/_common/lib/atlas-animation-groups.js'] : [];
+  for (const relative of [core + '/Project.js', core + '/ProjectPaths.js', ...hoverDependencies,
     'packages/creator-luacpp-support/bin/flatc.exe', 'packages/creator-luacpp-support/CreatorReader.fbs',
     'packages/localization-editor/binding.js', 'packages/localization-editor/tables.js',
     'packages/font-scheme-editor/lib/catalog.js']) {

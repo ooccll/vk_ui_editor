@@ -1,5 +1,7 @@
 // asset_index.cpp — UUID → 资源索引（对应 uuid_index.py 与 core.detect_paths）
 #include "asset_index.h"
+
+#include <charconv>
 #include "json_util.h"
 #include "prof.h"
 
@@ -1231,6 +1233,50 @@ std::string AssetIndex::resolveAtlasPath(const std::string& uuid) const {
 const SpriteMeta* AssetIndex::resolveSpriteFrame(const std::string& uuid) const {
     const auto* entry = lookup(uuid);
     return entry && entry->isSprite ? &entry->sprite : nullptr;
+}
+
+std::vector<AtlasAnimationGroup> AssetIndex::atlasAnimationGroups(const std::string& atlasUuid) const {
+    if (!paths_.isHd || atlasUuid.empty()) return {};
+    const auto atlas = resolveAtlasPath(atlasUuid);
+    if (toLower(u8path(atlas).extension().u8string()) != ".plist") return {};
+    const auto source = dxSources_.find(pathKey(u8path(atlas + ".meta")));
+    if (source == dxSources_.end()) return {};
+
+    // Match Creator's atlas-animation-groups.js: a numeric suffix before an optional extension.
+    const auto split = [](std::string_view name, uint64_t& index) -> size_t {
+        const auto underscore = name.rfind('_');
+        if (underscore == 0 || underscore == name.npos || underscore + 1 == name.size()) return name.npos;
+        const auto end = name.data() + name.size();
+        const auto result = std::from_chars(name.data() + underscore + 1, end, index);
+        if (result.ec != std::errc{} || result.ptr != end || index > 9007199254740991ULL) return name.npos;
+        return underscore;
+    };
+    std::map<std::string, std::vector<std::pair<uint64_t, std::string>>> groups;
+    for (const auto& [uuid, entry] : source->second->entries) {
+        if (!entry.isSprite || lookup(uuid) != &entry) continue;
+        const std::string_view name = entry.sprite.sprite;
+        uint64_t index = 0;
+        auto prefix = split(name, index);
+        if (prefix == name.npos) {
+            const auto dot = name.rfind('.');
+            if (dot != name.npos && dot + 1 < name.size() && name.find('/', dot) == name.npos)
+                prefix = split(name.substr(0, dot), index);
+        }
+        if (prefix != name.npos) groups[std::string(name.substr(0, prefix))].emplace_back(index, uuid);
+    }
+
+    std::vector<AtlasAnimationGroup> result;
+    result.reserve(groups.size());
+    for (auto& [name, frames] : groups) {
+        std::sort(frames.begin(), frames.end());
+        AtlasAnimationGroup group{name, {}, false};
+        for (size_t i = 0; i < frames.size(); ++i) {
+            if (i > 0 && frames[i - 1].first == frames[i].first) group.duplicateIndices = true;
+            group.frames.push_back(std::move(frames[i].second));
+        }
+        result.push_back(std::move(group));
+    }
+    return result;
 }
 
 const SpriteMeta* AssetIndex::resolveAtlasFrame(const std::string& atlasUuid,

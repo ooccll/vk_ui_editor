@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import re
 import math
+import plistlib
 from PIL import Image, ImageDraw
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -213,6 +214,102 @@ def test_polygon():
     assert 3<=len(json.loads(json.loads(after)[2]["buttonHitPolygon"]))<=50
 
 
+def test_hover_animation():
+    atlas_uuid = "c9f17993-54fb-4b75-a7e4-10fc4500c0d7"
+    texture_uuid = "168e888e-4a5c-4710-87c5-c92069bcc327"
+    atlas = ui.PROJECT / "assets/UIAtlas/Hover"
+    atlas.parent.mkdir()
+    frames, sub_metas = {}, {}
+    colors = ((0, 255, 0), (255, 0, 0), (0, 0, 255), (255, 255, 0))
+    image = Image.new("RGBA", (64, 16))
+    for i, (name, color) in enumerate(zip(("Glow_10.png", "Glow_2.png", "Normal.png", "Hover.png"), colors)):
+        image.paste(color + (255,), (16*i, 0, 16*(i+1), 16))
+        frames[name] = {"frame": f"{{{{{16*i},0}},{{16,16}}}}", "offset": "{0,0}", "rotated": False,
+                        "sourceColorRect": "{{0,0},{16,16}}", "sourceSize": "{16,16}"}
+        sub_metas[name] = {"uuid": f"a194ad0f-1b1a-4ee2-9b4a-b61a9b36509{i}", "importer": "sprite-frame",
+                           "trimX": 16*i, "trimY": 0, "width": 16, "height": 16,
+                           "rawWidth": 16, "rawHeight": 16, "rawTextureUuid": texture_uuid}
+    image.save(atlas.with_suffix(".png"))
+    atlas.with_suffix(".png.meta").write_text(json.dumps({"uuid": texture_uuid, "importer": "texture"}), "utf-8")
+    atlas.with_suffix(".plist").write_bytes(plistlib.dumps({
+        "frames": frames, "metadata": {"format": 2, "size": "{64,16}", "textureFileName": "Hover.png"}}))
+    atlas.with_suffix(".plist.meta").write_text(json.dumps({
+        "uuid": atlas_uuid, "importer": "sprite-atlas", "type": "Texture Packer",
+        "rawTextureUuid": texture_uuid, "subMetas": sub_metas}), "utf-8")
+
+    def frame_ref(name):
+        return {"__uuid__": sub_metas[name]["uuid"]}
+
+    for kind, backend in (("Button", "gpu"), ("Toggle", "cpu")):
+        button = {"__type__": "cc." + kind, "node": ui.ref(1), "_enabled": True,
+                  "_N$interactable": True, "transition": 2, "clickEvents": [], "checkEvents": []}
+        data = [{"__type__": "cc.Prefab", "data": ui.ref(1)}, ui.node(kind, components=(2,)), button]
+        if kind == "Button":
+            button.update({"_N$target": ui.ref(3), "hoverSprite": frame_ref("Hover.png")})
+            data[1]["_children"] = [ui.ref(3)]
+            data += [ui.node("Background", parent=1, components=(4,)),
+                     {"__type__": "cc.Sprite", "node": ui.ref(3), "_enabled": True,
+                      "_spriteFrame": frame_ref("Normal.png"), "_isTrimmedMode": True}]
+        elif NATIVE:
+            button["_N$normalSprite"] = frame_ref("Normal.png")
+
+        enable, atlas_key, group = ("2:/hoverFrameAnim" + field for field in ("Enabled", "Atlas", "Group"))
+        group_option = group + ":option:Glow (2 帧)"
+        report, before, after = run(kind + "_hover_default", data=data)
+        assert enable in report["controls"] and atlas_key not in report["controls"] and before == after
+        actions = [act(3, "scroll", y=1500)] if kind == "Toggle" else []
+        actions += hover_click(5, enable)
+        if kind == "Toggle":
+            actions.append(act(10, "scroll", y=1500))
+        actions += hover_click(13, atlas_key)
+        actions += hover_click(21, "asset-choice:" + atlas_uuid) + hover_click(29, "reference-confirm")
+        actions += hover_click(37, group) + hover_click(44, group_option)
+        actions += [act(50, "undo"), act(52, "tree-checkpoint"), act(55, "redo")]
+        loops = 1 if kind == "Button" else 0
+        actions += ui.text_edit(60, "2:/hoverFrameAnimPlayCount", str(loops))
+        actions += ui.text_edit(73, "2:/hoverFrameAnimSpeed", "0.05") + [act(84, "save")]
+        report, _, after = run(kind + "_hover_configure", actions, data)
+        reverted = next(e["document"][2] for e in report["events"] if e["op"] == "tree-checkpoint")
+        assert "hoverFrameAnimGroup" not in reverted and reverted["hoverFrameAnimAtlas"] == {"__uuid__": atlas_uuid}
+        data = json.loads(after)
+        saved = data[2]
+        assert saved["hoverFrameAnimEnabled"] and saved["hoverFrameAnimAtlas"] == {"__uuid__": atlas_uuid}
+        assert saved["hoverFrameAnimGroup"] == "Glow" and saved["hoverFrameAnimSpeed"] == .05
+        assert saved.get("hoverFrameAnimPlayCount", 1) == loops
+        if NATIVE:
+            exported = export_binary(data, "hoverFrameAnim")
+            assert exported["frames"] == ["Glow_2.png", "Glow_10.png"] and exported["playCount"] == loops, exported
+            assert abs(exported["speed"] - .05) < 1e-6, exported
+
+        def capture(frame, name):
+            return act(frame, "preview-save", path=str(ui.OUT / (kind + "_" + name + ".png")))
+
+        enter = {"target": "preview-view"}
+        leave = {"target": "preview-view", "x": .05, "y": .05}
+        actions = [act(i, "frame-delta", seconds=.75 if i in (11, 15) else .001) for i in range(32)]
+        actions += [act(4, "hover", **leave), capture(7, "idle"),
+                   act(9, "hover", **enter), capture(10, "first"),
+                   capture(14, "second"), capture(18, "completed"),
+                   act(19, "hover", **leave), capture(21, "left"),
+                   act(23, "hover", **enter), capture(24, "reentered"),
+                   act(25, "set", id=2, path="/_N$interactable", value=False), capture(29, "disabled")]
+        report, before, after = ui.run(EXE, kind + "_hover_play", actions, data=data, frames=32,
+                                      extra=("--preview-renderer", backend))
+        assert before == after
+        assert report["propertyLabels"][group + ":value"] == "Glow (2 帧)"
+        assert report["renderer"] == backend, report["gpuFallback"]
+
+        def pixel(name):
+            with Image.open(ui.OUT / (kind + "_" + name + ".png")) as captured:
+                return captured.getpixel((captured.width // 2, captured.height // 2))[:3]
+
+        observed = {name: pixel(name) for name in ("idle", "first", "second", "completed", "left", "reentered", "disabled")}
+        assert observed["first"] == observed["reentered"] == colors[1], observed
+        assert observed["second"] == colors[0], observed
+        assert observed["completed"] == colors[3 if kind == "Button" else 1], observed
+        assert observed["idle"] == observed["left"] == observed["disabled"] != colors[1], observed
+
+
 def test_combined():
     data=fixture()
     data[2].update(labelTransTarget=ui.ref(3),normalFontSchemeId=7,
@@ -229,8 +326,11 @@ def test_combined():
     ui.PROJECT=ui.OUT/"Tools/CocosCreator/project"
     ui.PREFABS=ui.PROJECT/"assets/Fixtures"
     ui.PREFABS.mkdir(parents=True)
-    report,before,after=run("vk_button",data=fixture())
-    assert before==after and all("2:/"+group+":label" not in report["propertyLabels"] for group in groups)
+    vk = fixture()
+    vk[2].update(hoverFrameAnimEnabled=True, hoverFrameAnimGroup="Glow")
+    report,before,after=run("vk_button",data=vk)
+    assert before==after and all("2:/"+group+":label" not in report["propertyLabels"]
+                                 for group in (*groups, "hoverFrameAnimEnabled", "hoverFrameAnimGroup"))
 
 
 def main():
@@ -238,7 +338,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
     parser.add_argument("--creator-project", type=Path, help="Use this DX project's original exporter and FlatBuffers schema")
-    parser.add_argument("--stage", choices=["label","sfx","tips","polygon"], help="Run one stage of the integration")
+    parser.add_argument("--stage", choices=["label","sfx","tips","polygon","hover"], help="Run one stage of the integration")
     args = parser.parse_args()
     NATIVE = args.creator_project
     EXE = args.exe.resolve()
@@ -271,7 +371,8 @@ def main():
             engine = ui.PROJECT.parent / "engine"
             engine.mkdir()
             (engine / "package.json").write_text('{"version":"2.4.9"}')
-        for name, test in (("label",test_label),("sfx",test_sfx),("tips",test_tips),("polygon",test_polygon)):
+        for name, test in (("label",test_label),("sfx",test_sfx),("tips",test_tips),("polygon",test_polygon),
+                           ("hover",test_hover_animation)):
             if args.stage in (None,name):
                 test()
         if not args.stage:

@@ -1044,6 +1044,15 @@ void drawCanvasContent(Application& app, WorkspaceState& st, CanvasFrame& frame,
         const ImVec2 p0(viewCenter.x + st.canvas.pan.x - w * 0.5f,
                         viewCenter.y + st.canvas.pan.y - h * 0.5f);
         const auto wanted = visiblePreviewRegion(st, frame, p0);
+        if (interactive && st.hdProject) {
+            const ImVec2 mouse((frame.mouse.x - p0.x) / st.canvas.zoom, (frame.mouse.y - p0.y) / st.canvas.zoom);
+            const bool inCanvas = mouse.x >= 0 && mouse.x < st.preview.imgW && mouse.y >= 0 && mouse.y < st.preview.imgH;
+            const bool dragging = st.canvas.moveDrag || st.canvas.guideDragAxis ||
+                ImGui::IsMouseDragging(ImGuiMouseButton_Middle) || ImGui::IsMouseDragging(ImGuiMouseButton_Right);
+            const bool hovering = frame.hovered && !dragging && !frame.inTopRuler && !frame.inLeftRuler &&
+                !frame.inRulerCorner && (!st.canvas.clipToCanvas || inCanvas);
+            updateHoverFrameAnimation(app, st, hovering ? &mouse : nullptr, wanted);
+        }
         if (interactive && wanted.width > 0 && !st.preview.previewInvalidated && st.preview.previewTree &&
             st.preview.visualProbeIndex && st.preview.visualProbeAtlas) {
             std::string error;

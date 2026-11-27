@@ -844,9 +844,14 @@ struct GpuPreview::Impl {
         return draw(quad(rect,0,0,right-left,bottom-top),white.get(),nullptr,parameters,1,0);
     }
     bool nodeSprite(pr::Node& n,MaskState* maskState,double opacity,const Transform& m) {
-        auto* comp=n.sprite(); if (!comp || !options->sprites || n.width<=0 || n.height<=0) return true;
-        auto& data=comp->json(); const auto& ref=pr::member(data,"_spriteFrame");
-        std::string uuid=pr::strOr(pr::member(ref,"__uuid__"),"");
+        auto* comp=n.sprite();
+        const auto& override=options->previewSpriteFrame;
+        const bool hasOverride=override.node==&n;
+        if ((!comp && !hasOverride) || !options->sprites || n.width<=0 || n.height<=0) return true;
+        const ordered_json emptySprite;
+        const auto& data=comp?comp->json():emptySprite;
+        const auto& ref=pr::member(data,"_spriteFrame");
+        const auto uuid=hasOverride?override.uuid:pr::strOr(pr::member(ref,"__uuid__"),"");
         const auto spriteQuad=quad(m,0,0,n.width,n.height);
         if (uuid.empty() || !visible(spriteQuad)) return true;
         const int kind=integer(data,"_type",0);

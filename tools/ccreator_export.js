@@ -198,6 +198,7 @@ function convert(project, prefab, defaults, resources, database) {
   const core = path.join(packages, 'creator-luacpp-support', 'core');
   // The DX parser uses these sibling packages for exported UI properties.
   const parserDependencies = new Set([
+    '_common/lib/atlas-animation-groups.js',
     'button-hit-area/geometry.js',
     'font-scheme-editor/lib/catalog.js',
     'font-scheme-editor/lib/tables.js',

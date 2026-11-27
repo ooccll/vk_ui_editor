@@ -23,8 +23,10 @@ inline int backgroundBlurCount(Node& node, const RenderOptions& options) {
         (node.externalImage && !options.showReferenceImages)) return 0;
     int count = 0;
     auto* sprite = node.sprite();
-    if (sprite && node.width > 0 && node.height > 0 && spriteBackgroundBlur(node) &&
-        !strOr(member(member(sprite->json(), "_spriteFrame"), "__uuid__"), "").empty()) ++count;
+    const auto& override = options.previewSpriteFrame;
+    if (node.width > 0 && node.height > 0 && spriteBackgroundBlur(node) &&
+        (override.node == &node || (sprite &&
+            !strOr(member(member(sprite->json(), "_spriteFrame"), "__uuid__"), "").empty()))) ++count;
     for (auto* child : node.children) count += backgroundBlurCount(*child, options);
     if (options.lua) for (const auto& child : node.dynamicChildren)
         if (child.node) count += backgroundBlurCount(*child.node, options);

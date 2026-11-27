@@ -863,6 +863,7 @@ static void activateWorkspace(Application& app, WorkspaceState& old, uint64_t id
     auto* next = workspaceById(app, id);
     if (!next || next == &old) return;
     old.playback.animationLastTick=next->playback.animationLastTick=std::chrono::steady_clock::now();
+    old.preview.hoverFrames.hovered = -1;
     old.panels.ensureTreeSelectionVisibleFrames = 0;
     finishMoveDrag(old);
     finishGuideDrag(app, old);

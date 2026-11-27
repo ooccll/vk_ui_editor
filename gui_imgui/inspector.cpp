@@ -3032,6 +3032,36 @@ void Inspector::drawDxTargetLabel(int id, int depth, const Property& p) {
     }
 }
 
+void Inspector::drawDxHoverAnimation(int id, int depth, const std::vector<Property>& fields) {
+    const auto& component = document_->doc.arr[id];
+    const auto& atlas = pr::member(component, dxbutton::hoverAnimationAtlas);
+    const auto uuid = pr::strOr(pr::member(atlas, "__uuid__"), "");
+    const auto index = displayIndex_.lock();
+    if (hoverAnimationAtlas_ != uuid || hoverAnimationIndex_.lock() != index) {
+        hoverAnimationIndex_ = index;
+        hoverAnimationAtlas_ = uuid;
+        hoverAnimationGroups_ = index ? index->atlasAnimationGroups(uuid) : std::vector<pr::AtlasAnimationGroup>{};
+    }
+
+    for (auto field : fields) {
+        if (!dxbutton::hoverAnimationField(field.name) || field.name == dxbutton::hoverAnimationEnabled) continue;
+        const auto value = propertyValue(component, field);
+        if (field.name == dxbutton::hoverAnimationGroup) {
+            field.enums = {{"未配置", ""}};
+            for (const auto& group : hoverAnimationGroups_) {
+                if (!group.duplicateIndices)
+                    field.enums[group.name + " (" + std::to_string(group.frames.size()) + " 帧)"] = group.name;
+            }
+            if (value.is_string() && value != "" &&
+                std::none_of(field.enums.begin(), field.enums.end(), [&](const auto& choice) { return choice == value; })) {
+                field.enums["无效动画组：" + value.get<std::string>()] = value;
+            }
+            if (!uuid.empty() && field.enums.size() == 1) field.tooltip = "图集中没有可用的动画组";
+        }
+        drawValue(id, "/" + field.key, field, value, depth + 1);
+    }
+}
+
 void Inspector::drawProperties(int id, int depth) {
     if (!document_->validObject(id)) return;
     const auto& o = document_->doc.arr[id];
@@ -3085,6 +3115,11 @@ void Inspector::drawProperties(int id, int depth) {
                 continue;
             }
             if (dxbutton::ownsField(p.name)) continue;
+        }
+        if (isDx_ && dxbutton::hasHoverAnimation(type) && dxbutton::hoverAnimationField(p.name)) {
+            if (p.name == dxbutton::hoverAnimationEnabled && dxButtonGroup(id, p) && propertyValue(o, p) == true)
+                drawDxHoverAnimation(id, depth, fields);
+            continue;
         }
         if (!layoutPropertyVisible(o, p)) continue;
         if (type == "cc.Node") {
@@ -3893,6 +3928,8 @@ void Inspector::legacyReferencePicker() {
                 int matched = 0;
                 for (const auto& c : catalog_->items()) {
                     if (!assetMatches(picker_.property.type, c.type)) continue;
+                    if (picker_.property.name == dxbutton::hoverAnimationAtlas &&
+                        lower(u8path(c.path).extension().u8string()) != ".plist") continue;
                     if (!query.empty() && lower(displayPath(c.name + " " + c.path + " " + c.uuid)).find(query) == std::string::npos) continue;
                     ++matched; ImGui::PushID(c.uuid.c_str());
                     const bool selected = picker_.pending.is_object() && picker_.pending.value("__uuid__", "") == c.uuid;

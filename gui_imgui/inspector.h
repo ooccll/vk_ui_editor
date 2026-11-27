@@ -305,6 +305,10 @@ private:
     std::string schemeError_;
     double nextSchemeCheck_ = 0;
     bool dxButtonGroup(int id, const Property& property);
+    void drawDxHoverAnimation(int id, int depth, const std::vector<Property>& fields);
+    std::weak_ptr<const pr::AssetIndex> hoverAnimationIndex_;
+    std::string hoverAnimationAtlas_;
+    std::vector<pr::AtlasAnimationGroup> hoverAnimationGroups_;
     dxbutton::TipsTable boundTips_, pickerTips_;
     std::vector<std::string> tipsTables_;
     std::string pendingTipsTable_;

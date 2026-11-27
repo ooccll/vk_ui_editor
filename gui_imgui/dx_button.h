@@ -28,6 +28,45 @@ inline bool effectField(const std::string& key) {
     return std::any_of(std::begin(states), std::end(states), [&](const State& s){ return key == s.effect; });
 }
 
+inline constexpr char hoverAnimationEnabled[] = "hoverFrameAnimEnabled";
+inline constexpr char hoverAnimationAtlas[] = "hoverFrameAnimAtlas";
+inline constexpr char hoverAnimationGroup[] = "hoverFrameAnimGroup";
+inline constexpr char hoverAnimationCount[] = "hoverFrameAnimPlayCount";
+inline constexpr char hoverAnimationSpeed[] = "hoverFrameAnimSpeed";
+
+inline bool hasHoverAnimation(const std::string& type) {
+    return type == "cc.Button" || type == "cc.Toggle";
+}
+
+inline bool hoverAnimationField(const std::string& key) {
+    return key == hoverAnimationEnabled || key == hoverAnimationAtlas || key == hoverAnimationGroup ||
+        key == hoverAnimationCount || key == hoverAnimationSpeed;
+}
+
+inline void addHoverAnimationProperties(std::vector<Property>& fields, bool dx) {
+    fields.erase(std::remove_if(fields.begin(), fields.end(), [](const Property& p) {
+        return hoverAnimationField(p.name);
+    }), fields.end());
+    if (!dx) return;
+
+    const auto position = std::find_if(fields.begin(), fields.end(), [](const Property& p) {
+        return p.name == "buttonHitPolygonEnabled";
+    });
+    auto group = field(hoverAnimationGroup, "动画组", "String", "");
+    group.tooltip = "按帧名末尾的数字顺序播放";
+    auto count = field(hoverAnimationCount, "播放次数", "Integer", 1);
+    count.tooltip = "默认 1 次，小于等于 0 时循环播放";
+    count.min = INT32_MIN;
+    count.max = INT32_MAX;
+    auto speed = field(hoverAnimationSpeed, "播放速度", "Number", 1);
+    speed.tooltip = "基础帧率为 30 FPS，2 为两倍速";
+    speed.min = std::numeric_limits<float>::denorm_min();
+    speed.max = std::numeric_limits<float>::max();
+    speed.wheelStep = 0.1;
+    fields.insert(position, {field(hoverAnimationEnabled, "HoverFrameAnim", "Boolean", false),
+        field(hoverAnimationAtlas, "图集", "cc.SpriteAtlas", nullptr), group, count, speed});
+}
+
 inline bool ownsField(const std::string& name) {
     static const std::set<std::string> fields{
         "labelTransTarget", "buttonSFXEnabled", "buttonHitPolygonEnabled", "buttonHitPolygon",

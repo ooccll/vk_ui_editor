@@ -555,11 +555,14 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
     if (node.externalImage && !context.options.probeSelfTextOnly)
         renderExternalImage(node, viewport, img, clip, effectiveOpacity, context.clip);
     Comp* spriteComp = node.sprite();
-    if (spriteComp != nullptr && context.options.sprites && sw > 0 && sh > 0
+    const auto& override = context.options.previewSpriteFrame;
+    const bool hasOverride = override.node == &node;
+    if ((spriteComp != nullptr || hasOverride) && context.options.sprites && sw > 0 && sh > 0
         && !context.options.probeSelfTextOnly) {
-        const ordered_json& spriteData = spriteComp->json();
-        const ordered_json& ref = member(spriteData, "_spriteFrame");
-        const std::string sfUuid = ref.is_object() ? strOr(member(ref, "__uuid__"), "") : "";
+        const ordered_json emptySprite;
+        const auto& spriteData = spriteComp ? spriteComp->json() : emptySprite;
+        const auto& ref = member(spriteData, "_spriteFrame");
+        const auto sfUuid = hasOverride ? override.uuid : strOr(member(ref, "__uuid__"), "");
         if (!sfUuid.empty()) {
             const int renderW = std::max(1, static_cast<int>(
                 std::nearbyint(node.worldRenderWidth * viewport.scale)));
