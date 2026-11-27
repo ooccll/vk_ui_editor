@@ -2966,7 +2966,16 @@ void Inspector::drawProperties(int id, int depth) {
         if (type == "cc.LabelExt" && isLabelExtWritingProperty(p.name)) continue;
         if (isDx_ && type == "cc.Button") {
             if (p.name == "labelTransTarget") { drawDxTargetLabel(id, depth, p); continue; }
-            if (dxbutton::schemeField(p.name)) continue;
+            if (p.name == "buttonSFXEnabled") {
+                if (dxButtonGroup(id, p) && propertyValue(o, p) == true) {
+                    for (const auto& s : dxbutton::states) {
+                        const auto slot = dxbutton::field(s.effect, s.name, "cc.Node", nullptr);
+                        drawValue(id, "/" + slot.key, slot, propertyValue(o, slot), depth + 1);
+                    }
+                }
+                continue;
+            }
+            if (dxbutton::schemeField(p.name) || dxbutton::effectField(p.name)) continue;
         }
         if (!layoutPropertyVisible(o, p)) continue;
         if (type == "cc.Node") {

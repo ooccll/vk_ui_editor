@@ -12,21 +12,26 @@ inline Property field(const char* key, const char* label, const char* type, orde
     return p;
 }
 
-struct State { const char* name; const char* scheme; const char* color; };
+struct State { const char* name; const char* scheme; const char* color; const char* effect; };
 inline constexpr State states[] = {
-    {"Normal", "normalFontSchemeId", "_labelTextColor_normal"},
-    {"Hover", "hoverFontSchemeId", "_labelTextColor_hover"},
-    {"Pressed", "pressedFontSchemeId", "_labelTextColor_click"},
-    {"Disabled", "disabledFontSchemeId", "_labelTextColor_disable"}
+    {"Normal", "normalFontSchemeId", "_labelTextColor_normal", "normalSFX"},
+    {"Hover", "hoverFontSchemeId", "_labelTextColor_hover", "hoverSFX"},
+    {"Pressed", "pressedFontSchemeId", "_labelTextColor_click", "pressedSFX"},
+    {"Disabled", "disabledFontSchemeId", "_labelTextColor_disable", "disabledSFX"}
 };
 
 inline bool schemeField(const std::string& name) {
     return std::any_of(std::begin(states), std::end(states), [&](const State& s){ return name == s.scheme; });
 }
 
+inline bool effectField(const std::string& key) {
+    return std::any_of(std::begin(states), std::end(states), [&](const State& s){ return key == s.effect; });
+}
+
 inline void addProperties(std::vector<Property>& fields, bool dx) {
     // Remove raw fallback rows even on older files. Their editor depends on the project.
     fields.erase(std::remove_if(fields.begin(), fields.end(), [](const Property& p) {
+        if (p.name == "buttonSFXEnabled" || effectField(p.name)) return true;
         if (p.name == "labelTransTarget" || schemeField(p.name)) return true;
         for (const auto& s : states) if (p.name == s.color) return true;
         return false;
@@ -41,6 +46,8 @@ inline void addProperties(std::vector<Property>& fields, bool dx) {
     std::vector<Property> text{field("labelTransTarget", "TargetLabel", "cc.Node", nullptr)};
     for (const auto& s : states) text.push_back(field(s.scheme, s.name, "Integer", -1));
     fields.insert(click, text.begin(), text.end());
+    fields.push_back(field("buttonSFXEnabled", "SFX", "Boolean", false));
+    for (const auto& s : states) fields.push_back(field(s.effect, s.name, "cc.Node", nullptr));
 }
 
 inline int component(const ordered_json& objects, int node, const char* type) {
@@ -53,6 +60,50 @@ inline int component(const ordered_json& objects, int node, const char* type) {
 inline std::string referenceError(const ordered_json& objects, int button, const std::string& key, int target) {
     if (key == "labelTransTarget" && component(objects, target, "cc.Label") < 0)
         return "TargetLabel 请选择挂有 Label 的节点";
+    if (!effectField(key)) return {};
+    const int owner = nodeOfComponent(objects, button);
+    const int sfx = component(objects, target, "cc.SFX");
+    if (target == owner || sfx < 0 || !objects[sfx].value("_enabled", true))
+        return "请选择按钮子树中挂有启用的 SFX 组件的节点";
+    static const std::set<std::string> incompatible{"cc.Button","cc.ProgressBar","cc.ScrollView","cc.Layout",
+        "cc.EditBox","cc.Label","sp.Skeleton","cc.Sprite","cc.ParticleSystem","cc.TiledMap","cc.Canvas","cc.RichText",
+        "cc.VideoPlayer","cc.WebView","cc.Slider","cc.Toggle","cc.ToggleGroup","cc.PageView","cc.Mask",
+        "dragonBones.ArmatureDisplay","cc.LuaTableView","cc.MiniScene"};
+    for (int c : compIds(objects, target)) {
+        if (c < 0 || c >= int(objects.size())) return "特效节点的组件引用无效";
+        const auto type = objectType(objects[c]);
+        if (incompatible.count(type) || (type == "cc.SFX" && c != sfx)) return "该节点无法导出为独立 SFX 节点";
+    }
+    std::set<int> visited;
+    for (int id = target; id != owner;) {
+        if (id < 0 || id >= int(objects.size()) || !visited.insert(id).second) return "状态特效必须在当前按钮子树内";
+        const int parent = parentNodeId(objects, id);
+        if (parent < 0 || parent >= int(objects.size())) return "状态特效必须在当前按钮子树内";
+        const auto name = objects[id].value("_name", "");
+        if (name.empty() || name == "." || name == ".." || name.find_first_of("/\\") != std::string::npos)
+            return "特效节点的路径名称无效";
+        const auto siblings = childIds(objects, parent);
+        if (std::count_if(siblings.begin(), siblings.end(), [&](int n) {
+            return n >= 0 && n < int(objects.size()) && objects[n].value("_name","") == name;
+        }) != 1 || component(objects, id, "cc.MotionStreak") >= 0) return "特效路径存在同名节点";
+        if (component(objects, parent, "cc.ScrollView") >= 0 || component(objects, parent, "cc.PageView") >= 0)
+            return "状态特效路径不能跨越 ScrollView 或 PageView";
+        id = parent;
+    }
+    // Nested buttons may otherwise claim the same effect through two valid relative paths.
+    for (const auto& other : objects) {
+        if (!other.is_object() || &other == &objects[button]) continue;
+        const auto type = objectType(other);
+        if (type == "cc.Button" && other.value("buttonSFXEnabled",false)) {
+            for (const auto& s : states) if (refId(other.value(s.effect,ordered_json{})) == target)
+                return "该特效节点已被另一个按钮使用";
+        } else if ((type == "cc.Toggle" || type == "cc.ButtonExt") && other.value("stateSFXEnabled",false)) {
+            if (type == "cc.ButtonExt" && component(objects,refId(other.value("node",ordered_json{})),"cc.Button") >= 0) continue;
+            for (auto it = other.begin(); it != other.end(); ++it)
+                if (it.key().size() >= 3 && it.key().compare(it.key().size()-3,3,"SFX") == 0 && refId(it.value()) == target)
+                    return "该特效节点已被另一个控件使用";
+        }
+    }
     return {};
 }
 

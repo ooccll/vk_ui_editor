@@ -83,6 +83,29 @@ def test_label():
     assert json.loads(after)[2]["normalFontSchemeId"] == -1 and json.loads(after)[2]["labelTransTarget"] is None
 
 
+def test_sfx():
+    toggle = "2:/buttonSFXEnabled"
+    slot = "2:/hoverSFX"
+    actions = hover_click(5, toggle) + hover_click(12, slot + ":choose")
+    actions += hover_click(19, "node-choice:5") + hover_click(26, "reference-confirm") + [act(35,"save")]
+    report, _, after = run("sfx_bind", actions)
+    saved = json.loads(after)
+    assert saved[2]["hoverSFX"] == ui.ref(5) and saved[2]["buttonSFXEnabled"] and not report["error"]
+    if NATIVE:
+        assert export_binary(saved, "stateSFX")["slots"] == ["", "Glow", "", ""]
+    report, _, after = run("sfx_disable_retain", hover_click(5,toggle) + [act(12,"save")], saved)
+    disabled = json.loads(after)
+    assert disabled[2]["hoverSFX"] == ui.ref(5) and not disabled[2]["buttonSFXEnabled"]
+    report, _, _ = run("sfx_reopen", hover_click(5,toggle), disabled)
+    assert report["propertyLabels"][slot + ":value"] == "Glow"
+    invalid = fixture()
+    invalid[2]["buttonSFXEnabled"] = True
+    invalid[6]["_enabled"] = False
+    actions = hover_click(5,slot + ":choose") + hover_click(12,"node-choice:5") + hover_click(19,"reference-confirm")
+    report, before, after = run("sfx_disabled_target", actions, invalid)
+    assert report["document"] == invalid and before == after and not report["dirty"]
+
+
 def main():
     global EXE, NATIVE
     parser = argparse.ArgumentParser()
@@ -118,6 +141,7 @@ def main():
             engine.mkdir()
             (engine / "package.json").write_text('{"version":"2.4.9"}')
         test_label()
+        test_sfx()
 
 
 if __name__ == "__main__":

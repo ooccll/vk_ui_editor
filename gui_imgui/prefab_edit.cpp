@@ -1760,6 +1760,15 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
         }
     }
     if (objectType(o) == "cc.Button" && isDxProject()) {
+        if ((dxbutton::effectField(property.name) && !v.is_null()) || (property.name == "buttonSFXEnabled" && v == true)) {
+            for (const auto& s : dxbutton::states) {
+                if (dxbutton::effectField(property.name) && property.name != s.effect) continue;
+                const auto slot = property.name == s.effect ? v : o.value(s.effect, ordered_json{});
+                if (slot.is_null()) continue;
+                const auto message = dxbutton::referenceError(doc.arr, id, s.effect, refId(slot));
+                if (!message.empty()) return message;
+            }
+        }
         if (property.name == "labelTransTarget") {
             const int target = refId(v);
             if (!v.is_null()) {
