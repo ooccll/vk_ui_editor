@@ -38,6 +38,11 @@ std::vector<fs::path> projectAssetRoots(const ProjectPaths& paths);
 void visitHdAssetFiles(const ProjectPaths& paths,
                        const std::function<void(const fs::path& root, const fs::path& file)>& visit);
 
+// Windows-normalized physical path, shared by the DX inventory and its disk snapshot.
+uint64_t dxFileSignature(const std::string& path, uintmax_t size, int64_t mtime);
+struct AssetChoiceInfo { std::string uuid, name, path, type, source, searchText; };
+std::string creatorAssetType(const ordered_json& meta, const fs::path& file);
+
 struct SpriteMeta {
     std::string plist;   // 图集 .plist / 贴图 .png 路径
     std::string sprite;  // 帧名
@@ -87,6 +92,11 @@ public:
     // GUI 可轮询；首次加载由调用方管理的后台线程调用 forPrefab。
     static std::shared_ptr<const AssetIndex> peekReadyForPrefab(const std::string& prefabPath);
     static uint64_t cacheGeneration();
+    // Worker only. Readers keep using the previous immutable snapshot during preparation.
+    static void refreshDx(const ProjectPaths& paths, const std::set<std::string>& changed,
+                          uint64_t signature, size_t& parsed);
+    const std::vector<AssetChoiceInfo>& dxChoices() const { return *dxChoices_; }
+    const std::map<std::string, bool>& dxFonts() const { return dxFonts_; }
 
     // 丢弃进程内已建的资源索引：下次 forPrefab 会重新探测并（按源文件签名）读回磁盘缓存
     // 或完整重扫，使重新导出的图集不必重启进程就能生效。仍在使用的调用方由各自的
@@ -116,6 +126,25 @@ private:
         SpriteMeta sprite;
     };
 
+    using Entries = std::map<std::string, Entry>;
+    struct DxSource {
+        std::string path;
+        int priority = 0;
+        Entries entries;
+        std::vector<AssetChoiceInfo> choices;
+    };
+    using SourcePtr = std::shared_ptr<const DxSource>;
+    std::map<std::string, SourcePtr> dxSources_;
+    std::map<std::string, std::vector<const DxSource*>> dxOwners_;
+    std::shared_ptr<const std::vector<AssetChoiceInfo>> dxChoices_;
+    std::map<std::string, bool> dxFonts_;
+    void updateDxChoices(const std::set<std::string>* affected = nullptr);
+    std::map<std::string, std::string> dxMounts_;
+    void findDxMounts();
+    void prepareChoice(AssetChoiceInfo& choice, const std::string& metaPath) const;
+    void replaceDxSource(const std::string& key, SourcePtr source);
+    SourcePtr readDxSource(const fs::path& meta, bool strict);
+    const Entry* lookup(const std::string& uuid) const;
     void build(const ProjectPaths& paths);
     // 磁盘缓存（AIXC）：把 entries_ 落盘/读回。签名由索引消费的源文件集合决定，
     // 不符即视为未命中（调用方重建）。读写失败都只影响速度，不影响正确性。
@@ -124,8 +153,8 @@ private:
     void saveCache(const std::string& cachePath, uint64_t signature) const;
     void scanDir(const std::string& root, const std::string& suffix,
                  std::vector<std::string>& out) const;
-    void parsePlistMeta(const std::string& metaPath);
-    void parseTextureMeta(const std::string& metaPath);
+    void parsePlistMeta(const std::string& metaPath, const ordered_json& meta);
+    void parseTextureMeta(const std::string& metaPath, const ordered_json& meta);
     void cacheSpriteSubMetas(const ordered_json& subMetas, const std::string& resourcePath);
 
     ProjectPaths paths_;

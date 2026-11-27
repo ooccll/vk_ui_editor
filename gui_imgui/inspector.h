@@ -4,6 +4,7 @@
 #include "inspector_labels.h"
 #include "imgui.h"
 #include "raster_image.h"
+#include "asset_index.h"
 #include "font_preview.h"
 #include "pss_picker.h"
 #include <functional>
@@ -59,7 +60,7 @@ struct AnimationPanelState {
     std::function<void(const std::string&)> stopClip;
 };
 
-struct AssetChoice { std::string uuid, name, path, type, source, searchText; };
+using AssetChoice = pr::AssetChoiceInfo;
 // 左侧图集浏览器目录树：id 为规范化的资源相对路径（反斜杠），同时用作展开状态与筛选键。
 struct AtlasTreeNode {
     std::string id;      // 目录不含尾分隔符；叶子为完整来源相对路径
@@ -73,6 +74,8 @@ struct AssetCatalog {
     std::condition_variable loaded;
     std::atomic<bool> ready{false};
     std::atomic<bool> canceled{false};
+    std::shared_ptr<const pr::AssetIndex> dxIndex;
+    const std::vector<AssetChoice>& items() const { return dxIndex ? dxIndex->dxChoices() : choices; }
     std::vector<AssetChoice> choices;
     std::map<std::string, bool> bitmapFontByUuid;
     std::map<std::string, std::string> fontFamilies;
@@ -117,6 +120,8 @@ public:
     void externalReloaded();
     bool flush(EditDocument& document);
     void reset();
+    void refreshDxAssets(const std::set<std::string>& files, const std::shared_ptr<const pr::AssetIndex>& previous,
+                         const std::shared_ptr<const pr::AssetIndex>& next);
     void invalidateTextures(const std::set<std::string>& paths, const std::shared_ptr<const pr::AssetIndex>& index);
     void invalidateAssets(bool resumePicker = false);
     PreviewInfo previewInfo() const;
@@ -262,6 +267,7 @@ private:
     std::shared_ptr<AssetCatalog> catalog_;
     std::thread catalogWorker_;
     std::thread fontNameWorker_;
+    std::weak_ptr<AssetCatalog> fontNameCatalog_;
     struct ThumbnailInfo {
         bool loading = true;
         std::string error;

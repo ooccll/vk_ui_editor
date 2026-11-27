@@ -174,35 +174,6 @@ bool atlasFilterMatches(const std::string& filter, const std::string& source) {
     return source.size() > filter.size() && source.compare(0, filter.size(), filter) == 0 &&
         source[filter.size()] == '\\';
 }
-std::string assetType(const ordered_json& meta, const fs::path& file) {
-    const auto importer = meta.contains("importer") && meta["importer"].is_string() ? meta["importer"].get<std::string>() : "";
-    static const std::map<std::string, std::string> types = {{"sprite-frame", "cc.SpriteFrame"},
-        {"sprite-atlas", "cc.SpriteAtlas"}, {"texture", "cc.Texture2D"}, {"ttf-font", "cc.TTFFont"},
-        {"bitmap-font", "cc.BitmapFont"}, {"material", "cc.Material"}, {"animation-clip", "cc.AnimationClip"},
-        {"audio-clip", "cc.AudioClip"}, {"prefab", "cc.Prefab"}, {"json", "cc.JsonAsset"},
-        {"text", "cc.TextAsset"}, {"spine", "sp.SkeletonData"}, {"dragonbones", "dragonBones.DragonBonesAsset"},
-        {"dragonbones-atlas", "dragonBones.DragonBonesAtlasAsset"}, {"auto-atlas", "cc.SpriteAtlas"},
-        {"video-clip", "cc.VideoClip"}, {"texture-cube", "cc.TextureCube"}, {"cube-map", "cc.TextureCube"},
-        {"mesh", "cc.Mesh"}, {"effect", "cc.EffectAsset"}, {"tiled-map", "cc.TiledMapAsset"},
-        {"particle", "cc.ParticleAsset"}, {"physics-material", "cc.PhysicsMaterial"},
-        {"label-atlas", "cc.BitmapFont"}, {"scene", "cc.SceneAsset"}, {"buffer", "cc.BufferAsset"}};
-    auto it = types.find(importer);
-    if (it != types.end()) return it->second;
-    const auto ext = lower(file.extension().u8string());
-    if (ext == ".ttf" || ext == ".otf" || ext == ".ttc" || ext == ".otc") return "cc.TTFFont";
-    if (ext == ".fnt" || ext == ".labelatlas") return "cc.BitmapFont";
-    if (ext == ".mtl" || ext == ".material") return "cc.Material";
-    if (ext == ".anim") return "cc.AnimationClip";
-    if (ext == ".prefab") return "cc.Prefab";
-    if (ext == ".plist") return "cc.SpriteAtlas";
-    if (ext == ".png" || ext == ".jpg" || ext == ".jpeg") return "cc.Texture2D";
-    if (ext == ".mp3" || ext == ".wav" || ext == ".ogg") return "cc.AudioClip";
-    if (ext == ".mp4" || ext == ".webm" || ext == ".mov") return "cc.VideoClip";
-    if (ext == ".tmx") return "cc.TiledMapAsset";
-    if (ext == ".effect") return "cc.EffectAsset";
-    if (ext == ".json") return "cc.JsonAsset";
-    return "cc.Asset";
-}
 bool assetMatches(const std::string& expected, const std::string& actual) {
     return expected.empty() || expected == "Object" || expected == "cc.Asset" || isAssignable(actual, expected) ||
         (expected == "cc.Font" && (actual == "cc.TTFFont" || actual == "cc.BitmapFont"));
@@ -534,12 +505,34 @@ void Inspector::invalidateAssets(bool resumePicker) {
         }
     }
 }
+void Inspector::refreshDxAssets(const std::set<std::string>& files, const std::shared_ptr<const pr::AssetIndex>& previous,
+                                const std::shared_ptr<const pr::AssetIndex>& next) {
+    invalidateTextures(files, previous);
+    invalidateTextures(files, next);
+    if (picker_.open && !picker_.nineSliceDirty && !picker_.nineSliceDrag) {
+        const bool editing = picker_.nineSliceEditing;
+        resetNineSliceEditor();
+        picker_.nineSliceEditing = editing;
+    }
+    if (catalog_) {
+        auto replacement = std::make_shared<AssetCatalog>();
+        replacement->dxIndex = next;
+        replacement->ready = true;
+        catalog_->canceled = true;
+        catalog_->loaded.notify_all();
+        catalog_ = std::move(replacement);
+    }
+    displayIndex_ = next;
+}
 void Inspector::invalidateTextures(const std::set<std::string>& paths, const std::shared_ptr<const pr::AssetIndex>& index) {
     std::lock_guard<std::mutex> lock(previewMutex_);
     auto changed = [&](const std::string& uuid) {
         if (!index) return true;
         const auto* frame = index->resolveSpriteFrame(uuid);
-        return frame && paths.count(DirectoryMonitor::normalizeRoot(spriteTexturePath(*index, *frame)));
+        if (!frame) return false;
+        const auto resource = DirectoryMonitor::normalizeRoot(frame->plist);
+        return paths.count(resource + ".meta") || paths.count(resource) ||
+               paths.count(DirectoryMonitor::normalizeRoot(spriteTexturePath(*index, *frame)));
     };
     ++imageEpoch_;
     if (changed(thumbnailInFlight_)) discardThumbnail_ = true;
@@ -1108,7 +1101,7 @@ void Inspector::selectPending(const ordered_json& value, const std::string& labe
         startPreview(value, picker_.pendingLabel);
     }
     if (catalog_ && catalog_->ready && value.is_object()) {
-        for (const auto& c : catalog_->choices) if (value.value("__uuid__", "") == c.uuid) {
+        for (const auto& c : catalog_->items()) if (value.value("__uuid__", "") == c.uuid) {
             if (picker_.property.type == "cc.SpriteFrame" && picker_.search[0] != '\0')
                 syncAtlasTreeSelection(c.source);
             setReferenceLog(c.path + "\n" + c.uuid); break;
@@ -1493,7 +1486,7 @@ ordered_json Inspector::searchAssets(const std::string& prefabPath, const ordere
     const int limit = std::clamp(query.value("limit", 30), 1, 100);
     std::lock_guard<std::mutex> guard(catalog_->mutex);
     if (!catalog_->error.empty()) result["error"] = catalog_->error;
-    for (const auto& item : catalog_->choices) {
+    for (const auto& item : catalog_->items()) {
         if (!type.empty() && !isAssignable(item.type, type)) continue;
         if (!text.empty() && item.searchText.find(text) == std::string::npos) continue;
         result["items"].push_back({{"uuid", item.uuid}, {"name", item.name}, {"path", item.path}, {"type", item.type}});
@@ -1511,9 +1504,16 @@ void Inspector::ensureCatalog() {
     catalogProject_ = paths.projectRoot;
     catalog_ = std::make_shared<AssetCatalog>();
     const auto catalog = catalog_;
-    catalogWorker_ = std::thread([catalog, paths] {
+    const auto prefab = prefabPath_;
+    catalogWorker_ = std::thread([catalog, paths, prefab] {
         std::vector<AssetChoice> choices;
         try {
+        if (paths.isHd) {
+            auto index = pr::AssetIndex::forPrefab(prefab);
+            { std::lock_guard<std::mutex> lock(catalog->mutex); catalog->dxIndex = std::move(index); catalog->ready = true; }
+            catalog->loaded.notify_all();
+            return;
+        }
         std::set<std::string> uuids, roots;
         roots.insert((u8path(paths.projectRoot) / "assets").u8string());
         if (!paths.atlasRoot.empty()) {
@@ -1525,7 +1525,7 @@ void Inspector::ensureCatalog() {
                            const std::string& display, bool sub) -> void {
             if (!meta.is_object() || catalog->canceled) return;
             const auto uuid = meta.contains("uuid") && meta["uuid"].is_string() ? meta["uuid"].get<std::string>() : "";
-            auto type = assetType(meta, resource);
+            auto type = pr::creatorAssetType(meta, resource);
             if (sub && type == "cc.Texture2D") type = "cc.SpriteFrame";
             if (!uuid.empty() && uuids.insert(uuid).second)
                 choices.push_back({uuid, display, resource.u8string(), type});
@@ -1565,15 +1565,19 @@ void Inspector::ensureCatalog() {
     });
 }
 void Inspector::ensureFontNames() {
-    if (fontNameWorker_.joinable()) return;
+    if (fontNameWorker_.joinable()) {
+        if (fontNameCatalog_.lock() == catalog_) return;
+        fontNameWorker_.join();
+    }
     const auto catalog = catalog_;
+    fontNameCatalog_ = catalog;
     fontNameWorker_ = std::thread([catalog] {
         {
             std::unique_lock<std::mutex> lock(catalog->mutex);
             catalog->loaded.wait(lock, [&] { return catalog->ready || catalog->canceled; });
         }
         if (catalog->canceled) return;
-        for (const auto& c : catalog->choices) {
+        for (const auto& c : catalog->items()) {
             if (catalog->canceled) return;
             if (c.type != "cc.TTFFont") continue;
             try {
@@ -1602,7 +1606,7 @@ std::string Inspector::referenceName(const ordered_json& v) const {
         if (const char* name = builtinMaterialName(uuid)) return name;
         if (catalog_ && catalog_->ready) {
             std::lock_guard<std::mutex> lock(catalog_->mutex);
-            for (const auto& c : catalog_->choices) if (c.uuid == uuid) return displayPath(c.name);
+            for (const auto& c : catalog_->items()) if (c.uuid == uuid) return displayPath(c.name);
         }
         auto index = displayIndex_.lock();
         if (!index) index = pr::AssetIndex::forPrefab(prefabPath_);
@@ -2808,13 +2812,14 @@ bool Inspector::labelUsesBitmapFont(const ordered_json& label, const std::vector
         if (!index) index = pr::AssetIndex::peekReadyForPrefab(prefabPath_);
         if (index) {
             const auto path = index->resolvePath(uuid);
-            if (!path.empty()) return assetType(nullptr, u8path(path)) == "cc.BitmapFont";
+            if (!path.empty()) return pr::creatorAssetType(nullptr, u8path(path)) == "cc.BitmapFont";
         }
         // LabelAtlas may be a subasset, so its importer in the catalog identifies it.
         if (!catalog_) ensureCatalog();
         if (catalog_->ready) {
-            const auto found = catalog_->bitmapFontByUuid.find(uuid);
-            if (found != catalog_->bitmapFontByUuid.end()) return found->second;
+            const auto& fonts = catalog_->dxIndex ? catalog_->dxIndex->dxFonts() : catalog_->bitmapFontByUuid;
+            const auto found = fonts.find(uuid);
+            if (found != fonts.end()) return found->second;
         }
     }
     return pr::numOr(pr::member(label, "_bmFontOriginalSize"), 0) > 0;
@@ -2952,7 +2957,7 @@ void Inspector::pickerLabels() {
     if (catalog_ && catalog_->ready) {
         const auto currentUuid = picker_.value.is_object() ? picker_.value.value("__uuid__", "") : "";
         const auto pendingUuid = picker_.pending.is_object() ? picker_.pending.value("__uuid__", "") : "";
-        for (const auto& c : catalog_->choices) {
+        for (const auto& c : catalog_->items()) {
             if (c.uuid == currentUuid) {
                 picker_.currentLabel = displayPath(c.name);
                 std::snprintf(picker_.currentText, sizeof(picker_.currentText), "%s", picker_.currentLabel.c_str());
@@ -3179,7 +3184,7 @@ void Inspector::fontPicker() {
         }
         if (catalog_->ready) {
             const auto query = lower(displayPath(picker_.search));
-            for (const auto& c : catalog_->choices) {
+            for (const auto& c : catalog_->items()) {
                 if (!fontType(c.type) || !assetMatches(picker_.property.type, c.type)) continue;
                 if (picker_.fontFilter == 1 && c.type != "cc.TTFFont") continue;
                 if (picker_.fontFilter == 2 && c.type != "cc.BitmapFont") continue;
@@ -3666,7 +3671,7 @@ void Inspector::legacyReferencePicker() {
                 std::lock_guard<std::mutex> lock(catalog_->mutex);
                 if (!catalog_->error.empty()) ImGui::TextWrapped("%s", catalog_->error.c_str());
                 int matched = 0;
-                for (const auto& c : catalog_->choices) {
+                for (const auto& c : catalog_->items()) {
                     if (!assetMatches(picker_.property.type, c.type)) continue;
                     if (!query.empty() && lower(displayPath(c.name + " " + c.path + " " + c.uuid)).find(query) == std::string::npos) continue;
                     ++matched; ImGui::PushID(c.uuid.c_str());
@@ -3817,7 +3822,7 @@ void Inspector::spritePicker() {
         std::string currentAtlas;
         // 图集身份用已规范化的相对来源路径（= 树的节点 ID），跨盘符/分隔符都稳定。
         std::set<std::string> atlasSources, atlasDirs;
-        for (const auto& c : catalog_->choices) {
+        for (const auto& c : catalog_->items()) {
             if (c.type != "cc.SpriteFrame") continue;
             ++totalFrames;
             if (c.uuid == currentUuid) currentAtlas = c.source;
@@ -3826,7 +3831,7 @@ void Inspector::spritePicker() {
             for (size_t pos = c.source.find('\\'); pos != std::string::npos; pos = c.source.find('\\', pos + 1))
                 atlasDirs.insert(c.source.substr(0, pos));
         }
-        for (const auto& c : catalog_->choices) if (c.uuid == currentUuid) {
+        for (const auto& c : catalog_->items()) if (c.uuid == currentUuid) {
             picker_.currentLabel = displayPath(c.name);
             std::snprintf(picker_.currentText, sizeof(picker_.currentText), "%s", picker_.currentLabel.c_str());
             break;
@@ -3845,7 +3850,7 @@ void Inspector::spritePicker() {
         if (!picker_.atlasFilter.empty() && !atlasSources.count(picker_.atlasFilter) &&
             !atlasDirs.count(picker_.atlasFilter)) picker_.atlasFilter.clear();
         const auto query = lower(displayPath(picker_.search));
-        for (const auto& c : catalog_->choices) {
+        for (const auto& c : catalog_->items()) {
             if (c.type != "cc.SpriteFrame") continue;
             if (!query.empty() && c.searchText.find(query) == std::string::npos) continue;
             if (query.empty() && !atlasFilterMatches(picker_.atlasFilter, c.source)) { ++hiddenByAtlas; continue; }

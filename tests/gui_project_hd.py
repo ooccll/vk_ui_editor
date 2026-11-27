@@ -14,9 +14,9 @@ from gui_atlas_tools import junction
 from gui_external_atlas_sync import layout
 from gui_inspector_edit import label, node, ref, tree_rename
 from gui_list_view import hover_click
-from gui_resource_refresh import ROOT, SPRITE, TEXTURE, action, wait, write
+from gui_resource_refresh import ROOT, NEW_SPRITE, SPRITE, TEXTURE, action, wait, write
 from gui_workspace_loading import activate, pages, ready
-from gui_workspace_tabs import key
+from gui_workspace_tabs import click, key
 
 
 PROJECT = {"engine": "cocos-creator-js", "version": "2.4.9", "name": "Shared Name",
@@ -180,6 +180,57 @@ def open_and_refresh(exe, folder):
     print("PASS Creator container opens the HD prefab directory")
 
 
+def incremental_metadata(exe, folder):
+    _, prefab, png, (_, plist_meta, _) = hd_project(folder / "DX")
+    meta = json.loads(plist_meta.read_text(encoding="utf-8"))
+    new_png = png.parent / "Added.png"
+    new_meta = new_png.with_suffix(".png.meta")
+    renamed = new_png.with_name("Renamed.png")
+    renamed_meta = renamed.with_suffix(".png.meta")
+    texture_id = "30000000-0000-4000-8000-000000000009"
+    added = {"uuid": texture_id, "importer": "texture", "subMetas": {
+        "Added": {**sprite_frame(), "uuid": NEW_SPRITE, "rawTextureUuid": texture_id}}}
+    replacement = folder / "green.png"
+    Image.new("RGBA", (32, 32), UPDATED_COLOR).save(replacement)
+    # Unrelated metadata makes a one-file parse assertion meaningful.
+    for i in range(64):
+        write(png.parent / f"Unused{i}.json.meta", {"uuid": f"unused-{i}", "importer": "json"})
+    updated = folder / "added.png"
+    moved = folder / "moved.png"
+    missing = folder / "missing.png"
+    restored = folder / "restored.png"
+    report = run(exe, folder / "run", ["--open", str(prefab)], [
+        ready(1), wait(2, 1), action(3, "inspect", id=1),
+        *click(6, "2:/_spriteFrame:choose"), wait(9, 1, "asset-choice:" + SPRITE),
+        action(10, "directory-checkpoint"),
+        action(11, "external-copy", source=str(replacement), path=str(new_png)),
+        action(11, "external-write", path=str(new_meta), document=added), wait(12, 2),
+        *click(15, "atlas-choice:all"), wait(18, 2, "asset-choice:" + NEW_SPRITE),
+        *click(20, "asset-choice:" + NEW_SPRITE), *click(24, "reference-confirm"),
+        action(27, "preview-save", path=str(updated)), action(28, "directory-checkpoint"),
+        action(29, "external-rename", source=str(new_png), path=str(renamed)),
+        action(29, "external-rename", source=str(new_meta), path=str(renamed_meta)),
+        wait(30, 3), action(32, "preview-save", path=str(moved)),
+        action(33, "external-write", path=str(renamed_meta), document={**added, "subMetas": {}}),
+        wait(34, 4), action(36, "preview-save", path=str(missing)),
+        action(37, "external-write", path=str(renamed_meta), document=added),
+        wait(38, 5), action(40, "preview-save", path=str(restored)),
+        action(41, "external-remove", path=str(renamed_meta)), wait(42, 6),
+        action(44, "directory-checkpoint"),
+    ])
+    assert_events(report)
+    for path in (updated, moved, restored):
+        assert_color(path, UPDATED_COLOR)
+    assert_color(missing, UPDATED_COLOR, present=False)
+    first, created, last = [e for e in report["events"] if e["op"] == "directory-checkpoint"]
+    assert created["dxParsedMetas"] == first["dxParsedMetas"] + 1, created
+    assert last["dxParsedMetas"] == first["dxParsedMetas"] + 4, last
+    assert last["dxIndexBatches"] == first["dxIndexBatches"] + 5, last
+    assert last["dxInventoryScans"] == first["dxInventoryScans"], last
+    assert json.loads(plist_meta.read_text(encoding="utf-8")) == meta
+    print("PASS DX open picker add, rename, subframe removal/restore and metadata deletion")
+
+
 def mixed_session(exe, folder):
     old = legacy_project(folder / "Legacy")
     _, hd, png, sources = hd_project(folder / "HD")
@@ -337,6 +388,7 @@ def main():
     out = ROOT / "tests/out/gui_project_hd" / uuid.uuid4().hex[:12]
     print("Reports:", out, flush=True)
     open_and_refresh(args.exe.resolve(), out / "open")
+    incremental_metadata(args.exe.resolve(), out / "delta")
     mixed_session(args.exe.resolve(), out / "session")
     index_wait_in_open_tab(args.exe.resolve(), out / "progress")
     external_reload_while_loading(args.exe.resolve(), out / "external_reload")

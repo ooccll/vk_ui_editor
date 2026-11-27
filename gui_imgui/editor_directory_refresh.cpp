@@ -24,7 +24,10 @@ struct ScanResult {
     double elapsed = 0;
 };
 using ResourceStamp = std::pair<uintmax_t, fs::file_time_type>;
-using ResourceInventory = std::map<std::string, ResourceStamp>;
+struct ResourceInventory {
+    std::map<std::string, ResourceStamp> files;
+    uint64_t signature = 0;
+};
 struct DxRefresh {
     pr::ProjectPaths paths;
     DirectoryMonitor::Changes request;
@@ -41,6 +44,7 @@ struct ResourceScan {
     std::set<std::string> legacyRoots, projects;
     std::map<std::string, DxRefresh> dx;
     unsigned dxScans = 0;
+    size_t dxParsed = 0;
     std::string fingerprint, error;
     std::map<std::string, std::vector<std::string>> atlasRoots;
     std::map<std::string, atlas::MetaSyncState> metaStates;
@@ -96,6 +100,9 @@ static void refreshDxInventory(DxRefresh& dx, ResourceScan& scan) {
         if (ec) throw fs::filesystem_error("resource timestamp", file, ec);
         return ResourceStamp{size, time};
     };
+    const auto hash = [](const std::string& path, const ResourceStamp& stamp) {
+        return pr::dxFileSignature(path, stamp.first, stamp.second.time_since_epoch().count());
+    };
     auto record = [&](const std::string& path, bool existed, bool exists) {
         if (existed && exists && u8path(path).extension() == ".png") dx.textures.insert(path);
         else dx.changedFiles.insert(path);
@@ -105,30 +112,36 @@ static void refreshDxInventory(DxRefresh& dx, ResourceScan& scan) {
         ResourceInventory next;
         pr::visitHdAssetFiles(dx.paths, [&](const fs::path&, const fs::path& file) {
             if (scan.cancel || !DirectoryMonitor::resourceName(file.filename().wstring())) return;
-            if (const auto value = stamp(file)) next.emplace(DirectoryMonitor::normalizeRoot(file.u8string()), *value);
+            if (const auto value = stamp(file)) {
+                auto path = DirectoryMonitor::normalizeRoot(file.u8string());
+                if (next.files.emplace(path, *value).second) next.signature ^= hash(path, *value);
+            }
         });
         if (dx.initialized) {
-            for (const auto& file : next) {
-                const auto old = dx.inventory.find(file.first);
-                if (old == dx.inventory.end() || old->second != file.second)
-                    record(file.first, old != dx.inventory.end(), true);
+            for (const auto& file : next.files) {
+                const auto old = dx.inventory.files.find(file.first);
+                if (old == dx.inventory.files.end() || old->second != file.second)
+                    record(file.first, old != dx.inventory.files.end(), true);
             }
-            for (const auto& file : dx.inventory)
-                if (!next.count(file.first)) record(file.first, true, false);
+            for (const auto& file : dx.inventory.files)
+                if (!next.files.count(file.first)) record(file.first, true, false);
         }
-        dx.inventory.swap(next);
+        dx.inventory = std::move(next);
         dx.initialized = true;
     } else {
         for (const auto& file : dx.request.files) {
             if (scan.cancel) return;
             const auto path = DirectoryMonitor::normalizeRoot(file);
-            const auto found = dx.inventory.find(path);
+            const auto found = dx.inventory.files.find(path);
             const auto value = stamp(u8path(file));
-            if (!value && found == dx.inventory.end()) continue;
+            if (!value && found == dx.inventory.files.end()) continue;
             // An explicit write can preserve both size and mtime.
-            record(path, found != dx.inventory.end(), value.has_value());
-            if (value) dx.inventory[path] = *value;
-            else dx.inventory.erase(found);
+            record(path, found != dx.inventory.files.end(), value.has_value());
+            if (found != dx.inventory.files.end()) dx.inventory.signature ^= hash(path, found->second);
+            if (value) {
+                dx.inventory.files[path] = *value;
+                dx.inventory.signature ^= hash(path, *value);
+            } else dx.inventory.files.erase(found);
         }
     }
 }
@@ -204,7 +217,7 @@ struct PrefabRefreshService {
     std::shared_ptr<ResourceScan> resourceScan;
     std::map<std::string, DirectoryMonitor::Changes> resourceChanges;
     std::map<std::string, ResourceInventory> dxInventories;
-    uint64_t dxScans = 0, dxTextureBatches = 0;
+    uint64_t dxScans = 0, dxTextureBatches = 0, dxIndexBatches = 0, dxParsed = 0;
     std::string resourceFingerprint, resourceError;
     std::map<std::string, atlas::MetaSyncState> metaStates;
     atlas::MetaSyncStats metaStats;
@@ -414,6 +427,7 @@ static void pollResourceRefresh(Application& app, PrefabRefreshService& state) {
         const bool firstInventory = state.resourceFingerprint.empty();
         ++state.resourceScans;
         state.dxScans += result->dxScans;
+        state.dxParsed += result->dxParsed;
         state.metaStates = std::move(result->metaStates);
         state.metaStats.visited += result->metaResult.stats.visited;
         state.metaStats.cacheHits += result->metaResult.stats.cacheHits;
@@ -439,12 +453,8 @@ static void pollResourceRefresh(Application& app, PrefabRefreshService& state) {
         } else {
             state.resourceError.clear();
             state.resourceRetryAt = result->metaResult.retryMs ? now + result->metaResult.retryMs : 0;
-            bool indexChanged = false;
-            for (auto& project : result->dx) {
-                state.dxInventories[project.first] = std::move(project.second.inventory);
-                indexChanged |= !project.second.changedFiles.empty() || (!firstInventory && !project.second.wasInitialized);
-            }
-            if ((indexChanged || state.resourceFingerprint != result->fingerprint) && !app.session.workspaces.empty()) {
+            for (auto& project : result->dx) state.dxInventories[project.first] = std::move(project.second.inventory);
+            if ((state.resourceFingerprint != result->fingerprint) && !app.session.workspaces.empty()) {
                 state.resourceFingerprint = result->fingerprint;
                 // The startup worker checks its project's actual disk signature after
                 // meta synchronization. An initial watcher inventory alone is not a change.
@@ -457,14 +467,26 @@ static void pollResourceRefresh(Application& app, PrefabRefreshService& state) {
             }
             else {
                 for (const auto& project : result->dx) {
-                    if (project.second.textures.empty()) continue;
+                    const bool indexChanged = !project.second.changedFiles.empty() || !project.second.wasInitialized;
+                    if (project.second.textures.empty() && !indexChanged) continue;
                     ++state.resourceRefreshes;
-                    ++state.dxTextureBatches;
+                    if (indexChanged) ++state.dxIndexBatches; else ++state.dxTextureBatches;
                     for (const auto& view : app.session.workspaces) {
                         const auto context = state.resourceContexts.find(DirectoryMonitor::normalizeRoot(view->prefabRoot));
                         if (context == state.resourceContexts.end() ||
                             DirectoryMonitor::normalizeRoot(context->second.paths.projectRoot) != project.first) continue;
                         ++view->loading.resourceRevision;
+                        if (indexChanged) {
+                            auto index = pr::AssetIndex::peekReadyForPrefab(documentContextPath(*view));
+                            if (index) {
+                                auto files = project.second.changedFiles;
+                                files.insert(project.second.textures.begin(), project.second.textures.end());
+                                view->panels.inspectorUi.refreshDxAssets(files, view->preview.visualProbeIndex, index);
+                            }
+                            invalidateViewResourcePreview(*view, index != nullptr);
+                            view->preview.visualProbeIndex = std::move(index);
+                            continue;
+                        }
                         view->panels.inspectorUi.invalidateTextures(project.second.textures, view->preview.visualProbeIndex);
                         if (!view->preview.visualProbeAtlas ||
                             view->preview.visualProbeAtlas->invalidateTextures([&](const std::string& path) {
@@ -546,7 +568,15 @@ static void pollResourceRefresh(Application& app, PrefabRefreshService& state) {
                     if (batch.retryMs && (!total.retryMs || batch.retryMs < total.retryMs)) total.retryMs = batch.retryMs;
                 }
                 if (!result->cancel.load()) result->fingerprint = resourceFingerprint(*result);
-                for (auto& project : result->dx) refreshDxInventory(project.second, *result);
+                for (auto& project : result->dx) {
+                    auto& dx = project.second;
+                    refreshDxInventory(dx, *result);
+                    if (result->cancel) break;
+                    if (!dx.changedFiles.empty())
+                        pr::AssetIndex::refreshDx(dx.paths, dx.changedFiles, dx.inventory.signature, result->dxParsed);
+                    else if (!dx.wasInitialized && !result->startup.index)
+                        pr::AssetIndex::validateStartupPreview((u8path(dx.paths.prefabRoot) / "__resource_context.prefab").u8string(), true);
+                }
             }
             catch (const std::exception& e) { result->error = e.what(); }
             // Inventory failures on unrelated watch roots must not strand the displayed
@@ -788,6 +818,8 @@ ordered_json prefabDirectoryRefreshReport(Application& app) {
         result["externalErrors"] = ordered_json::object();
         for(const auto& entry:app.prefabRefresh->externalDocuments) if(!entry.second.error.empty()) result["externalErrors"][entry.first]=entry.second.error;
         result["resourceScans"] = app.prefabRefresh->resourceScans;
+        result["dxIndexBatches"] = app.prefabRefresh->dxIndexBatches;
+        result["dxParsedMetas"] = app.prefabRefresh->dxParsed;
         result["dxInventoryScans"] = app.prefabRefresh->dxScans;
         result["dxTextureBatches"] = app.prefabRefresh->dxTextureBatches;
         result["resourceRefreshes"] = app.prefabRefresh->resourceRefreshes;

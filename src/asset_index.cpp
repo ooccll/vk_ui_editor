@@ -149,7 +149,17 @@ void visitHdAssetEntries(const ProjectPaths& paths,
 uint64_t computeAssetSourceSignature(const ProjectPaths& paths) {
     ProfScope _p("AssetIndex.sourceSignature");
     uint64_t total = 0;
-    const auto include = [&total](const fs::directory_entry& entry) {
+    const auto include = [&](const fs::directory_entry& entry) {
+        if (paths.isHd) {
+            if (!sourceEverIncluded(entry.path().filename().u8string())) return;
+            std::error_code ec;
+            const auto size = entry.file_size(ec);
+            if (ec) return;
+            const auto time = entry.last_write_time(ec);
+            if (!ec) total ^= dxFileSignature(pathKey(entry.path()), size, time.time_since_epoch().count());
+            return;
+        }
+
         if (!sourceEverIncluded(entry.path().filename().u8string())) return;
         std::error_code ec;
         const uint64_t size = entry.file_size(ec);
@@ -165,7 +175,7 @@ uint64_t computeAssetSourceSignature(const ProjectPaths& paths) {
     };
     if (paths.isHd) {
         visitHdAssetEntries(paths, [&](const fs::path&, const fs::directory_entry& entry) { include(entry); });
-        return mix64(total);
+        return total;
     }
     const auto collect = [&include](const std::string& root) {
         std::error_code ec;
@@ -248,6 +258,46 @@ struct Reader {
 };
 
 } // namespace
+
+std::string creatorAssetType(const ordered_json& meta, const fs::path& file) {
+    const auto importer = meta.contains("importer") && meta["importer"].is_string() ? meta["importer"].get<std::string>() : "";
+    static const std::map<std::string, std::string> types = {{"sprite-frame", "cc.SpriteFrame"},
+        {"sprite-atlas", "cc.SpriteAtlas"}, {"texture", "cc.Texture2D"}, {"ttf-font", "cc.TTFFont"},
+        {"bitmap-font", "cc.BitmapFont"}, {"material", "cc.Material"}, {"animation-clip", "cc.AnimationClip"},
+        {"audio-clip", "cc.AudioClip"}, {"prefab", "cc.Prefab"}, {"json", "cc.JsonAsset"},
+        {"text", "cc.TextAsset"}, {"spine", "sp.SkeletonData"}, {"dragonbones", "dragonBones.DragonBonesAsset"},
+        {"dragonbones-atlas", "dragonBones.DragonBonesAtlasAsset"}, {"auto-atlas", "cc.SpriteAtlas"},
+        {"video-clip", "cc.VideoClip"}, {"texture-cube", "cc.TextureCube"}, {"cube-map", "cc.TextureCube"},
+        {"mesh", "cc.Mesh"}, {"effect", "cc.EffectAsset"}, {"tiled-map", "cc.TiledMapAsset"},
+        {"particle", "cc.ParticleAsset"}, {"physics-material", "cc.PhysicsMaterial"},
+        {"label-atlas", "cc.BitmapFont"}, {"scene", "cc.SceneAsset"}, {"buffer", "cc.BufferAsset"}};
+    auto it = types.find(importer);
+    if (it != types.end()) return it->second;
+    const auto ext = toLower(file.extension().u8string());
+    if (ext == ".ttf" || ext == ".otf" || ext == ".ttc" || ext == ".otc") return "cc.TTFFont";
+    if (ext == ".fnt" || ext == ".labelatlas") return "cc.BitmapFont";
+    if (ext == ".mtl" || ext == ".material") return "cc.Material";
+    if (ext == ".anim") return "cc.AnimationClip";
+    if (ext == ".prefab") return "cc.Prefab";
+    if (ext == ".plist") return "cc.SpriteAtlas";
+    if (ext == ".png" || ext == ".jpg" || ext == ".jpeg") return "cc.Texture2D";
+    if (ext == ".mp3" || ext == ".wav" || ext == ".ogg") return "cc.AudioClip";
+    if (ext == ".mp4" || ext == ".webm" || ext == ".mov") return "cc.VideoClip";
+    if (ext == ".tmx") return "cc.TiledMapAsset";
+    if (ext == ".effect") return "cc.EffectAsset";
+    if (ext == ".json") return "cc.JsonAsset";
+    return "cc.Asset";
+}
+uint64_t dxFileSignature(const std::string& key, uintmax_t size, int64_t mtime) {
+    uint64_t hash = 1469598103934665603ull;
+    fnv1a(hash, key.data(), key.size());
+    // Only metadata bytes affect UUID resolution. Sibling resources contribute existence.
+    if (endsWith(key, ".meta")) {
+        fnv1a(hash, &size, sizeof(size));
+        fnv1a(hash, &mtime, sizeof(mtime));
+    }
+    return mix64(hash);
+}
 
 ProjectPaths detectProjectPaths(const std::string& path) {
     ProjectPaths paths;
@@ -403,9 +453,7 @@ void AssetIndex::cacheSpriteSubMetas(const ordered_json& subMetas,
     }
 }
 
-void AssetIndex::parsePlistMeta(const std::string& metaPath) {
-    ordered_json meta;
-    if (!jsonFile(metaPath, meta)) return;
+void AssetIndex::parsePlistMeta(const std::string& metaPath, const ordered_json& meta) {
     const std::string plistPath = metaPath.substr(0, metaPath.size() - 5);   // 去掉 .meta
 
     const std::string atlasUuid = strOr(member(meta, "uuid"), "");
@@ -430,9 +478,7 @@ void AssetIndex::parsePlistMeta(const std::string& metaPath) {
     cacheSpriteSubMetas(member(meta, "subMetas"), plistPath);
 }
 
-void AssetIndex::parseTextureMeta(const std::string& metaPath) {
-    ordered_json meta;
-    if (!jsonFile(metaPath, meta)) return;
+void AssetIndex::parseTextureMeta(const std::string& metaPath, const ordered_json& meta) {
     std::string importer = strOr(member(meta, "importer"), "");
     importer = toLower(importer);
     while (!importer.empty() && std::isspace(static_cast<unsigned char>(importer.front())))
@@ -454,9 +500,138 @@ void AssetIndex::parseTextureMeta(const std::string& metaPath) {
     cacheSpriteSubMetas(member(meta, "subMetas"), pngPath);
 }
 
+void AssetIndex::replaceDxSource(const std::string& key, SourcePtr source) {
+    const auto previous = dxSources_.find(key);
+    if (previous != dxSources_.end()) {
+        for (const auto& item : previous->second->entries) {
+            auto it = dxOwners_.find(item.first);
+            auto& owners = it->second;
+            owners.erase(std::remove(owners.begin(), owners.end(), previous->second.get()), owners.end());
+            if (owners.empty()) dxOwners_.erase(it);
+        }
+        dxSources_.erase(previous);
+    }
+    if (!source) return;
+    for (const auto& item : source->entries) {
+        auto& owners = dxOwners_[item.first];
+        auto position = std::lower_bound(owners.begin(), owners.end(), source.get(), [](auto a, auto b) {
+            return std::tie(a->priority, a->path) < std::tie(b->priority, b->path);
+        });
+        owners.insert(position, source.get());
+    }
+    dxSources_[key] = std::move(source);
+}
+
+AssetIndex::SourcePtr AssetIndex::readDxSource(const fs::path& file, bool strict) {
+    const auto path = file.u8string();
+    ordered_json meta;
+    if (!jsonFile(path, meta) || !meta.is_object()) {
+        if (strict) throw std::runtime_error("无法读取资源元数据：" + path);
+        return {};
+    }
+    auto source = std::make_shared<DxSource>();
+    source->path = path;
+    auto resource = file; resource.replace_extension();
+    auto collect = [&](auto&& self, const ordered_json& value, const std::string& name, bool sub) -> void {
+        if (!value.is_object()) return;
+        const auto uuid = strOr(member(value, "uuid"), "");
+        auto type = creatorAssetType(value, resource);
+        if (sub && type == "cc.Texture2D") type = "cc.SpriteFrame";
+        if (!uuid.empty()) {
+            AssetChoiceInfo choice{uuid, name, {}, type};
+            prepareChoice(choice, path);
+            source->choices.push_back(std::move(choice));
+        }
+        const auto& children = member(value, "subMetas");
+        if (children.is_object()) for (auto it = children.begin(); it != children.end(); ++it)
+            self(self, it.value(), resource.stem().u8string() + "/" + it.key(), true);
+    };
+    collect(collect, meta, resource.filename().u8string(), false);
+    AssetIndex parsed;
+    const auto ext = toLower(resource.extension().u8string());
+    if (ext == ".png") {
+        source->priority = 2;
+        parsed.parseTextureMeta(path, meta);
+    } else if (ext == ".plist") {
+        source->priority = 1;
+        parsed.parsePlistMeta(path, meta);
+    } else if (ext == ".ttf" || ext == ".otf" || ext == ".ttc" || ext == ".fnt") {
+        const auto uuid = strOr(member(meta, "uuid"), "");
+        if (!uuid.empty() && fs::is_regular_file(resource)) parsed.entries_[uuid].path = resource.u8string();
+    }
+    source->entries = std::move(parsed.entries_);
+    return source;
+}
+
+void AssetIndex::findDxMounts() {
+    for (const auto* mount : {&paths_.atlasRoot, &paths_.textureRoot, &paths_.fontRoot, &paths_.assetsRoot}) {
+        std::error_code ec;
+        const auto root = fs::canonical(u8path(*mount), ec);
+        if (!ec) dxMounts_.emplace(pathKey(root) + "/", mount == &paths_.assetsRoot ? "" : u8path(*mount).filename().u8string() + "/");
+    }
+}
+void AssetIndex::prepareChoice(AssetChoiceInfo& choice, const std::string& metaPath) const {
+    choice.path = metaPath.substr(0, metaPath.size() - 5);
+    choice.source = u8path(choice.path).lexically_relative(u8path(paths_.assetsRoot)).u8string();
+    const auto key = pathKey(u8path(choice.path));
+    for (auto it = dxMounts_.rbegin(); it != dxMounts_.rend(); ++it) {
+        if (key.compare(0, it->first.size(), it->first) != 0) continue;
+        const auto relative = u8path(choice.path).lexically_normal().generic_u8string();
+        // Split by components so Unicode case folding never changes the byte offset used for display.
+        auto suffix = u8path(relative);
+        auto prefix = u8path(it->first).lexically_normal();
+        auto part = suffix.begin();
+        for (const auto& element : prefix) if (!element.empty() && part != suffix.end()) ++part;
+        fs::path tail;
+        for (; part != suffix.end(); ++part) tail /= *part;
+        choice.source = it->second + tail.generic_u8string();
+        break;
+    }
+    std::replace(choice.source.begin(), choice.source.end(), '/', '\\');
+    choice.searchText = toLower(choice.name + " " + choice.path + " " + choice.uuid);
+    std::replace(choice.searchText.begin(), choice.searchText.end(), '/', '\\');
+}
+
+void AssetIndex::updateDxChoices(const std::set<std::string>* affected) {
+    if (affected && affected->empty()) return;
+    auto result = std::make_shared<std::vector<AssetChoiceInfo>>();
+    if (affected && dxChoices_) {
+        result->reserve(dxChoices_->size());
+        for (const auto& choice : *dxChoices_)
+            if (!affected->count(choice.uuid)) result->push_back(choice);
+        for (const auto& uuid : *affected) dxFonts_.erase(uuid);
+    } else dxFonts_.clear();
+    const auto kept = result->size();
+    std::set<std::string> seen;
+    for (const auto& source : dxSources_) {
+        for (const auto& choice : source.second->choices) {
+            if (affected && !affected->count(choice.uuid)) continue;
+            if (!seen.insert(choice.uuid).second) continue;
+            result->push_back(choice);
+            if (choice.type == "cc.TTFFont" || choice.type == "cc.BitmapFont")
+                dxFonts_[choice.uuid] = choice.type == "cc.BitmapFont";
+        }
+    }
+    const auto less = [](const auto& a, const auto& b) {
+        return std::tie(a.name, a.path, a.uuid) < std::tie(b.name, b.path, b.uuid);
+    };
+    const auto split = result->begin() + kept;
+    std::sort(split, result->end(), less);
+    std::inplace_merge(result->begin(), split, result->end(), less);
+    dxChoices_ = std::move(result);
+}
+
 void AssetIndex::build(const ProjectPaths& paths) {
     ProfScope _pBuild("AssetIndex::build");
     paths_ = paths;
+    if (paths.isHd) {
+        findDxMounts();
+        visitHdAssetFiles(paths, [&](const fs::path&, const fs::path& file) {
+            if (toLower(file.extension().u8string()) == ".meta") replaceDxSource(pathKey(file), readDxSource(file, false));
+        });
+        updateDxChoices();
+        return;
+    }
     const auto& assetsDir = paths.assetsRoot;
 
     // 一次遍历 assets，按参考实现的处理顺序分三类消费
@@ -475,9 +650,7 @@ void AssetIndex::build(const ProjectPaths& paths) {
     std::error_code ec;
     {
         ProfScope _p("AssetIndex.scan(assets)");
-        if (paths.isHd) {
-            visitHdAssetFiles(paths, [&](const fs::path&, const fs::path& file) { collectMeta(file); });
-        } else if (fs::is_directory(u8path(assetsDir), ec)) {
+        if (fs::is_directory(u8path(assetsDir), ec)) {
             for (fs::recursive_directory_iterator it(u8path(assetsDir), ec), end; it != end;
                  it.increment(ec)) {
                 if (ec) break;
@@ -504,26 +677,38 @@ void AssetIndex::build(const ProjectPaths& paths) {
     // 2) assets 下的 .plist.meta
     {
         ProfScope _p("AssetIndex.plist(assets)");
-        for (const std::string& metaPath : plistMetasFromAssets) parsePlistMeta(metaPath);
+        for (const std::string& metaPath : plistMetasFromAssets) {
+            ordered_json meta;
+            if (jsonFile(metaPath, meta)) parsePlistMeta(metaPath, meta);
+        }
     }
     // 3) 图集目录下的 .plist.meta
     std::vector<std::string> plistMetasFromAtlas;
     if (!paths.isHd) {
         ProfScope _p("AssetIndex.plist(atlas scan+parse)");
         scanDir(paths.atlasRoot, ".plist.meta", plistMetasFromAtlas);
-        for (const std::string& metaPath : plistMetasFromAtlas) parsePlistMeta(metaPath);
+        for (const std::string& metaPath : plistMetasFromAtlas) {
+            ordered_json meta;
+            if (jsonFile(metaPath, meta)) parsePlistMeta(metaPath, meta);
+        }
     }
     // 4) assets 下的 .png.meta
     {
         ProfScope _p("AssetIndex.png(assets)");
-        for (const std::string& metaPath : pngMetasFromAssets) parseTextureMeta(metaPath);
+        for (const std::string& metaPath : pngMetasFromAssets) {
+            ordered_json meta;
+            if (jsonFile(metaPath, meta)) parseTextureMeta(metaPath, meta);
+        }
     }
     // 5) 贴图目录下的 .png.meta
     if (!paths.isHd) {
         ProfScope _p("AssetIndex.png(texture scan+parse)");
         std::vector<std::string> pngMetasFromTexture;
         scanDir(paths.textureRoot, ".png.meta", pngMetasFromTexture);
-        for (const std::string& metaPath : pngMetasFromTexture) parseTextureMeta(metaPath);
+        for (const std::string& metaPath : pngMetasFromTexture) {
+            ordered_json meta;
+            if (jsonFile(metaPath, meta)) parseTextureMeta(metaPath, meta);
+        }
     }
 }
 
@@ -532,25 +717,40 @@ void AssetIndex::saveCache(const std::string& cachePath, uint64_t signature) con
     std::string out;
     out.reserve(entries_.size() * 48);
     out.append(kAssetCacheMagic, 4);
-    putU32(out, kAssetCacheFormat);
+    putU32(out, paths_.isHd ? 2 : kAssetCacheFormat);
     putU64(out, signature);
-    putU32(out, static_cast<uint32_t>(entries_.size()));   // 上限由读取端兜底
-    for (const auto& kv : entries_) {
-        putStr(out, kv.first);
-        const Entry& e = kv.second;
-        out.push_back(e.isSprite ? 1 : 0);
-        putStr(out, e.path);
-        if (!e.isSprite) continue;
-        putStr(out, e.sprite.plist);
-        putStr(out, e.sprite.sprite);
-        const double nums[12] = {e.sprite.width,      e.sprite.height,     e.sprite.rawWidth,
-                                 e.sprite.rawHeight,  e.sprite.trimX,      e.sprite.trimY,
-                                 e.sprite.offsetX,    e.sprite.offsetY,    e.sprite.borderTop,
-                                 e.sprite.borderBottom, e.sprite.borderLeft, e.sprite.borderRight};
-        out.append(reinterpret_cast<const char*>(nums), sizeof(nums));
-        out.push_back(e.sprite.rotated ? 1 : 0);
-        putStr(out, e.sprite.rawTextureUuid);
-    }
+    const auto writeEntries = [&](const Entries& entries) {
+        putU32(out, static_cast<uint32_t>(entries.size()));   // 上限由读取端兜底
+        for (const auto& kv : entries) {
+            putStr(out, kv.first);
+            const Entry& e = kv.second;
+            out.push_back(e.isSprite ? 1 : 0);
+            putStr(out, e.path);
+            if (!e.isSprite) continue;
+            putStr(out, e.sprite.plist);
+            putStr(out, e.sprite.sprite);
+            const double nums[12] = {e.sprite.width,      e.sprite.height,     e.sprite.rawWidth,
+                                     e.sprite.rawHeight,  e.sprite.trimX,      e.sprite.trimY,
+                                     e.sprite.offsetX,    e.sprite.offsetY,    e.sprite.borderTop,
+                                     e.sprite.borderBottom, e.sprite.borderLeft, e.sprite.borderRight};
+            out.append(reinterpret_cast<const char*>(nums), sizeof(nums));
+            out.push_back(e.sprite.rotated ? 1 : 0);
+            putStr(out, e.sprite.rawTextureUuid);
+        }
+    };
+    if (paths_.isHd) {
+        putU32(out, static_cast<uint32_t>(dxSources_.size()));
+        for (const auto& item : dxSources_) {
+            const auto& source = *item.second;
+            putStr(out, source.path);
+            out.push_back(static_cast<char>(source.priority));
+            writeEntries(source.entries);
+            putU32(out, static_cast<uint32_t>(source.choices.size()));
+            for (const auto& choice : source.choices) {
+                putStr(out, choice.uuid); putStr(out, choice.name); putStr(out, choice.type);
+            }
+        }
+    } else writeEntries(entries_);
     std::string err;
     writeFileBin(u8path(cachePath), out, err);   // 原子替换，其他进程只能读到完整的快照。
 }
@@ -568,7 +768,7 @@ bool AssetIndex::loadCache(const std::string& cachePath, const uint64_t* expecte
     Reader r{raw.data(), raw.size(), /*off=*/4, true};   // magic 已用 memcmp 校验
     const uint32_t fmt = r.u32();
     const uint64_t sig = r.u64();
-    if (fmt != kAssetCacheFormat) {
+    if (fmt != (paths_.isHd ? 2 : kAssetCacheFormat)) {
         if (profEnabled()) std::fprintf(stderr, "[prof] cache miss: fmt=%u\n", fmt);
         return false;
     }
@@ -577,53 +777,80 @@ bool AssetIndex::loadCache(const std::string& cachePath, const uint64_t* expecte
                                         (unsigned long long)sig, (unsigned long long)*expectedSignature);
         return false;
     }
-    const uint32_t count = r.u32();
-    if (!r.ok || count > kAssetCacheMaxEntries) {
-        if (profEnabled()) std::fprintf(stderr, "[prof] cache miss: count=%u ok=%d\n", count, (int)r.ok);
-        return false;
-    }
-    std::map<std::string, Entry> loaded;
-    for (uint32_t i = 0; i < count; i++) {
-        Entry e;
-        std::string uuid = r.str();
-        const auto type = r.u8();
-        if (type > 1) return false;
-        e.isSprite = type == 1;
-        e.path = r.str();
-        if (e.isSprite) {
-            e.sprite.plist = r.str();
-            e.sprite.sprite = r.str();
-            double nums[12];
-            for (double& v : nums) v = r.f64();
-            e.sprite.width = nums[0];
-            e.sprite.height = nums[1];
-            e.sprite.rawWidth = nums[2];
-            e.sprite.rawHeight = nums[3];
-            e.sprite.trimX = nums[4];
-            e.sprite.trimY = nums[5];
-            e.sprite.offsetX = nums[6];
-            e.sprite.offsetY = nums[7];
-            e.sprite.borderTop = nums[8];
-            e.sprite.borderBottom = nums[9];
-            e.sprite.borderLeft = nums[10];
-            e.sprite.borderRight = nums[11];
-            const auto rotated = r.u8();
-            if (rotated > 1) return false;
-            e.sprite.rotated = rotated == 1;
-            e.sprite.rawTextureUuid = r.str();
-        }
-        if (!r.ok || uuid.empty()) {
-            if (profEnabled()) std::fprintf(stderr, "[prof] cache miss: entry %u ok=%d uuidEmpty=%d off=%zu/%zu\n",
-                                            i, (int)r.ok, (int)uuid.empty(), r.off, r.n);
+    const auto readEntries = [&](Entries& loaded) {
+        const uint32_t count = r.u32();
+        if (!r.ok || count > kAssetCacheMaxEntries) {
+            if (profEnabled()) std::fprintf(stderr, "[prof] cache miss: count=%u ok=%d\n", count, (int)r.ok);
             return false;
         }
-        if (!loaded.emplace(std::move(uuid), std::move(e)).second) return false;
-    }
+        for (uint32_t i = 0; i < count; i++) {
+            Entry e;
+            std::string uuid = r.str();
+            const auto type = r.u8();
+            if (type > 1) return false;
+            e.isSprite = type == 1;
+            e.path = r.str();
+            if (e.isSprite) {
+                e.sprite.plist = r.str();
+                e.sprite.sprite = r.str();
+                double nums[12];
+                for (double& v : nums) v = r.f64();
+                e.sprite.width = nums[0];
+                e.sprite.height = nums[1];
+                e.sprite.rawWidth = nums[2];
+                e.sprite.rawHeight = nums[3];
+                e.sprite.trimX = nums[4];
+                e.sprite.trimY = nums[5];
+                e.sprite.offsetX = nums[6];
+                e.sprite.offsetY = nums[7];
+                e.sprite.borderTop = nums[8];
+                e.sprite.borderBottom = nums[9];
+                e.sprite.borderLeft = nums[10];
+                e.sprite.borderRight = nums[11];
+                const auto rotated = r.u8();
+                if (rotated > 1) return false;
+                e.sprite.rotated = rotated == 1;
+                e.sprite.rawTextureUuid = r.str();
+            }
+            if (!r.ok || uuid.empty()) {
+                if (profEnabled()) std::fprintf(stderr, "[prof] cache miss: entry %u ok=%d uuidEmpty=%d off=%zu/%zu\n",
+                                                i, (int)r.ok, (int)uuid.empty(), r.off, r.n);
+                return false;
+            }
+            if (!loaded.emplace(std::move(uuid), std::move(e)).second) return false;
+        }
+        return true;
+    };
+    AssetIndex decoded;
+    if (paths_.isHd) {
+        findDxMounts();
+        const auto count = r.u32();
+        if (count > kAssetCacheMaxEntries) return false;
+        for (uint32_t n = 0; n < count; ++n) {
+            auto source = std::make_shared<DxSource>();
+            source->path = r.str();
+            source->priority = r.u8();
+            if (!endsWith(toLower(source->path), ".meta") || source->priority > 2 || !readEntries(source->entries))
+                return false;
+            const auto choices = r.u32();
+            if (choices > kAssetCacheMaxEntries) return false;
+            for (uint32_t i = 0; i < choices; ++i) {
+                AssetChoiceInfo choice{r.str(), r.str(), {}, r.str()};
+                prepareChoice(choice, source->path);
+                if (!r.ok || choice.uuid.empty()) return false;
+                source->choices.push_back(std::move(choice));
+            }
+            decoded.replaceDxSource(pathKey(u8path(source->path)), source);
+        }
+    } else if (!readEntries(decoded.entries_)) return false;
     if (!r.atEnd()) {
         if (profEnabled()) std::fprintf(stderr, "[prof] cache miss: tail off=%zu/%zu\n", r.off, r.n);
         return false;
     }
-    entries_ = std::move(loaded);
+    entries_ = std::move(decoded.entries_);
+    dxSources_ = std::move(decoded.dxSources_);
+    dxOwners_ = std::move(decoded.dxOwners_);
+    if (paths_.isHd) updateDxChoices();
     sourceSignature_ = sig;
     return true;
 }
@@ -883,10 +1110,86 @@ std::shared_ptr<const AssetIndex> AssetIndex::forPrefab(const std::string& prefa
 
 #undef ASSET_INDEX_TEST_HOOK
 
+void AssetIndex::refreshDx(const ProjectPaths& paths, const std::set<std::string>& changed,
+                           uint64_t signature, size_t& parsed) {
+    const auto key = projectIndexKey(paths);
+    auto& store = assetIndexStore();
+    std::shared_ptr<AssetIndexRequest> previous;
+    std::shared_ptr<AssetIndexDiskGate> gate;
+    {
+        const std::lock_guard<std::mutex> lock(store.mutex);
+        const auto it = store.live.find(key);
+        if (it != store.live.end()) previous = it->second;
+        gate = projectDiskGate(store, key);
+    }
+    if (!previous) {
+        // A cold project has no in-memory baseline. Strict loading validates its disk snapshot.
+        forPrefab((u8path(paths.prefabRoot) / "__resource_context.prefab").u8string());
+        return;
+    }
+    const auto base = previous->result.get();
+    auto next = std::make_shared<AssetIndex>(*base);
+    std::set<std::string> metas;
+    for (const auto& path : changed) {
+        if (endsWith(path, ".meta")) metas.insert(path);
+        else {
+            metas.insert(path + ".meta");
+            if (endsWith(path, ".png")) metas.insert(path.substr(0, path.size() - 4) + ".plist.meta");
+        }
+    }
+    std::set<std::string> affected;
+    for (const auto& keyPath : metas) {
+        const auto old = next->dxSources_.find(keyPath);
+        if (old != next->dxSources_.end())
+            for (const auto& choice : old->second->choices) affected.insert(choice.uuid);
+        const auto file = u8path(keyPath);
+        SourcePtr source;
+        if (fs::is_regular_file(file)) {
+            // Preserve the resource's display casing in newly added picker items.
+            auto actual = file;
+#ifdef _WIN32
+            WIN32_FIND_DATAW data{};
+            const auto handle = FindFirstFileW(file.c_str(), &data);
+            if (handle != INVALID_HANDLE_VALUE) {
+                FindClose(handle);
+                actual = file.parent_path() / data.cFileName;
+            }
+#endif
+            ++parsed;
+            source = next->readDxSource(actual, true);
+        }
+        if (source) for (const auto& choice : source->choices) affected.insert(choice.uuid);
+        next->replaceDxSource(keyPath, std::move(source));
+    }
+    next->updateDxChoices(&affected);
+    next->sourceSignature_ = signature;
+    auto request = std::make_shared<AssetIndexRequest>();
+    request->ready = next;
+    request->promise.set_value(next);
+    const std::lock_guard<std::mutex> diskLock(gate->mutex);
+    {
+        const std::lock_guard<std::mutex> lock(store.mutex);
+        const auto it = store.live.find(key);
+        if (it == store.live.end() || it->second != previous) return;
+        it->second = request;
+        gate->preview = next;
+    }
+    const auto cache = assetCachePath(key);
+    if (!cache.empty()) next->saveCache(cache, signature);
+}
+
+const AssetIndex::Entry* AssetIndex::lookup(const std::string& uuid) const {
+    if (paths_.isHd) {
+        const auto owners = dxOwners_.find(uuid);
+        return owners == dxOwners_.end() ? nullptr : &owners->second.back()->entries.at(uuid);
+    }
+    const auto it = entries_.find(uuid);
+    return it == entries_.end() ? nullptr : &it->second;
+}
+
 std::string AssetIndex::resolvePath(const std::string& uuid) const {
-    auto it = entries_.find(uuid);
-    if (it == entries_.end() || it->second.isSprite) return "";
-    return it->second.path;
+    const auto* entry = lookup(uuid);
+    return entry && !entry->isSprite ? entry->path : "";
 }
 
 std::string AssetIndex::resolveAtlasPath(const std::string& uuid) const {
@@ -894,9 +1197,8 @@ std::string AssetIndex::resolveAtlasPath(const std::string& uuid) const {
 }
 
 const SpriteMeta* AssetIndex::resolveSpriteFrame(const std::string& uuid) const {
-    auto it = entries_.find(uuid);
-    if (it == entries_.end() || !it->second.isSprite) return nullptr;
-    return &it->second.sprite;
+    const auto* entry = lookup(uuid);
+    return entry && entry->isSprite ? &entry->sprite : nullptr;
 }
 
 const SpriteMeta* AssetIndex::resolveAtlasFrame(const std::string& atlasUuid,
@@ -908,7 +1210,14 @@ const SpriteMeta* AssetIndex::resolveAtlasFrame(const std::string& atlasUuid,
     const size_t dot = nameNoExt.find_last_of('.');
     if (dot != std::string::npos) nameNoExt = nameNoExt.substr(0, dot);
     // 参考实现按缓存顺序遍历，这里同样按 uuid 的字典序稳定遍历
-    for (const auto& kv : entries_) {
+    const Entries* entries = &entries_;
+    if (paths_.isHd) {
+        const auto source = dxSources_.find(pathKey(u8path(atlas + ".meta")));
+        if (source == dxSources_.end()) return nullptr;
+        entries = &source->second->entries;
+    }
+    for (const auto& kv : *entries) {
+        if (paths_.isHd && lookup(kv.first) != &kv.second) continue;
         if (!kv.second.isSprite) continue;
         if (toLower(withSlashes(kv.second.sprite.plist)) != atlasKey) continue;
         const std::string& frame = kv.second.sprite.sprite;
@@ -923,9 +1232,7 @@ const SpriteMeta* AssetIndex::resolveAtlasFrame(const std::string& atlasUuid,
 }
 
 std::string AssetIndex::resolveTexturePath(const std::string& uuid) const {
-    auto it = entries_.find(uuid);
-    if (it == entries_.end() || it->second.isSprite) return "";
-    const std::string& path = it->second.path;
+    const auto path = resolvePath(uuid);
     if (toLower(path).size() >= 4 && toLower(path).compare(toLower(path).size() - 4, 4, ".png") == 0) {
         return path;
     }
@@ -934,16 +1241,18 @@ std::string AssetIndex::resolveTexturePath(const std::string& uuid) const {
 
 std::vector<std::string> AssetIndex::fontFiles() const {
     std::vector<std::string> out;
-    for (const auto& kv : entries_) {
-        const Entry& e = kv.second;
-        if (e.isSprite || e.path.empty()) continue;
+    const auto add = [&](const Entry& e) {
+        if (e.isSprite || e.path.empty()) return;
         const std::string lower = toLower(e.path);
         if (!endsWith(lower, ".ttf") && !endsWith(lower, ".otf") && !endsWith(lower, ".ttc")
             && !endsWith(lower, ".otc")) {
-            continue;
+            return;
         }
         out.push_back(lower);
-    }
+    };
+    if (paths_.isHd) {
+        for (const auto& item : dxOwners_) add(item.second.back()->entries.at(item.first));
+    } else for (const auto& item : entries_) add(item.second);
     std::sort(out.begin(), out.end());
     out.erase(std::unique(out.begin(), out.end()), out.end());
     return out;
