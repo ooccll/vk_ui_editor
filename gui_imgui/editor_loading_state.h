@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <set>
 #include <string>
 
 namespace editor {
@@ -10,6 +11,8 @@ struct WorkspaceLoadingState {
     uint64_t synchronousRenders = 0;
     std::string status = "idle", error;
     std::string previewPath;
+    // 仅 GUI 线程记录本次加载入队后发布的 DX 贴图变动。
+    std::set<std::string> pendingTextureChanges;
     WorkspaceLoadPhase phase = WorkspaceLoadPhase::Queued;
     bool requested = false, speculative = false;
     bool startupRestore = false; // 资源变化导致重新排队时也保留启动恢复语义。

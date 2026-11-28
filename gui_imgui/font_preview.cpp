@@ -21,7 +21,7 @@ bool renderFontPreview(const std::string& prefab, const std::string& uuid,
     std::string ext = u8path(file).extension().u8string();
     for (auto& c : ext) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
     const bool bitmap = ext == ".fnt";
-    const pr::BmFont* bm = nullptr;
+    std::shared_ptr<const pr::BmFont> bm;
     const pr::FontTables* tables = nullptr;
     bool numeric = false;
     metadata.family = u8path(file).stem().u8string();
@@ -109,7 +109,7 @@ bool renderFontPreview(const std::string& prefab, const std::string& uuid,
             options.verticalAlign = 0;
             options.enableWrapText = false;
             options.overflow = 0;
-            if (!text.empty() && !pr::renderBmFontText(image, text, file, int(padding), int(y), int(usable),
+            if (!text.empty() && !pr::renderBmFontText(image, text, *bm, int(padding), int(y), int(usable),
                     int(std::ceil(lineHeight)), options, white, error)) {
                 if (error.empty()) error = "无法绘制位图字体试样";
                 return false;

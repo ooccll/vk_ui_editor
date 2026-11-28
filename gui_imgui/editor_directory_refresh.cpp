@@ -6,6 +6,7 @@
 #include "editor_log.h"
 #include "editor_preview.h"
 #include "directory_monitor.h"
+#include "bmfont.h"
 #include "atlas_jobs.h"
 #include "editor_selection.h"
 #include "editor_canvas.h"
@@ -402,6 +403,10 @@ static void publishDxResources(Application& app, PrefabRefreshService& state, co
     if (indexChanged) ++state.dxIndexBatches; else ++state.dxTextureBatches;
     auto files = std::move(dx.changedFiles);
     files.insert(dx.textures.begin(), dx.textures.end());
+    const auto changedTexture = [&](const std::string& path) {
+        return files.count(DirectoryMonitor::normalizeRoot(path)) != 0;
+    };
+    if (!files.empty()) pr::invalidateBmFontTextures(changedTexture);
     for (const auto& view : app.session.workspaces) {
         const auto context = state.resourceContexts.find(DirectoryMonitor::normalizeRoot(view->prefabRoot));
         if (context == state.resourceContexts.end() ||
@@ -416,12 +421,16 @@ static void publishDxResources(Application& app, PrefabRefreshService& state, co
             invalidateViewResourcePreview(*view, index != nullptr);
             view->preview.visualProbeIndex = index;
         } else {
-            ++view->loading.resourceRevision;
+            // The visible frame and the incoming frame may reference different PNGs.
+            // The loader checks the completed incoming frame before publishing it.
+            if (view->loading.requested && view->loading.status != "failed" &&
+                (!view->workspaceReady || !view->loading.previewPath.empty())) {
+                view->loading.pendingTextureChanges.insert(dx.textures.begin(), dx.textures.end());
+            }
             view->panels.inspectorUi.invalidateTextures(dx.textures, used);
             if (!view->preview.visualProbeAtlas ||
-                view->preview.visualProbeAtlas->invalidateTextures([&](const std::string& path) {
-                    return dx.textures.count(DirectoryMonitor::normalizeRoot(path)) != 0;
-                }) || !view->reference.references.nodes.empty()) invalidateViewTexturePreview(*view);
+                view->preview.visualProbeAtlas->invalidateTextures(changedTexture) ||
+                !view->reference.references.nodes.empty()) invalidateViewTexturePreview(*view);
         }
         if (!files.empty()) {
             logLine(*view, "DX 资源已刷新：" + std::to_string(files.size()) + " 个文件" +

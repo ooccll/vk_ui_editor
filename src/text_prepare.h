@@ -9,9 +9,12 @@
 
 namespace pr {
 
+class AtlasCache;
+
 struct TextRefresh {
     // 结构化诊断（无法度量、字体缺失等），由调用方输出，不进入对拍状态 JSON
     std::vector<Diagnostic>* diagnostics = nullptr;
+    AtlasCache* atlas = nullptr;
     std::set<std::string> reported;   // 同一事实只报一次（布局期间文本刷新会被反复调用）
 
     // 单次布局内的文本测量记忆化：一次布局会多次遍历全树做度量（初始一次 + computeLayout

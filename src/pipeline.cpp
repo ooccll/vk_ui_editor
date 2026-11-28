@@ -88,6 +88,7 @@ void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
     applyPreviewFontOverride(root, index, opt.previewFont);
     TextRefresh refresh;
     refresh.diagnostics = opt.diagnostics;
+    refresh.atlas = opt.textureDependencies;
 
     {
         ProfScope _p("layout.spriteSizes");

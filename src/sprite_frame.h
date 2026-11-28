@@ -50,6 +50,8 @@ public:
                       const SpriteSettings& settings, const Image& image);
     // 缓存占用字节数（调试/测试用）
     void releaseDecoded();
+    void recordTextureUse(const std::string& path) { usedTextures_.insert(path); }
+    const std::set<std::string>& usedTextures() const { return usedTextures_; }
     bool invalidateTextures(const std::function<bool(const std::string&)>& changed);
     size_t surfaceBytes() const { return surfaceBytes_; }
     size_t cacheBytes() const {

@@ -175,6 +175,12 @@ int runScreenshot(Application& app, SessionState& session, WorkspaceState& st, H
                 satisfied &= prefabDirectoryRefreshReport(app)["dxErrors"].size() == wait["dxErrors"].get<size_t>();
             if (wait.contains("dxParsedMetas"))
                 satisfied &= prefabDirectoryRefreshReport(app).value("dxParsedMetas", uint64_t(0)) >= wait["dxParsedMetas"].get<uint64_t>();
+            if (wait.contains("dxTextureBatches"))
+                satisfied &= prefabDirectoryRefreshReport(app).value("dxTextureBatches", uint64_t(0)) >= wait["dxTextureBatches"].get<uint64_t>();
+            if (wait.contains("fileExists")) {
+                std::error_code ec;
+                satisfied &= fs::is_regular_file(u8path(wait["fileExists"].get<std::string>()), ec);
+            }
             if (wait.contains("dxPreparing") || wait.contains("resourceEventsPending")) {
                 const auto resources = prefabDirectoryRefreshReport(app);
                 for (const auto key : {"dxPreparing", "resourceEventsPending"})

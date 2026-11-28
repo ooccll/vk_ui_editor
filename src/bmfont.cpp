@@ -2,6 +2,7 @@
 #include "bmfont.h"
 
 #include "font_tables.h"
+#include "sprite_frame.h"
 #include "text_common.h"
 
 #include <algorithm>
@@ -24,18 +25,36 @@ void applyVerticalBmFontOptions(const ordered_json& data, BmFontLayoutOptions& o
 
 namespace {
 
+struct BmFontCache {
+    std::mutex mutex;
+    std::map<std::string, std::shared_ptr<const BmFont>> fonts;
+};
+
+BmFontCache& bmFontCache() {
+    static BmFontCache cache;
+    return cache;
+}
+
+std::string physicalFontPath(const std::string& path) {
+    std::error_code error;
+    const auto physical = fs::weakly_canonical(u8path(path), error);
+    return error ? path : physical.u8string();
+}
+
 // 对应 os.path.dirname
 std::string dirNameOf(const std::string& path) {
     const size_t slash = path.find_last_of("/\\");
     return slash == std::string::npos ? std::string() : path.substr(0, slash);
 }
 
-// 把行拆成非空 token：line.strip().split(" ") 后滤掉空串（只按 ASCII 空格切）
+// Split at ASCII spaces outside quotes so a page file name can contain spaces.
 std::vector<std::string> splitSpaces(const std::string& line) {
     std::vector<std::string> parts;
     std::string current;
+    bool quoted = false;
     for (char c : line) {
-        if (c == ' ') {
+        if (c == '"') quoted = !quoted;
+        if (c == ' ' && !quoted) {
             if (!current.empty()) parts.push_back(current);
             current.clear();
         } else {
@@ -110,15 +129,11 @@ int pyFloorDiv(int a, int b) {
     return q;
 }
 
-} // namespace
-
-const BmFont* loadBmFont(const std::string& filePath) {
-    static std::map<std::string, std::unique_ptr<BmFont>> cache;
-    // 进程内全局缓存：GUI 后台线程与渲染线程可能并发调用，必须加锁（map 结点地址稳定）
-    static std::mutex cacheMutex;
-    const std::lock_guard<std::mutex> lock(cacheMutex);
-    auto cached = cache.find(filePath);
-    if (cached != cache.end()) return cached->second.get();
+std::shared_ptr<const BmFont> loadCachedBmFont(const std::string& filePath) {
+    auto& cache = bmFontCache();
+    const std::lock_guard<std::mutex> lock(cache.mutex);
+    auto cached = cache.fonts.find(filePath);
+    if (cached != cache.fonts.end()) return cached->second;
 
     std::string raw;
     std::string readError;
@@ -147,7 +162,8 @@ const BmFont* loadBmFont(const std::string& filePath) {
         start = nl + 1;
     }
 
-    auto font = std::make_unique<BmFont>();
+    auto font = std::make_shared<BmFont>();
+    font->sourcePath = physicalFontPath(filePath);
     const std::string directory = dirNameOf(filePath);
     std::string err;
     for (const std::string& rawLine : lines) {
@@ -173,6 +189,7 @@ const BmFont* loadBmFont(const std::string& filePath) {
             if (name.empty()) continue;   // 参考实现在这里会去 open 目录，直接跳过
             const std::string pagePath =
                 (directory.empty() ? std::string() : directory + "/") + name;
+            font->pagePaths.push_back(physicalFontPath(pagePath));
             std::error_code ec;
             if (!fs::is_regular_file(u8path(pagePath), ec)) continue;
             Image page;
@@ -211,9 +228,29 @@ const BmFont* loadBmFont(const std::string& filePath) {
         }
     }
 
-    const BmFont* result = font.get();
-    cache[filePath] = std::move(font);
-    return result;
+    cache.fonts.emplace(filePath, font);
+    return font;
+}
+
+} // namespace
+
+std::shared_ptr<const BmFont> loadBmFont(const std::string& filePath, AtlasCache* atlas) {
+    const auto font = loadCachedBmFont(filePath);
+    if (atlas && font) {
+        for (const auto& pagePath : font->pagePaths) atlas->recordTextureUse(pagePath);
+    }
+    return font;
+}
+
+void invalidateBmFontTextures(const std::function<bool(const std::string&)>& changed) {
+    auto& cache = bmFontCache();
+    const std::lock_guard<std::mutex> lock(cache.mutex);
+    for (auto it = cache.fonts.begin(); it != cache.fonts.end();) {
+        const auto& font = *it->second;
+        if (changed(font.sourcePath) || std::any_of(font.pagePaths.begin(), font.pagePaths.end(), changed)) {
+            it = cache.fonts.erase(it);
+        } else ++it;
+    }
 }
 
 namespace {
@@ -507,20 +544,15 @@ bool layoutBmFontGlyphs(const BmFont& font, const std::string& text,
     return true;
 }
 
-bool renderBmFontText(Image& img, const std::string& text, const std::string& bmfontPath,
+bool renderBmFontText(Image& img, const std::string& text, const BmFont& font,
                       int sx, int sy, int sw, int sh, const BmFontLayoutOptions& options,
                       const uint8_t nodeColor[4], std::string& err) {
-    const BmFont* bm = loadBmFont(bmfontPath);
-    if (bm == nullptr) {
-        err = "无法读取位图字体: " + bmfontPath;
-        return false;
-    }
     std::vector<BmFontDrawGlyph> glyphs;
-    if (!layoutBmFontGlyphs(*bm, text, sx, sy, sw, sh, options, glyphs, err)) return false;
+    if (!layoutBmFontGlyphs(font, text, sx, sy, sw, sh, options, glyphs, err)) return false;
     const bool clip = options.overflow != 0 && !options.disablePixelClip;
     for (const auto& placed : glyphs) {
         const auto& info = *placed.glyph;
-        Image glyph = cropImage(bm->pages.at(info.page), info.x, info.y,
+        Image glyph = cropImage(font.pages.at(info.page), info.x, info.y,
                                 info.x + info.width, info.y + info.height);
         if (glyph.width != placed.width || glyph.height != placed.height) {
             glyph = resizeBilinearRgba(glyph, placed.width, placed.height);

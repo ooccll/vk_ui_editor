@@ -907,8 +907,10 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                 static_cast<uint8_t>(toU8(std::min(effectiveOpacity,
                                                    static_cast<double>(node.colorA))))};
             std::string bmError;
-            if (!renderBmFontText(*layer, text, labelFontPath, sx, sy, sw, sh, bmOptions,
-                                  textColor, bmError) && !bmError.empty()) {
+            const auto font = loadBmFont(labelFontPath, context.atlas);
+            if (!font) bmError = "无法读取位图字体: " + labelFontPath;
+            else renderBmFontText(*layer, text, *font, sx, sy, sw, sh, bmOptions, textColor, bmError);
+            if (!bmError.empty()) {
                 err = "位图字体绘制失败（" + node.name + "）: " + bmError;
                 return false;
             }
@@ -959,12 +961,8 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                     RichPaintImage out;
                     const SpriteMeta* info = context.index->resolveAtlasFrame(atlasUuid, name);
                     if (info == nullptr || info->width <= 0.0 || info->height <= 0.0) return out;
-                    std::string path = context.index->resolveTexturePath(info->rawTextureUuid);
-                    if (path.empty()) {
-                        const size_t dot = info->plist.find_last_of('.');
-                        path = (dot == std::string::npos ? info->plist : info->plist.substr(0, dot))
-                             + ".png";
-                    }
+                    const std::string path = spriteTexturePath(*context.index, *info);
+                    context.atlas->recordTextureUse(path);
                     Image image;
                     std::string decodeError;
                     if (!decodePng(path, image, decodeError)) return out;
@@ -1496,7 +1494,7 @@ void nodeScreenBounds(const Node& node, const Viewport& viewport, int& x0, int& 
     if (!label || effectiveLabelOverflow(label->json()) != 0) return;
     const auto path = resolveFontRefPath(label->json(), *index);
     if (!endsWithLower(path, ".fnt")) return;
-    const auto* font = loadBmFont(path);
+    const auto font = loadBmFont(path);
     if (!font) return;
 
     // 横排坐标相对于对齐点，竖排坐标已相对于节点左上角。
@@ -1604,7 +1602,7 @@ bool probeNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
     if(auto* label=node.label()) {
         const auto path=resolveFontRefPath(label->json(),index);
         if(endsWithLower(path,".fnt")) {
-            const auto* font=loadBmFont(path);
+            const auto font=loadBmFont(path, &atlas);
             if(!font||font->chars.empty()||font->pages.empty()){out.reason="missing_resource";return false;}
             const auto text=firstString(label->json(),"_N$string","_string","");
             double maxAdvance=font->fontSize;
@@ -1756,7 +1754,7 @@ bool renderLocalText(Node& source, const AssetIndex& index, AtlasCache& atlas,
                   effectiveLabelOverflow(label->json()) == 0)) {
         const auto path = resolveFontRefPath(label->json(), index);
         if (endsWithLower(path, ".fnt")) {
-            const auto* font = loadBmFont(path);
+            const auto font = loadBmFont(path, &atlas);
             if (!font || font->chars.empty() || font->pages.empty()) {
                 err = "位图字体资源不可用";
                 return false;

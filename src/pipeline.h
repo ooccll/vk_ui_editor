@@ -8,6 +8,7 @@
 
 namespace pr {
 
+class AtlasCache;
 struct PreviewPlacement;
 
 struct PipelineOptions {
@@ -28,6 +29,7 @@ struct PipelineOptions {
     // 结构化诊断（字体无法解析/无法度量等），不进入对拍状态 JSON
     std::vector<Diagnostic>* diagnostics = nullptr;
     PreviewFontOverride previewFont;
+    AtlasCache* textureDependencies = nullptr;
 };
 
 // 等价于 core.prepare_prefab_layout(root, canvas_w, canvas_h, cocos_canvas=True)

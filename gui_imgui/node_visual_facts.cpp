@@ -167,7 +167,7 @@ ordered_json nodeTextMetrics(WorkspaceState& st,int id) {
                 o.enableWrapText=pr::truthy(pr::firstNonNull(d,"_N$enableWrapText","_enableWrapText"));
                 o.spacingX=pr::numOr(pr::firstNonNull(d,"_spacingX","_N$spacingX"),0);
                 pr::applyVerticalBmFontOptions(d,o);
-                pr::BmFontLayout layout;const auto* font=pr::loadBmFont(path);
+                pr::BmFontLayout layout;const auto font=pr::loadBmFont(path);
                 if(font&&pr::measureBmFontText(*font,pr::strOr(pr::firstNonNull(d,"_N$string","_string"),""),o,layout)) {
                     lines=layout.lineWidths.size();width=layout.textWidth;height=layout.textHeight;
                     if(o.vertical)m["layoutBoxSize"]={{"width",layout.contentWidth},{"height",layout.contentHeight}};

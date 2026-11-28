@@ -458,6 +458,94 @@ def external_reload_while_loading(exe, folder):
     print("PASS external reload during HD resource indexing and prefab switch")
 
 
+def bitmap_font_documents(first, second, font_dir):
+    font_id = "60000000-0000-4000-8000-000000000002"
+    page = font_dir / "Font Page.png"
+    (font_dir / "Test.fnt").write_text(
+        'info face="Test" size=32\n'
+        'common lineHeight=32 base=32 scaleW=64 scaleH=32 pages=1 packed=0\n'
+        f'page id=0 file="{page.name}"\nchars count=1\n'
+        'char id=65 x=0 y=0 width=32 height=32 xoffset=0 yoffset=0 xadvance=32 page=0 chnl=15\n',
+        encoding="utf-8",
+    )
+    write(font_dir / "Test.fnt.meta", {"uuid": font_id, "importer": "bitmap-font"})
+    Image.new("RGBA", (64, 32), HD_COLOR).save(page)
+    for prefab in (first, second):
+        write(prefab, [{"__type__": "cc.Prefab", "data": ref(1)}, node(prefab.stem, components=(2,)),
+                       {**label(1, "A"), "_fontSize": 32, "_lineHeight": 32,
+                        "_isSystemFontUsed": False, "_N$file": {"__uuid__": font_id}}])
+    return page
+
+
+def texture_updates_while_loading(exe, folder, renderer, bitmap_font=False):
+    container, first, referenced, _ = hd_project(folder / "DX")
+    second = document(container / "project_hd", name="Second")
+    if bitmap_font:
+        referenced = bitmap_font_documents(first, second, referenced.parents[1] / "Fonts")
+    first_document = json.loads(first.read_text(encoding="utf-8"))
+    second_document = json.loads(second.read_text(encoding="utf-8"))
+    unrelated = referenced.with_name("Unrelated.png")
+    original, replacement = folder / "original.png", folder / "replacement.png"
+    Image.new("RGBA", (64, 32), HD_COLOR).save(original)
+    Image.new("RGBA", (64, 32), UPDATED_COLOR).save(replacement)
+    Image.new("RGBA", (64, 32), HD_COLOR).save(unrelated)
+    gate = folder / "prepared.gate"
+    prepared = gate.with_suffix(".gate.ready")
+    before, after, active = (folder / name for name in
+                             ("unrelated-preview.png", "updated-preview.png", "active-preview.png"))
+
+    report = run(exe, folder / "session", ["--open", str(first), "--startup-shot", "--preview-renderer", renderer], [
+        ready(1), wait(2, 0),
+        action(4, "external-write-text", path=str(gate), text="hold"),
+        *hover_click(6, "result:Second"),
+        action(8, "wait-directory-refresh", fileExists=str(prepared)),
+        # At this point the worker has decoded the texture and is holding the prepared frame.
+        action(10, "external-copy", source=str(replacement), path=str(unrelated)),
+        action(11, "wait-directory-refresh", dxTextureBatches=1),
+        action(13, "external-remove", path=str(gate)),
+        action(14, "wait-directory-refresh", document=second_document),
+        action(16, "preview-save", path=str(before)),
+        action(17, "external-remove", path=str(prepared)),
+        action(18, "external-write-text", path=str(gate), text="hold"),
+        *hover_click(20, "result:Shared"),
+        action(22, "wait-directory-refresh", fileExists=str(prepared)),
+        action(24, "external-copy", source=str(replacement), path=str(referenced)),
+        action(25, "wait-directory-refresh", dxTextureBatches=2),
+        # A later unrelated batch must not hide the earlier change to a texture in use.
+        action(27, "external-copy", source=str(original), path=str(unrelated)),
+        action(28, "wait-directory-refresh", dxTextureBatches=3),
+        action(30, "external-remove", path=str(gate)),
+        action(31, "wait-directory-refresh", document=first_document),
+        action(33, "preview-save", path=str(after)),
+        action(34, "directory-checkpoint"),
+        action(35, "external-copy", source=str(original), path=str(referenced)),
+        action(36, "wait-directory-refresh", dxTextureBatches=4),
+        wait(37, 4),
+        action(38, "directory-checkpoint"),
+        action(39, "preview-save", path=str(active)),
+    ], extra_env={"LOCALAPPDATA": str(folder / "user-data"),
+                  "PREFAB_TEST_WORKSPACE_PIXELS_WAIT_FILE": str(gate.relative_to(ROOT))})
+
+    assert_events(report)
+    assert_open(pages(report)[1], first)
+    assert_color(before, HD_COLOR)
+    assert_color(after, UPDATED_COLOR)
+    assert_color(active, HD_COLOR)
+    before_update, after_update = (event for event in report["events"]
+                                   if event["op"] == "directory-checkpoint")
+    assert before_update["dxTextureBatches"] == 3 and after_update["dxTextureBatches"] == 4, report["events"]
+    loads = report["workspaceLoads"]
+    assert any(load["phase"] == "dx-textures-unrelated" and load["prefab"] == second.name
+               for load in loads), loads
+    requeues = [load for load in loads if load["phase"] == "requeue"]
+    assert len(requeues) == 1, requeues
+    requeue, = requeues
+    assert requeue["reason"] == "dx-textures" and requeue["prefab"] == first.name, requeue
+    assert Path(requeue["texture"]) == referenced, requeue
+    asset = "bitmap font page" if bitmap_font else "sprite texture"
+    print(f"PASS DX {renderer} ignores unrelated PNG and requeues a prepared frame when its {asset} changes")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
@@ -470,6 +558,10 @@ def main():
     mixed_session(args.exe.resolve(), out / "session")
     index_wait_in_open_tab(args.exe.resolve(), out / "progress")
     external_reload_while_loading(args.exe.resolve(), out / "external_reload")
+    for renderer in ("gpu", "cpu"):
+        texture_updates_while_loading(args.exe.resolve(), out / "texture_updates" / renderer, renderer)
+    texture_updates_while_loading(args.exe.resolve(), out / "texture_updates" / "bitmap_font", "gpu",
+                                  bitmap_font=True)
 
 
 if __name__ == "__main__":

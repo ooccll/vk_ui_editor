@@ -155,14 +155,14 @@ void AtlasCache::prefetch(const std::vector<std::string>& texturePaths) {
         }
     }, /*minRowsPerThread=*/1);
     for (size_t i = 0; i < pending.size(); i++) {
-        usedTextures_.insert(pending[i]);
+        recordTextureUse(pending[i]);
         if (!decoded[i].empty()) textures_.emplace(pending[i], std::move(decoded[i]));
     }
 }
 
 const Image* AtlasCache::getTextureImage(const std::string& texturePath) {
     if (texturePath.empty()) return nullptr;
-    usedTextures_.insert(texturePath);
+    recordTextureUse(texturePath);
     auto cached = textures_.find(texturePath);
     if (cached == textures_.end()) {
         Image texture;

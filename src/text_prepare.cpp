@@ -179,7 +179,7 @@ bool refreshBmFontSize(Node* node, const AssetIndex& index, TextRefresh& refresh
     const std::string fontPath = resolveFontRefPath(label->json(), index);
     if (!endsWith(toLower(fontPath), ".fnt")) return false;
 
-    const BmFont* font = loadBmFont(fontPath);
+    const auto font = loadBmFont(fontPath, refresh.atlas);
     if (font == nullptr) {
         Diagnostic d("warning", "font-unavailable", "text-measure",
                      "[Font] 无法读取位图字体，节点 " + node->name + " 的尺寸未计算");

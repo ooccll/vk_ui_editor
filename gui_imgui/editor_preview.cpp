@@ -597,6 +597,14 @@ bool preparePreviewLayout(Application& app, WorkspaceState& st, PreviewRenderFra
         logLine(st, "[字体] " + frame.err);
         return false;
     }
+    frame.indexRef = pr::AssetIndex::forPrefab(frame.abs);
+    // Keep the atlas alive across redraws, including bitmap-font page lookups during layout.
+    if (st.preview.visualProbeIndex != frame.indexRef || !st.preview.visualProbeAtlas) {
+        st.preview.visualProbeIndex = frame.indexRef;
+        st.preview.visualProbeAtlas = std::make_unique<pr::AtlasCache>(*frame.indexRef);
+    }
+    frame.atlas = st.preview.visualProbeAtlas.get();
+    if (st.hdProject) frame.po.textureDependencies = frame.atlas;
     frame.po.canvasW = static_cast<double>(st.canvas.previewCanvasWidth);
     frame.po.canvasH = static_cast<double>(st.canvas.previewCanvasHeight);
     frame.po.cocosCanvas = st.preview.cocosCanvas;             // 与 render 子命令同口径（本版默认 false，见 WorkspaceState 注释）
@@ -674,16 +682,7 @@ void preparePreviewResources(Application& app, WorkspaceState& st, PreviewRender
         st.canvas.dynHoverIdx = 0;
     }
 
-    frame.indexRef = pr::AssetIndex::forPrefab(frame.abs);
-
     if (frame.indexRef != app.startupAssets.index) warmFontNamesInBackground(app, frame.indexRef);
-    // 图集缓存常驻：既让测距的惰性探测能在后续帧复用已解码贴图，也让改属性后的重渲染
-    // 不必重新解码全部贴图。AtlasCache 持有 index 的引用，故索引变化时必须重建。
-    if (st.preview.visualProbeIndex.get() != frame.indexRef.get() || !st.preview.visualProbeAtlas) {
-        st.preview.visualProbeIndex = frame.indexRef;
-        st.preview.visualProbeAtlas = std::make_unique<pr::AtlasCache>((*frame.indexRef));
-    }
-    frame.atlas = &(*st.preview.visualProbeAtlas);
     frame.ro = pr::RenderOptions{};
     frame.ro.canvasWidth = st.canvas.previewCanvasWidth;
     frame.ro.canvasHeight = st.canvas.previewCanvasHeight;
