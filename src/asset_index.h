@@ -152,7 +152,7 @@ private:
     void updateDxChoices(const std::set<std::string>* affected = nullptr);
     std::map<std::string, std::string> dxMounts_;
     void findDxMounts();
-    void prepareChoice(AssetChoiceInfo& choice, const std::string& metaPath) const;
+    void prepareDxSourceChoices(DxSource& source) const;
     void replaceDxSource(const std::string& key, SourcePtr source);
     SourcePtr readDxSource(const fs::path& meta, bool strict);
     const Entry* lookup(const std::string& uuid) const;

@@ -534,16 +534,13 @@ AssetIndex::SourcePtr AssetIndex::readDxSource(const fs::path& file, bool strict
         const auto uuid = strOr(member(value, "uuid"), "");
         auto type = creatorAssetType(value, resource);
         if (sub && type == "cc.Texture2D") type = "cc.SpriteFrame";
-        if (!uuid.empty()) {
-            AssetChoiceInfo choice{uuid, name, {}, type};
-            prepareChoice(choice, path);
-            source->choices.push_back(std::move(choice));
-        }
+        if (!uuid.empty()) source->choices.push_back({uuid, name, {}, type});
         const auto& children = member(value, "subMetas");
         if (children.is_object()) for (auto it = children.begin(); it != children.end(); ++it)
             self(self, it.value(), resource.stem().u8string() + "/" + it.key(), true);
     };
     collect(collect, meta, resource.filename().u8string(), false);
+    prepareDxSourceChoices(*source);
     AssetIndex parsed;
     const auto ext = toLower(resource.extension().u8string());
     if (ext == ".png") {
@@ -567,26 +564,35 @@ void AssetIndex::findDxMounts() {
         if (!ec) dxMounts_.emplace(pathKey(root) + "/", mount == &paths_.assetsRoot ? "" : u8path(*mount).filename().u8string() + "/");
     }
 }
-void AssetIndex::prepareChoice(AssetChoiceInfo& choice, const std::string& metaPath) const {
-    choice.path = metaPath.substr(0, metaPath.size() - 5);
-    choice.source = u8path(choice.path).lexically_relative(u8path(paths_.assetsRoot)).u8string();
-    const auto key = pathKey(u8path(choice.path));
-    for (auto it = dxMounts_.rbegin(); it != dxMounts_.rend(); ++it) {
-        if (key.compare(0, it->first.size(), it->first) != 0) continue;
-        const auto relative = u8path(choice.path).lexically_normal().generic_u8string();
+void AssetIndex::prepareDxSourceChoices(DxSource& source) const {
+    if (source.choices.empty()) return;
+    // Every candidate from this .meta shares the same resource and mount path.
+    const auto path = source.path.substr(0, source.path.size() - 5);
+    const auto resource = u8path(path);
+    const auto key = pathKey(resource);
+    const auto mount = std::find_if(dxMounts_.rbegin(), dxMounts_.rend(), [&](const auto& entry) {
+        return key.compare(0, entry.first.size(), entry.first) == 0;
+    });
+    std::string displayPath;
+    if (mount == dxMounts_.rend()) {
+        displayPath = resource.lexically_relative(u8path(paths_.assetsRoot)).u8string();
+    } else {
         // Split by components so Unicode case folding never changes the byte offset used for display.
-        auto suffix = u8path(relative);
-        auto prefix = u8path(it->first).lexically_normal();
+        const auto suffix = u8path(resource.lexically_normal().generic_u8string());
+        const auto prefix = u8path(mount->first).lexically_normal();
         auto part = suffix.begin();
         for (const auto& element : prefix) if (!element.empty() && part != suffix.end()) ++part;
         fs::path tail;
         for (; part != suffix.end(); ++part) tail /= *part;
-        choice.source = it->second + tail.generic_u8string();
-        break;
+        displayPath = mount->second + tail.generic_u8string();
     }
-    std::replace(choice.source.begin(), choice.source.end(), '/', '\\');
-    choice.searchText = toLower(choice.name + " " + choice.path + " " + choice.uuid);
-    std::replace(choice.searchText.begin(), choice.searchText.end(), '/', '\\');
+    std::replace(displayPath.begin(), displayPath.end(), '/', '\\');
+    for (auto& choice : source.choices) {
+        choice.path = path;
+        choice.source = displayPath;
+        choice.searchText = toLower(choice.name + " " + path + " " + choice.uuid);
+        std::replace(choice.searchText.begin(), choice.searchText.end(), '/', '\\');
+    }
 }
 
 void AssetIndex::updateDxChoices(const std::set<std::string>* affected) {
@@ -834,10 +840,10 @@ bool AssetIndex::loadCache(const std::string& cachePath, const uint64_t* expecte
             if (choices > kAssetCacheMaxEntries) return false;
             for (uint32_t i = 0; i < choices; ++i) {
                 AssetChoiceInfo choice{r.str(), r.str(), {}, r.str()};
-                prepareChoice(choice, source->path);
                 if (!r.ok || choice.uuid.empty()) return false;
                 source->choices.push_back(std::move(choice));
             }
+            prepareDxSourceChoices(*source);
             decoded.replaceDxSource(source->key, source);
         }
     } else if (!readEntries(decoded.entries_)) return false;
