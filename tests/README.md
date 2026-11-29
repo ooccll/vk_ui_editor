@@ -112,8 +112,7 @@ python tests/gui_directory_refresh.py
 目录身份替换、故障恢复、重复订阅与退出取消，可独立构建运行：
 
 ```powershell
-$env:PATH = 'C:\Qt\Tools\mingw1310_64\bin;' + $env:PATH
-g++ -std=c++17 -Wall -Wextra -Werror -Igui_imgui tests/directory_monitor_test.cpp gui_imgui/directory_monitor.cpp -o gui_imgui/build/directory_monitor_test.exe
+zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 -O1 -Wall -Wextra -Werror -Igui_imgui tests/directory_monitor_test.cpp gui_imgui/directory_monitor.cpp -o gui_imgui/build/directory_monitor_test.exe
 gui_imgui/build/directory_monitor_test.exe
 ```
 
@@ -194,16 +193,11 @@ gui_imgui/build/asset_index_concurrency_test.exe
 
 GPU 准备专测复用 `gui_gpu_preview.py` 的隔离合成资源，并使用 D3D WARP 检查分片输出与原同步 GPU
 逐像素相等、4 MiB 参考图分块上传、取消/重试、旧画面不被半帧替换、缓存复用和超预算返回。
-先完成 GUI 构建，以生成内核源码清单和通用 x64 FreeType 静态库；下面只生成测试程序：
+先完成 GUI 发布版构建，以生成内核源码清单和通用 x64 FreeType 静态库，再构建并运行测试：
 
 ```powershell
 python -c "import sys; sys.path.insert(0, 'tests'); import gui_gpu_preview as t; t.fixture()"
-$kernelSources = Get-Content gui_imgui/build/lists/kernel.txt
-zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 -O2 -w -ffp-contract=off `
-    -I. -Isrc -Igui_imgui -Ithird_party/nlohmann -Ithird_party/stb -Ithird_party/skia-capi -Ithird_party/freetype/include `
-    tests/gpu_prepared_test.cpp gui_imgui/gpu_preview.cpp @kernelSources gui_imgui/build/libfreetype.a `
-    -LC:/Qt/Tools/mingw1310_64/x86_64-w64-mingw32/lib -ld3dcompiler -ld3d11 -ldxgi -lole32 -luser32 -lgdi32 -lshell32 -ladvapi32 `
-    -o gui_imgui/build/gpu_prepared_test.exe
+.\tools\build_gpu_tests.ps1
 gui_imgui/build/gpu_prepared_test.exe
 ```
 
@@ -1134,9 +1128,9 @@ python tests/gui_node_duplicate.py
 
 ## 图片资源自动热刷新
 
+目录监听单测的构建和运行命令见[预制目录自动刷新](#预制目录自动刷新)。
+
 ```powershell
-zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 -O1 -Wall -Wextra -Werror -Igui_imgui tests/directory_monitor_test.cpp gui_imgui/directory_monitor.cpp -o gui_imgui/build/directory_monitor_test.exe
-gui_imgui/build/directory_monitor_test.exe
 python tests/gui_resource_refresh.py
 python tests/gui_external_atlas_sync.py
 zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 -O1 -I. -Isrc -Ithird_party/stb -Ithird_party/nlohmann -Ithird_party/skia-capi -Ithird_party/freetype/include tests/atlas_meta_sync_test.cpp src/util.cpp src/raster_image.cpp src/sha256.cpp src/math_match.cpp -lole32 -o gui_imgui/build/atlas_meta_sync_test.exe

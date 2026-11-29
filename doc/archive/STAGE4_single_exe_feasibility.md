@@ -1,5 +1,7 @@
 # 阶段 4/5：真「单 exe」可行性实验（路线 B 前置验证）
 
+> 历史记录。本文记录早期 Qt 与 MinGW 实验，正式前端由 Zig 构建。当前构建方式见[前端 README](../../gui_imgui/README.md)。
+
 日期：2026-09-29
 
 ## 1. 问题
@@ -13,7 +15,7 @@ DLL，内核仍是另一个独立 exe。要真正单文件，必须同时做：
 而 ③ 要求内核与 GUI **同一工具链**（Qt 是 MinGW/libstdc++），即内核必须改用 MinGW GCC 重新
 编译。于是前置问题变成：**内核换 MinGW 编译后，已验证的像素/状态一致性还在不在？**
 
-## 2. 实验（`tools/build_mingw.sh`）
+## 2. MinGW 重建内核实验
 
 用已装的 MinGW GCC 13.1 编译内核（FreeType 用 gcc 编静态库 + 内核 67 个 .cpp 用 g++ 编译，
 `-O2 -ffp-contract=off` 与 `build.cmd` 同口径；源文件列表**从 build.cmd 解析**，不手抄）。

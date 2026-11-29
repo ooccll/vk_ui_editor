@@ -1,7 +1,7 @@
 # GitHub 发布与工具更新
 
-源码仓库 `ooccll/prefab_preview_c-` 保持私有，发布仓库
-`ooccll/vk-ui-editor-releases` 公开提供 exe、版本信息和校验文件。
+源码仓库 `ooccll/vk_ui_editor` 公开提供 MIT 许可的项目源码。
+发布仓库 `ooccll/vk-ui-editor-releases` 提供 exe、版本信息和校验文件。
 
 ## 发布新版
 
@@ -33,7 +33,7 @@ AI 整理过或人工编写的说明可放在文件中，通过以下参数覆�
 .\tools\publish_github_release.ps1 -Version 1.0.2 -NotesFile C:\Temp\更新说明.md
 ```
 
-说明文件使用 UTF-8。脚本不依赖 AI 服务；公开说明不会自动附带源码、差异或私有仓库链接。
+说明文件使用 UTF-8。脚本使用文件内容生成发布说明，并在更新清单中记录源码提交。
 放在仓库里的说明文件需要先提交，或改用仓库外的临时文件，避免工作区不干净。
 
 脚本更新 `gui_imgui/app_version.h`，在默认目录构建 release，运行更新专项验证，
