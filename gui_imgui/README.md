@@ -1,10 +1,9 @@
-# gui_imgui/ — ImGui 前端（不用 Qt 的路线）
+# VK UI 编辑器前端
 
-Win32 + Direct3D 11 + [Dear ImGui](../../third_party/imgui/README.vendor.md) 的前端，
-验证「不用 Qt 也能做出深色工具界面，且与内核同工具链 → 单 EXE 分发，无需随附 DLL」。
+桌面界面使用 Win32、Direct3D 11 和 Dear ImGui，使用 Zig 将界面与内核构建为单个 Windows EXE。
+[Dear ImGui 依赖说明](../third_party/imgui/README.vendor.md)
 
-> 阶段 4 的整体进度、与原版差异与全部验证证据见 **`doc/STAGE4_gui_imgui.md`**；
-> 本文件只写构建/运行/选项等使用细节。
+早期的实现过程、与原版的差异和验收结果见[阶段 4 历史记录](../doc/STAGE4_gui_imgui.md)。
 
 开发与维护时参见 [模块结构与生命周期](../doc/IMGUI_MODULES.md)。
 
@@ -122,7 +121,8 @@ Zig 未指定 CPU 时会使用本机指令集；在其他电脑上可能直到�
 不能仅凭 Windows 10/11 版本判断。
 
 完成 CLI 和 GUI 构建后，运行 `python tests/windows_x64_compatibility.py` 审计两个 exe
-及各自字体库中的 AVX/BMI 等高于 SSE2 的指令。该检查不替代 Windows 10 实机验证。
+及各自字体库中的 AVX/BMI 等高于 SSE2 的指令。GNU `objdump` 可通过 `PATH` 查找，
+也可用 `--objdump` 指定路径。该检查不替代 Windows 10 实机验证。
 
 构建显式定义 `IMGUI_ENABLE_WIN32_DEFAULT_IME_FUNCTIONS`，并链接系统 `imm32` 库。
 Zig 当前使用的非 MSVC 编译环境下，ImGui 默认关闭 Windows 输入法定位；此选项启用其

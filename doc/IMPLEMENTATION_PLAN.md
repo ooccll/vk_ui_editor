@@ -1,5 +1,8 @@
 # prefab_preview C++ 原版复刻 —— 实施计划（决策落定版）
 
+> 历史记录。早期界面曾评估 Qt Widgets，正式前端采用 Dear ImGui、Win32 和 Direct3D 11。
+> 当前构建与使用方式见[前端 README](../gui_imgui/README.md)。
+
 日期：2026-09-28
 前置文档：`C++复刻可行性调研报告.md`
 
@@ -47,7 +50,7 @@
 
 ## 3. D3 默认选型
 
-### 3.1 GUI 框架：Qt 6（Widgets）
+### 3.1 GUI 框架的初步选型：Qt 6（Widgets）
 
 - 理由：`gui.py` 约 4598 行，是复杂桌面工具（多窗口、节点树、画布缩放/平移/命中测试、
   右键菜单、拖拽）。Qt Widgets 与 tkinter 概念几乎 1:1 对应
@@ -401,20 +404,18 @@ python tests/engine_baseline.py ^
 
 ### 11.12 阶段 4：Qt 安装与 GUI 骨架（2026-09-29）
 
-- 安装 Qt 6.8.3 (win64_mingw) + MinGW 13.1（约 921 MB，`C:\Qt`），见
-  `doc/ENV_qt_install.md`（含镜像安装方式与工具链约束）。
+- 当时为原型实验安装了 Qt 6.8.3（win64_mingw）和 MinGW 13.1。
 - 关键约束：内核是 zig/MSVC-ABI，Qt 是 MinGW/libstdc++，**GUI 必须与 Qt 同工具链**。
   选择**路线 A**：独立 Qt 前端，通过子进程调用已验证的内核 CLI（内核不动、无需重新验收）。
-- `gui/`：最小可运行前端（prefab 列表 + 渲染画布 + 节点树 + 导出/OCR/剪贴板桥 + 日志），
-  构建见 `gui/README.md`；无界面自检 `--selftest` 验证 QProcess 接线通过。
+- 原型实现了 prefab 列表、渲染画布、节点树、导出、OCR、剪贴板和日志。
+  无界面自检 `--selftest` 验证了 QProcess 调用 CLI 的路径。
 - 待定：路线 A 与路线 B（内核改用 MinGW 重建、进程内链接）的最终取舍；
   `gui.py`（约 4598 行）的完整交互面尚未实现。
 
 ### 11.13 单 exe 可行性实验：MinGW 重建内核（2026-09-29）
 
-为回答「不自解压的单 exe 能否做到」，先用 MinGW GCC 13.1 重建内核并验证一致性
-（`tools/build_mingw.sh`，源列表从 build.cmd 解析），见
-`doc/STAGE4_single_exe_feasibility.md`：
+为回答「不自解压的单 exe 能否做到」，先用 MinGW GCC 13.1 重建内核并验证一致性。
+测试方法见[单 exe 可行性实验](STAGE4_single_exe_feasibility.md)。
 
 - 渲染 PNG md5：25/25 与 zig/MSVC 构建**逐位一致**（哨兵 `9adac4cb…` 相同）；
 - `state` JSON：8/8 逐字节一致（仅 `generatedAt` 时间戳不同）；
@@ -439,7 +440,7 @@ python tests/engine_baseline.py ^
   `--shot` 自出帧核对 windowBg=#1e1e24、画布适配比例与 `min(w/1600,h/900)` 一致。
 - 仍未实现：`gui.py` 的其余交互面（搜索/导出面板、右键菜单、拖拽、命中测试选择等）。
 
-**结论：GUI 框架建议改走 ImGui（不用 Qt）**；Qt 那条线（`gui/`）保留未动，仅作对比。
+**结论：采用 ImGui 作为正式前端。** Qt 原型用于选型对照。
 
 ### 11.15 ImGui 前端推进：交互核心 + 可见性开关（2026-09-29）
 

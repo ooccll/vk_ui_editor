@@ -1,7 +1,7 @@
 """Audit shipped machine code for accidental native-CPU instructions.
 
-Run after build.cmd and gui_imgui/build.cmd. Requires GNU objdump (the existing
-Qt MinGW installation is supported). Checks the executables and their FreeType
+Run after build.cmd and gui_imgui/build.cmd. Requires GNU objdump on PATH or
+specified with --objdump. Checks the executables and their FreeType
 archives, so a stale native library cannot silently bypass the release check.
 This is a CPU baseline audit, not a replacement for testing on Windows 10.
 """
@@ -74,11 +74,15 @@ def audit(objdump, path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("artifacts", nargs="*", type=Path, default=DEFAULT_ARTIFACTS)
-    parser.add_argument("--objdump", default=shutil.which("objdump") or
-                        "C:/Qt/Tools/mingw1310_64/bin/objdump.exe")
+    parser.add_argument("--objdump", metavar="PATH",
+                        help="GNU objdump executable (defaults to objdump on PATH)")
     args = parser.parse_args()
+    objdump_name = args.objdump or "objdump"
+    objdump = shutil.which(objdump_name)
+    if objdump is None:
+        parser.error(f"GNU objdump not found: {objdump_name}. Add it to PATH or pass --objdump.")
     for path in args.artifacts:
-        audit(args.objdump, path)
+        audit(objdump, path)
     print("PASS: no checked instructions requiring a newer CPU than the x64/SSE2 baseline.")
 
 

@@ -13,8 +13,8 @@ try {
     $common = @('-target', 'x86_64-windows-gnu', '-mcpu=baseline', '-std=c++17', '-O2', '-w', '-ffp-contract=off',
         '-I.', '-Isrc', '-Igui_imgui', '-Ithird_party/nlohmann', '-Ithird_party/stb', '-Ithird_party/skia-capi',
         '-Ithird_party/freetype/include', $RendererSource) + $kernelSources + @(
-        'gui_imgui/build/libfreetype.a', '-LC:/Qt/Tools/mingw1310_64/x86_64-w64-mingw32/lib',
-        '-ld3dcompiler', '-ld3d11', '-ldxgi', '-lole32', '-luser32', '-lgdi32', '-lshell32', '-ladvapi32')
+        'gui_imgui/build/libfreetype.a',
+        '-ld3dcompiler_47', '-ld3d11', '-ldxgi', '-lole32', '-luuid', '-luser32', '-lgdi32', '-lshell32', '-ladvapi32')
     & zig c++ @common '-municode' 'tests/gpu_engine_probe.cpp' '-o' (Join-Path $OutputDirectory 'gpu_engine_probe.exe')
     if ($LASTEXITCODE -ne 0) { throw 'GPU engine probe build failed.' }
     & zig c++ @common 'tests/gpu_prepared_test.cpp' '-o' (Join-Path $OutputDirectory 'gpu_prepared_test.exe')

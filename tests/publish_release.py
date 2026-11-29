@@ -65,7 +65,7 @@ def history_tests(repo, exe, source):
         if args==('git','rev-parse','--abbrev-ref','@{upstream}'):return 'origin/main'
         if args==('git','rev-parse','HEAD'):return source
         if args==('git','push','--dry-run','origin','main'):return ''
-        if args[:3]==('gh','repo','view'):return json.dumps(dict(nameWithOwner=publish.SOURCE_REPO,visibility='PRIVATE'))
+        if args[:3]==('gh','repo','view'):return json.dumps(dict(nameWithOwner=publish.SOURCE_REPO,visibility='PUBLIC'))
         if args==('gh','api','repos/'+publish.PUBLIC_REPO):return json.dumps(dict(private=False,permissions=dict(push=True)))
         if args==('gh','api','repos/'+publish.PUBLIC_REPO+'/releases/latest'):
             return json.dumps(dict(tag_name='v1.0.10',assets=[dict(name='update.json')]))

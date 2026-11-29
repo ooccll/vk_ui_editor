@@ -1,5 +1,7 @@
 # prefab_preview 用 C++ 原版复刻 —— 可行性调研报告
 
+> 历史记录。本文记录项目立项时的调研与候选技术，当前构建和使用方式见[前端 README](../gui_imgui/README.md)。
+
 日期：2026-09-28
 后续实施计划（决策落定版）见 `IMPLEMENTATION_PLAN.md`。
 调研对象：

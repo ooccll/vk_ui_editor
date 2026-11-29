@@ -11,7 +11,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_REPO = 'ooccll/vk-ui-editor-releases'
-SOURCE_REPO = 'ooccll/prefab_preview_c-'
+SOURCE_REPO = 'ooccll/vk_ui_editor'
 BASE_URL = 'https://github.com/' + PUBLIC_REPO
 LEGACY_COMMIT = '8c469569f7a22e74c31c6828a65a16872d397187'
 VERSION_FILE = 'gui_imgui/app_version.h'
@@ -188,8 +188,8 @@ def main():
     if upstream != 'origin/' + branch:
         raise RuntimeError('当前分支必须跟踪 origin 上的同名分支')
     source_repo = json.loads(run('gh', 'repo', 'view', '--json', 'nameWithOwner,visibility'))
-    if source_repo != dict(nameWithOwner=SOURCE_REPO, visibility='PRIVATE'):
-        raise RuntimeError('源码仓库身份或私有状态不符合发布配置')
+    if source_repo != dict(nameWithOwner=SOURCE_REPO, visibility='PUBLIC'):
+        raise RuntimeError('源码仓库身份或公开状态不符合发布配置')
     public = json.loads(run('gh', 'api', 'repos/' + PUBLIC_REPO))
     if public['private'] or not public['permissions'].get('push'):
         raise RuntimeError('公开发布仓库不可写或不是公开仓库')
