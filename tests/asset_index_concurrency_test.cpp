@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -150,6 +151,130 @@ void testStartupPreview(const fs::path& root) {
                 "damaged or unsupported preview cache falls back to strict build");
     }
 }
+
+void testDxOfflineCache(const fs::path& root) {
+    const auto project = root / "dx-offline" / "Tools" / "CocosCreator" / "project_hd";
+    const auto files = project / "assets" / "Texture";
+    const auto prefab = project / "assets" / "Prefab" / "sample.prefab";
+    write(project / "project.json", R"({"version":"2.4.9","ui_solution":"hd"})");
+    write(prefab, "[]");
+    write(files / "A.png", "an image");
+    write(files / "A.png.meta", R"({"uuid":"preferred","type":"sprite","importer":"texture"})");
+    write(files / "B.plist.meta", R"({"uuid":"atlas","rawTextureUuid":"fallback"})");
+    write(files / "B.png", "an atlas");
+    write(files / "Test.ttf", "font");
+    write(files / "Test.ttf.meta", R"({"uuid":"old-font","importer":"ttf-font"})");
+    write(files / "C.png", "another image");
+    write(files / "C.png.meta", R"({"uuid":"preferred","type":"sprite","importer":"texture"})");
+    for (unsigned i = 0; i < 20; ++i)
+        write(files / ("unchanged-" + std::to_string(i) + ".meta"), R"({"uuid":"choice","importer":"texture"})");
+
+    using pr::AssetIndex;
+    const auto path = prefab.u8string();
+    auto initial = AssetIndex::forPrefab(path);
+    require(!initial->resolvePath("preferred").empty() && !initial->resolvePath("fallback").empty(),
+            "cold DX cache includes neighboring PNGs");
+    AssetIndex::invalidateAll();
+
+    // Preserve the mtime on purpose. A changed file size alone must still identify this source.
+    const auto fontMeta = files / "Test.ttf.meta";
+    const auto savedTime = fs::last_write_time(fontMeta);
+    write(fontMeta, R"({"uuid":"offline-font","importer":"ttf-font"})");
+    fs::last_write_time(fontMeta, savedTime);
+    fs::remove(files / "B.png");
+    fs::remove(files / "C.png.meta");
+    write(files / "D.png", "new image");
+    write(files / "D.png.meta", R"({"uuid":"new-texture","type":"sprite","importer":"texture"})");
+
+    std::vector<std::string> reads;
+    setHook([&](const char* stage, const std::string& key) {
+        if (keyHas(key, "dx-offline") && std::string(stage) == "dx-meta-read") reads.push_back(key);
+    });
+    bool needsValidation = false;
+    const auto stale = AssetIndex::forStartupPreview(path, needsValidation);
+    require(needsValidation && reads.empty() && !stale->resolvePath("old-font").empty(),
+            "DX starts with old snapshot while checking offline edits");
+    const auto checked = AssetIndex::validateStartupPreview(path);
+    require(reads.size() == 3 && checked != stale, "only added meta, edited meta and changed PNG sibling are reparsed");
+    require(checked->resolvePath("fallback").empty() && checked->resolvePath("atlas").find("B.plist") != std::string::npos,
+            "a removed PNG updates the atlas texture resolution");
+    require(checked->resolvePath("preferred").find("A.png") != std::string::npos &&
+                stale->resolvePath("preferred").find("C.png") != std::string::npos &&
+                checked->resolvePath("new-texture").find("D.png") != std::string::npos,
+            "deleting the winning duplicate restores the earlier source without changing the held snapshot");
+    require(!checked->resolvePath("offline-font").empty() && checked->resolvePath("old-font").empty(),
+            "metadata changes persist and keep existing candidate semantics");
+
+    AssetIndex::invalidateAll();
+    reads.clear();
+    const auto persisted = AssetIndex::forPrefab(path);
+    require(reads.empty() && !persisted->resolvePath("offline-font").empty(),
+            "next DX restart uses the corrected cache without opening any .meta");
+    AssetIndex::invalidateAll();
+    reads.clear();
+    write(fontMeta, "not yet complete");
+    bool retried = false;
+    try { AssetIndex::forPrefab(path); } catch (const std::runtime_error&) { retried = true; }
+    require(retried && reads.size() == 1, "a malformed previously indexed source fails without replacing the disk cache");
+    const auto retryPreview = AssetIndex::forStartupPreview(path, needsValidation);
+    require(needsValidation && !retryPreview->resolvePath("offline-font").empty(),
+            "a failed DX refresh preserves the usable on-disk snapshot");
+    setHook();
+}
+
+void testLiveEditAfterDxCacheUpgrade(const fs::path& root) {
+    using pr::AssetIndex;
+    const auto project = root / "dx-upgrade" / "Tools/CocosCreator/project_hd";
+    const auto assets = project / "assets";
+    const auto prefab = assets / "Prefab/sample.prefab";
+    const auto original = assets / "before.json.meta";
+    write(project / "project.json", R"({"version":"2.4.9","ui_solution":"hd"})");
+    write(prefab, "[]");
+    write(original, R"({"uuid":"migration-before","importer":"json"})");
+    const auto paths = AssetIndex::forPrefab(prefab.u8string())->paths();
+
+    // For this single-source fixture the v2 layout omits the source stamp and the trailing digest.
+    fs::path cache;
+    std::string bytes, error;
+    for (const auto& entry : fs::directory_iterator(u8path(userDataDir()))) {
+        if (entry.path().extension() == ".bin" && readFileBin(entry.path(), bytes, error) &&
+            bytes.find("migration-before") != std::string::npos) { cache = entry.path(); break; }
+    }
+    require(!cache.empty() && bytes.size() > 40 && bytes[4] == 3, "find stamped single-source DX snapshot");
+    uint32_t pathLength = 0;
+    std::memcpy(&pathLength, bytes.data() + 20, sizeof(pathLength));
+    bytes.erase(24 + pathLength, 17);
+    bytes.resize(bytes.size() - 8);
+    bytes[4] = 2;
+    write(cache, bytes);
+    AssetIndex::invalidateAll();
+    bool needsValidation = false;
+    const auto preview = AssetIndex::forStartupPreview(prefab.u8string(), needsValidation);
+    require(needsValidation && AssetIndex::validateStartupPreview(prefab.u8string()) == preview,
+            "valid v2 preview survives disk migration");
+
+    const auto added = assets / "after.json.meta";
+    write(added, R"({"uuid":"migration-after","importer":"json"})");
+    pr::DxFileInventory inventory;
+    std::set<std::string> changed;
+    for (const auto& path : {original, added}) {
+        const auto physical = fs::canonical(path);
+        auto folded = physical.generic_wstring();
+        CharLowerBuffW(folded.data(), static_cast<DWORD>(folded.size()));
+        const auto key = fs::path(folded).generic_u8string();
+        const auto size = fs::file_size(path);
+        const auto mtime = fs::last_write_time(path);
+        inventory.files[key] = {size, mtime};
+        inventory.metaPaths[key] = physical.u8string();
+        inventory.signature ^= pr::dxFileSignature(key, size, mtime.time_since_epoch().count());
+        if (path == added) changed.insert(key);
+    }
+    size_t parsed = 0;
+    const auto update = AssetIndex::prepareDx(paths, changed, inventory.signature, parsed, false, {}, {}, &inventory);
+    require(parsed == 1 && AssetIndex::publishDx(update), "publish a live update to the v2 startup snapshot");
+    AssetIndex::persistDx(update.next);
+    require(readFileBin(cache, bytes, error) && bytes[4] == 3, "a live edit preserves the migrated v3 cache");
+}
 }
 
 namespace pr {
@@ -290,6 +415,8 @@ int main() {
     require(!pr::AssetIndex::forPrefab(e)->resolvePath("old-font").empty(), "failed request can retry");
     require(!original->resolvePath("old-font").empty(), "held snapshots survive all invalidations");
     testStartupPreview(root);
+    testDxOfflineCache(root);
+    testLiveEditAfterDxCacheUpgrade(root);
     std::puts("asset_index_concurrency: concurrency and startup preview scenarios passed");
     return 0;
 }

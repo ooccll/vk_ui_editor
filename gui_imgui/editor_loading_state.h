@@ -11,6 +11,7 @@ struct WorkspaceLoadingState {
     uint64_t synchronousRenders = 0;
     std::string status = "idle", error;
     std::string previewPath;
+    bool keepDisplayedFrame = false; // Same-document replacement after background resource validation.
     // 仅 GUI 线程记录本次加载入队后发布的 DX 贴图变动。
     std::set<std::string> pendingTextureChanges;
     WorkspaceLoadPhase phase = WorkspaceLoadPhase::Queued;

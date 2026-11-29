@@ -385,11 +385,14 @@ void DirectoryMonitor::request(const std::string& root) {
 }
 
 void DirectoryMonitor::Changes::merge(const Changes& other) {
-    if (full) return;
-    full = other.full;
-    if (!full) files.insert(other.files.begin(), other.files.end());
-    if (files.size() > 16384) full = true;
-    if (full) files.clear();
+    full |= other.full;
+    // A watch attachment requests a full inventory. Explicit writes in the same batch
+    // still matter when a file has identical stats or there is no previous inventory.
+    files.insert(other.files.begin(), other.files.end());
+    if (files.size() > 16384) {
+        full = true;
+        files.clear();
+    }
 }
 
 std::map<std::string, DirectoryMonitor::Changes> DirectoryMonitor::pollChanges() {

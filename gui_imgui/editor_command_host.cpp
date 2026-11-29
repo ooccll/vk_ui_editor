@@ -53,7 +53,7 @@ fs::path canonicalPath(const fs::path& path) {
 struct CommandHostState {
     struct QueryFacts {
         prefab_ai::query::Cache index;
-        uint64_t frame=UINT64_MAX, generation=UINT64_MAX;
+        uint64_t frame=UINT64_MAX, generation=UINT64_MAX, resourceRevision=0;
         std::string resourceContext;
         std::map<int,ordered_json> geometry;
         std::map<std::string,ordered_json> resources;
@@ -157,8 +157,10 @@ ordered_json queryNodes(Application& app,WorkspaceState& view,const ordered_json
     auto& cache=app.ai.commandHost->queries[view.workspaceId];
     if(cache.frame!=view.preview.frameSerial||cache.index.document!=view.editDocument.get()) {cache.geometry.clear();cache.frame=view.preview.frameSerial;}
     const auto context=documentContextPath(view);
-    if(cache.generation!=pr::AssetIndex::cacheGeneration()||cache.resourceContext!=context) {
+    if(cache.generation!=pr::AssetIndex::cacheGeneration()||cache.resourceContext!=context||
+       cache.resourceRevision!=view.loading.resourceRevision) {
         cache.resources.clear();cache.generation=pr::AssetIndex::cacheGeneration();cache.resourceContext=context;
+        cache.resourceRevision=view.loading.resourceRevision;
     }
     prefab_ai::query::Environment environment{*view.editDocument,view.reference.references};
     environment.measureResponse=[&](const ordered_json& result){

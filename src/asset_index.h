@@ -9,6 +9,7 @@
 #include "render_cli.h"
 
 #include <memory>
+#include <optional>
 
 namespace pr {
 
@@ -37,6 +38,12 @@ std::string resolvePrefabDirectory(const std::string& directory);
 std::vector<fs::path> projectAssetRoots(const ProjectPaths& paths);
 void visitHdAssetFiles(const ProjectPaths& paths,
                        const std::function<void(const fs::path& root, const fs::path& file)>& visit);
+
+struct DxFileInventory {
+    std::map<std::string, std::pair<uintmax_t, fs::file_time_type>> files;
+    std::map<std::string, std::string> metaPaths;
+    uint64_t signature = 0;
+};
 
 // Windows-normalized physical path, shared by the DX inventory and its disk snapshot.
 uint64_t dxFileSignature(const std::string& path, uintmax_t size, int64_t mtime);
@@ -81,7 +88,7 @@ public:
     // 在首轮素材同步之后检查。即使其他调用在同步前已校验过，也会重新核对这份签名。
     static std::shared_ptr<const AssetIndex> validateStartupPreview(const std::string& prefabPath,
                                                                    bool onlyIfRequested = false,
-                                                                   const uint64_t* inventorySignature = nullptr);
+                                                                   const DxFileInventory* inventory = nullptr);
 
     // 让一次预览内的布局、动态控件等嵌套调用共用快照。仅作用于当前线程、同一项目和代次。
     class PreviewScope {
@@ -97,12 +104,14 @@ public:
     // 只查询本进程已请求路径的就绪结果：不探测目录、不启动构建、不等待在途任务。
     // GUI 可轮询；首次加载由调用方管理的后台线程调用 forPrefab。
     static std::shared_ptr<const AssetIndex> peekReadyForPrefab(const std::string& prefabPath);
+    static std::shared_ptr<const AssetIndex> peekReadyForProject(const ProjectPaths& paths);
     static uint64_t cacheGeneration();
     // Worker only. Readers keep using the previous immutable snapshot during preparation.
     struct DxUpdate { std::shared_ptr<const AssetIndex> base, next; };
     static DxUpdate prepareDx(const ProjectPaths& paths, const std::set<std::string>& changed,
                               uint64_t signature, size_t& parsed, bool remounted,
-                              const DxUpdate& staged, const std::set<std::string>& unpublished);
+                              const DxUpdate& staged, const std::set<std::string>& unpublished,
+                              const DxFileInventory* inventory = nullptr);
     static bool publishDx(const DxUpdate& update);
     static void persistDx(const std::shared_ptr<const AssetIndex>& snapshot);
     const std::vector<AssetChoiceInfo>& dxChoices() const { return *dxChoices_; }
@@ -131,6 +140,8 @@ public:
     std::vector<std::string> fontFiles() const;
 
 private:
+    static std::shared_ptr<const AssetIndex> forPrefabWithInventory(const std::string& prefabPath,
+                                                                    const DxFileInventory* inventory);
     struct Entry {
         bool isSprite = false;
         std::string path;
@@ -145,7 +156,15 @@ private:
         std::vector<AssetChoiceInfo> choices;
     };
     using SourcePtr = std::shared_ptr<const DxSource>;
+    struct DxSourceStamp {
+        uint64_t size = 0, mtime = 0;
+        bool siblingPresent = false;
+        bool operator==(const DxSourceStamp& other) const {
+            return size == other.size && mtime == other.mtime && siblingPresent == other.siblingPresent;
+        }
+    };
     std::map<std::string, SourcePtr> dxSources_;
+    std::map<std::string, DxSourceStamp> dxSourceStamps_;
     std::map<std::string, std::vector<const DxSource*>> dxOwners_;
     std::shared_ptr<const std::vector<AssetChoiceInfo>> dxChoices_;
     std::map<std::string, bool> dxFonts_;
@@ -154,18 +173,26 @@ private:
     void findDxMounts();
     void prepareDxSourceChoices(DxSource& source) const;
     void replaceDxSource(const std::string& key, SourcePtr source);
-    SourcePtr readDxSource(const fs::path& meta, bool strict);
+    SourcePtr readDxSource(const fs::path& meta, bool strict, const DxSourceStamp* stamp = nullptr);
+    static DxSourceStamp dxSourceStamp(const std::string& key, const DxFileInventory& inventory);
+    bool dxSnapshotMatches(const DxFileInventory& inventory) const;
+    bool dxStampsComplete_ = false;
+    void rebuildDxSources(const DxFileInventory& inventory, bool reuse);
     const Entry* lookup(const std::string& uuid) const;
-    void build(const ProjectPaths& paths);
+    void build(const ProjectPaths& paths, const DxFileInventory* inventory = nullptr);
     // 磁盘缓存（AIXC）：把 entries_ 落盘/读回。签名由索引消费的源文件集合决定，
-    // 不符即视为未命中（调用方重建）。读写失败都只影响速度，不影响正确性。
+    // DX v3 记录每份元数据的版本，签名变化时只解析变化的来源。
+    // 旧版 DX 缓存可供首屏预览，验证通过后补写版本记录。
     // 落点为 userDataDir()（%LOCALAPPDATA%\PrefabPreview），取得空串时不落盘。
-    bool loadCache(const std::string& cachePath, const uint64_t* expectedSignature);
-    void saveCache(const std::string& cachePath, uint64_t signature) const;
+    bool loadCache(const std::string& cachePath, const uint64_t* expectedSignature, bool allowStaleDx = false);
+    void saveCache(const std::string& cachePath, uint64_t signature,
+                   const DxFileInventory* verifiedDx = nullptr) const;
     void scanDir(const std::string& root, const std::string& suffix,
                  std::vector<std::string>& out) const;
-    void parsePlistMeta(const std::string& metaPath, const ordered_json& meta);
-    void parseTextureMeta(const std::string& metaPath, const ordered_json& meta);
+    void parsePlistMeta(const std::string& metaPath, const ordered_json& meta,
+                        std::optional<bool> pngPresent = {});
+    void parseTextureMeta(const std::string& metaPath, const ordered_json& meta,
+                          std::optional<bool> pngPresent = {});
     void cacheSpriteSubMetas(const ordered_json& subMetas, const std::string& resourcePath);
 
     ProjectPaths paths_;

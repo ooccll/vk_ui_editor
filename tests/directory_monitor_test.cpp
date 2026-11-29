@@ -213,6 +213,10 @@ void manyRootsAndShutdown(const fs::path& base) {
 }
 
 int main() {
+    DirectoryMonitor::Changes startup{true, {}};
+    startup.merge({false, {"atlas.png"}});
+    startup.merge({true, {}});
+    require(startup.full && startup.files.count("atlas.png"), "a full inventory preserves explicit writes");
     try {
         Fixture fixture;
         basicChanges(fixture.base);

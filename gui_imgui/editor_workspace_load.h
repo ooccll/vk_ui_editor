@@ -15,6 +15,7 @@ public:
     bool started() const;
     void request(Application&, WorkspaceState&, bool foreground);
     void requestPreview(Application&, WorkspaceState&, const std::string& path);
+    bool requestResourcePreview(Application&, WorkspaceState&);
     void prioritize(uint64_t workspace);
     void cancel(uint64_t workspace);
     void poll(Application&);

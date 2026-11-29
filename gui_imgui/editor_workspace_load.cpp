@@ -42,6 +42,7 @@ struct LoadTask {
     bool gpu = true, memoryDeferred = false;
     bool startup = false, skipDocument = false;
     bool previewOnly = false, sameDocument = false;
+    std::shared_ptr<const pr::AssetIndex> startupDisplayIndex;
     bool validateStartupIndex = false, retryWithCheckedAssets = false;
     std::string startupWarning;
     std::string textBackend = "native";
@@ -136,7 +137,16 @@ void prepareLayout(LoadTask& task) {
         st.preview.visualProbeIndex = pr::AssetIndex::validateStartupPreview(task.path);
     } else if (task.startup) {
         st.preview.visualProbeIndex = pr::AssetIndex::forStartupPreview(task.path, task.validateStartupIndex);
-    } else st.preview.visualProbeIndex = pr::AssetIndex::forPrefab(task.path);
+    } else {
+        // A second DX prefab can use the displayed startup snapshot while its project is being
+        // checked. Prefer a completed correction if the watcher has not yet published it to the UI.
+        auto display = task.startupDisplayIndex;
+        if (display) {
+            if (auto checked = pr::AssetIndex::peekReadyForProject(display->paths())) display = std::move(checked);
+        }
+        pr::AssetIndex::PreviewScope scope(display);
+        st.preview.visualProbeIndex = pr::AssetIndex::forPrefab(task.path);
+    }
     task.timings.push_back({{"phase", task.validateStartupIndex ? "asset-cache-preview" : "asset-index"},
                             {"ms", workspaceLoadClockMs() - beforeAssets}});
     task.phase = WorkspaceLoadPhase::Layout;
@@ -412,11 +422,21 @@ void WorkspaceLoader::cancel(uint64_t id) {
 
 void WorkspaceLoader::requestPreview(Application& app, WorkspaceState& st, const std::string& path) {
     if (path.empty() || (st.loading.requested && st.loading.previewPath == path)) return;
+    st.loading.keepDisplayedFrame = false;
     st.loading.previewPath = path;
     st.loading.requested = false;
     st.loading.requestedAt = 0;
     impl_->start();
     request(app, st, st.workspaceId == app.session.activeId);
+}
+
+bool WorkspaceLoader::requestResourcePreview(Application& app, WorkspaceState& st) {
+    // A user-initiated switch takes priority; its own task checks the latest resource snapshot.
+    if (!st.workspaceReady || !st.loading.previewPath.empty() || st.currentAbs.empty()) return false;
+    st.preview.previewInvalidated = true;
+    requestPreview(app, st, st.currentAbs);
+    st.loading.keepDisplayedFrame = st.preview.hasImage;
+    return true;
 }
 
 void WorkspaceLoader::request(Application& app, WorkspaceState& st, bool foreground) {
@@ -445,6 +465,7 @@ void WorkspaceLoader::request(Application& app, WorkspaceState& st, bool foregro
     task->resourceRevision = st.loading.resourceRevision;
     task->resourceGeneration = pr::AssetIndex::cacheGeneration();
     task->previewOnly = previewOnly;
+    if (!task->startup && st.hdProject) task->startupDisplayIndex = app.startupAssets.index;
     task->path = previewOnly ? st.loading.previewPath : st.pendingRestore;
     task->root = st.prefabRoot;
     task->sameDocument = previewOnly && samePrefabPath(task->path, st.currentAbs);
@@ -533,7 +554,8 @@ static LoadRetryReason taskRetryReason(Application& app, const WorkspaceState& s
     if (task.resourceGeneration != pr::AssetIndex::cacheGeneration())
         return {"asset-index-invalidated", "资源索引缓存已全局失效"};
     if (task.resourceRevision != st.loading.resourceRevision)
-        return {"dx-resource-index", "DX 工程资源索引已刷新"};
+        return st.hdProject ? LoadRetryReason{"dx-resource-index", "DX 工程资源索引已刷新"}
+                            : LoadRetryReason{"vk-resource-index", "VK 工程资源已刷新"};
     if (task.gameFontGeneration != app.gameFontGeneration)
         return {"game-font", "游戏字体设置已变化"};
     if (!task.previewOnly && (st.search.directoryGeneration != task.directoryGeneration ||
@@ -737,8 +759,13 @@ static void publishWorkspace(Application& app, WorkspaceState& st, LoadTask& tas
         app.startupAssets = {st.preview.visualProbeIndex, task.path, task.id, task.resourceGeneration};
     } else if (st.preview.visualProbeIndex) warmFontNamesInBackground(app, st.preview.visualProbeIndex);
     st.panels.restoreTreeScroll = st.panels.restoreInspectorScroll = true;
-    for (const auto& t : task.timings) addWorkspaceLoadTiming(app, {{"workspace", task.id}, {"generation", task.generation},
-        {"phase", t["phase"]}, {"ms", t["ms"]}});
+    for (const auto& t : task.timings) {
+        addWorkspaceLoadTiming(app, {{"workspace", task.id}, {"generation", task.generation},
+            {"phase", t["phase"]}, {"ms", t["ms"]}});
+        if ((t["phase"] == "asset-index" || t["phase"] == "asset-cache-preview") && t["ms"].get<double>() >= 1000.0)
+            logLine(st, "准备资源索引耗时 " + std::to_string(static_cast<uint64_t>(t["ms"].get<double>())) +
+                        " ms：" + u8path(task.path).filename().u8string());
+    }
     addWorkspaceLoadTiming(app, {{"workspace", task.id}, {"generation", task.generation},
         {"phase", "gpu-upload-render"}, {"ms", task.gpuMs}, {"bytes", task.bytes}});
     if (!task.previewOnly) logLine(st, "分页加载完成：" + st.currentName);

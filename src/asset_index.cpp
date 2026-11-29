@@ -17,11 +17,17 @@
 
 namespace pr {
 
+#ifdef PREFAB_ASSET_INDEX_TESTING
+void assetIndexTestHook(const char* stage, const std::string& key);
+#endif
+
 namespace {
 
 constexpr char kAssetCacheMagic[4] = {'A', 'I', 'X', 'C'};
-// 缓存里的字段集合一旦变化就必须 +1：旧文件按格式不符丢弃，重建即可。
+// VK uses a flat snapshot. DX v3 adds source stamps to the v2 snapshot.
 constexpr uint32_t kAssetCacheFormat = 1;
+constexpr uint32_t kDxAssetCacheLegacy = 2;
+constexpr uint32_t kDxAssetCacheStamped = 3;
 // 单份缓存的条目上限，防损坏文件诱导巨额分配
 constexpr uint32_t kAssetCacheMaxEntries = 4u * 1024u * 1024u;
 
@@ -148,18 +154,32 @@ uint64_t mix64(uint64_t v) {
 void visitHdAssetEntries(const ProjectPaths& paths,
                          const std::function<void(const fs::path&, const fs::directory_entry&)>& visit);
 
-uint64_t computeAssetSourceSignature(const ProjectPaths& paths) {
+uint64_t computeAssetSourceSignature(const ProjectPaths& paths, DxFileInventory* inventory = nullptr) {
     ProfScope _p("AssetIndex.sourceSignature");
     uint64_t total = 0;
+    if (inventory) *inventory = {};
     const auto include = [&](const fs::directory_entry& entry) {
         if (!sourceEverIncluded(entry.path().filename().u8string())) return;
         std::error_code ec;
         const uint64_t size = entry.file_size(ec);
-        if (ec) return;
-        const uint64_t mtime = static_cast<uint64_t>(entry.last_write_time(ec).time_since_epoch().count());
-        if (ec) return;
+        if (ec) {
+            if (inventory) throw fs::filesystem_error("resource size", entry.path(), ec);
+            return;
+        }
+        const auto writeTime = entry.last_write_time(ec);
+        if (ec) {
+            if (inventory) throw fs::filesystem_error("resource timestamp", entry.path(), ec);
+            return;
+        }
+        const auto mtime = static_cast<uint64_t>(writeTime.time_since_epoch().count());
         if (paths.isHd) {
-            total ^= dxFileSignature(pathKey(entry.path()), size, static_cast<int64_t>(mtime));
+            auto key = pathKey(entry.path());
+            if (inventory) {
+                if (!inventory->files.emplace(key, std::make_pair(static_cast<uintmax_t>(size), writeTime)).second)
+                    return;
+                if (endsWith(key, ".meta")) inventory->metaPaths.emplace(key, entry.path().u8string());
+            }
+            total ^= dxFileSignature(key, size, static_cast<int64_t>(mtime));
             return;
         }
         const std::string full = entry.path().u8string();
@@ -171,6 +191,7 @@ uint64_t computeAssetSourceSignature(const ProjectPaths& paths) {
     };
     if (paths.isHd) {
         visitHdAssetEntries(paths, [&](const fs::path&, const fs::directory_entry& entry) { include(entry); });
+        if (inventory) inventory->signature = total;
         return total;
     }
     const auto collect = [&include](const std::string& root) {
@@ -449,7 +470,8 @@ void AssetIndex::cacheSpriteSubMetas(const ordered_json& subMetas,
     }
 }
 
-void AssetIndex::parsePlistMeta(const std::string& metaPath, const ordered_json& meta) {
+void AssetIndex::parsePlistMeta(const std::string& metaPath, const ordered_json& meta,
+                               std::optional<bool> pngPresent) {
     const std::string plistPath = metaPath.substr(0, metaPath.size() - 5);   // 去掉 .meta
 
     const std::string atlasUuid = strOr(member(meta, "uuid"), "");
@@ -465,7 +487,7 @@ void AssetIndex::parsePlistMeta(const std::string& metaPath, const ordered_json&
         if (dot != std::string::npos) pngPath = pngPath.substr(0, dot);
         pngPath += ".png";
         std::error_code ec;
-        if (fs::is_regular_file(u8path(pngPath), ec)) {
+        if (pngPresent ? *pngPresent : fs::is_regular_file(u8path(pngPath), ec)) {
             Entry entry;
             entry.path = pngPath;
             entries_[textureUuid] = std::move(entry);
@@ -474,7 +496,8 @@ void AssetIndex::parsePlistMeta(const std::string& metaPath, const ordered_json&
     cacheSpriteSubMetas(member(meta, "subMetas"), plistPath);
 }
 
-void AssetIndex::parseTextureMeta(const std::string& metaPath, const ordered_json& meta) {
+void AssetIndex::parseTextureMeta(const std::string& metaPath, const ordered_json& meta,
+                                 std::optional<bool> pngPresent) {
     std::string importer = strOr(member(meta, "importer"), "");
     importer = toLower(importer);
     while (!importer.empty() && std::isspace(static_cast<unsigned char>(importer.front())))
@@ -485,7 +508,7 @@ void AssetIndex::parseTextureMeta(const std::string& metaPath, const ordered_jso
 
     const std::string pngPath = metaPath.substr(0, metaPath.size() - 5);
     std::error_code ec;
-    if (!fs::is_regular_file(u8path(pngPath), ec)) return;
+    if (!(pngPresent ? *pngPresent : fs::is_regular_file(u8path(pngPath), ec))) return;
 
     const std::string textureUuid = strOr(member(meta, "uuid"), "");
     if (!textureUuid.empty()) {
@@ -518,8 +541,12 @@ void AssetIndex::replaceDxSource(const std::string& key, SourcePtr source) {
     dxSources_[key] = std::move(source);
 }
 
-AssetIndex::SourcePtr AssetIndex::readDxSource(const fs::path& file, bool strict) {
+AssetIndex::SourcePtr AssetIndex::readDxSource(const fs::path& file, bool strict, const DxSourceStamp* stamp) {
     const auto path = file.u8string();
+    const auto key = pathKey(file);
+#ifdef PREFAB_ASSET_INDEX_TESTING
+    assetIndexTestHook("dx-meta-read", key);
+#endif
     ordered_json meta;
     if (!jsonFile(path, meta) || !meta.is_object()) {
         if (strict) throw std::runtime_error("无法读取资源元数据：" + path);
@@ -527,7 +554,7 @@ AssetIndex::SourcePtr AssetIndex::readDxSource(const fs::path& file, bool strict
     }
     auto source = std::make_shared<DxSource>();
     source->path = path;
-    source->key = pathKey(file);
+    source->key = key;
     auto resource = file; resource.replace_extension();
     auto collect = [&](auto&& self, const ordered_json& value, const std::string& name, bool sub) -> void {
         if (!value.is_object()) return;
@@ -543,15 +570,17 @@ AssetIndex::SourcePtr AssetIndex::readDxSource(const fs::path& file, bool strict
     prepareDxSourceChoices(*source);
     AssetIndex parsed;
     const auto ext = toLower(resource.extension().u8string());
+    const auto present = stamp ? std::optional<bool>{stamp->siblingPresent} : std::nullopt;
     if (ext == ".png") {
         source->priority = 2;
-        parsed.parseTextureMeta(path, meta);
+        parsed.parseTextureMeta(path, meta, present);
     } else if (ext == ".plist") {
         source->priority = 1;
-        parsed.parsePlistMeta(path, meta);
+        parsed.parsePlistMeta(path, meta, present);
     } else if (ext == ".ttf" || ext == ".otf" || ext == ".ttc" || ext == ".fnt") {
         const auto uuid = strOr(member(meta, "uuid"), "");
-        if (!uuid.empty() && fs::is_regular_file(resource)) parsed.entries_[uuid].path = resource.u8string();
+        if (!uuid.empty() && (stamp ? stamp->siblingPresent : fs::is_regular_file(resource)))
+            parsed.entries_[uuid].path = resource.u8string();
     }
     source->entries = std::move(parsed.entries_);
     return source;
@@ -624,10 +653,86 @@ void AssetIndex::updateDxChoices(const std::set<std::string>* affected) {
     dxChoices_ = std::move(result);
 }
 
-void AssetIndex::build(const ProjectPaths& paths) {
+AssetIndex::DxSourceStamp AssetIndex::dxSourceStamp(const std::string& key, const DxFileInventory& inventory) {
+    const auto& file = inventory.files.at(key);
+    DxSourceStamp stamp{static_cast<uint64_t>(file.first),
+                        static_cast<uint64_t>(file.second.time_since_epoch().count()), false};
+    if (endsWith(key, ".png.meta") || endsWith(key, ".ttf.meta") || endsWith(key, ".otf.meta") ||
+        endsWith(key, ".ttc.meta") || endsWith(key, ".fnt.meta")) {
+        stamp.siblingPresent = inventory.files.count(key.substr(0, key.size() - 5)) != 0;
+    } else if (endsWith(key, ".plist.meta")) {
+        stamp.siblingPresent = inventory.files.count(key.substr(0, key.size() - 11) + ".png") != 0;
+    }
+    return stamp;
+}
+
+static bool sameDxMetaSpelling(const std::string& path, const std::string& scanned) {
+    return path == scanned || withSlashes(path) == withSlashes(scanned);
+}
+
+bool AssetIndex::dxSnapshotMatches(const DxFileInventory& inventory) const {
+    for (const auto& item : dxSources_) {
+        const auto spelling = inventory.metaPaths.find(item.first);
+        if (spelling != inventory.metaPaths.end() && !sameDxMetaSpelling(item.second->path, spelling->second)) return false;
+        if (!inventory.files.count(item.first)) return false;
+        if (dxStampsComplete_ && !(dxSourceStamps_.at(item.first) == dxSourceStamp(item.first, inventory))) return false;
+    }
+    return true;
+}
+
+void AssetIndex::rebuildDxSources(const DxFileInventory& inventory, bool reuse) {
+    const auto previousMounts = std::move(dxMounts_);
+    dxMounts_.clear();
+    findDxMounts();
+    const bool mountsChanged = previousMounts != dxMounts_;
+    std::vector<std::string> removed;
+    for (const auto& item : dxSources_) if (!inventory.files.count(item.first)) removed.push_back(item.first);
+    for (const auto& key : removed) {
+        replaceDxSource(key, {});
+        dxSourceStamps_.erase(key);
+    }
+    size_t parsed = 0;
+    for (const auto& item : inventory.files) {
+        const auto& key = item.first;
+        if (!endsWith(key, ".meta")) continue;
+        const auto old = dxSources_.find(key);
+        const auto spelling = inventory.metaPaths.find(key);
+        const auto stamp = dxSourceStamp(key, inventory);
+        const auto oldStamp = dxSourceStamps_.find(key);
+        if (reuse && old != dxSources_.end() && oldStamp != dxSourceStamps_.end() &&
+            oldStamp->second == stamp &&
+            (spelling == inventory.metaPaths.end() || sameDxMetaSpelling(old->second->path, spelling->second))) {
+            if (mountsChanged) {
+                auto source = std::make_shared<DxSource>(*old->second);
+                prepareDxSourceChoices(*source);
+                replaceDxSource(key, std::move(source));
+            }
+            continue;
+        }
+        // A scan supplies the physical spelling. Watcher updates may only have a normalized key.
+        const auto path = spelling != inventory.metaPaths.end() ? u8path(spelling->second) : fs::canonical(u8path(key));
+        ++parsed;
+        auto source = readDxSource(path, old != dxSources_.end(), &stamp);
+        if (source) dxSourceStamps_[key] = stamp;
+        replaceDxSource(key, std::move(source));
+    }
+    if (profEnabled()) std::fprintf(stderr, "[prof] DX offline meta reads: %zu\n", parsed);
+    dxStampsComplete_ = true;
+    updateDxChoices();
+}
+
+static uint64_t dxStampDigest(const std::string& key, uint64_t size, uint64_t mtime, bool siblingPresent) {
+    return mix64(dxFileSignature(key, size, static_cast<int64_t>(mtime)) ^ static_cast<uint64_t>(siblingPresent));
+}
+
+void AssetIndex::build(const ProjectPaths& paths, const DxFileInventory* inventory) {
     ProfScope _pBuild("AssetIndex::build");
     paths_ = paths;
     if (paths.isHd) {
+        if (inventory) {
+            rebuildDxSources(*inventory, false);
+            return;
+        }
         findDxMounts();
         visitHdAssetFiles(paths, [&](const fs::path&, const fs::path& file) {
             if (toLower(file.extension().u8string()) == ".meta") replaceDxSource(pathKey(file), readDxSource(file, false));
@@ -716,11 +821,12 @@ void AssetIndex::build(const ProjectPaths& paths) {
 }
 
 // 序列化 entries_：头部 magic/格式/签名/条目数，随后逐条定长+变长字段。
-void AssetIndex::saveCache(const std::string& cachePath, uint64_t signature) const {
+void AssetIndex::saveCache(const std::string& cachePath, uint64_t signature, const DxFileInventory* verifiedDx) const {
     std::string out;
     out.reserve(entries_.size() * 48);
     out.append(kAssetCacheMagic, 4);
-    putU32(out, paths_.isHd ? 2 : kAssetCacheFormat);
+    const bool stamped = paths_.isHd && (dxStampsComplete_ || verifiedDx);
+    putU32(out, paths_.isHd ? (stamped ? kDxAssetCacheStamped : kDxAssetCacheLegacy) : kAssetCacheFormat);
     putU64(out, signature);
     const auto writeEntries = [&](const Entries& entries) {
         putU32(out, static_cast<uint32_t>(entries.size()));   // 上限由读取端兜底
@@ -742,10 +848,18 @@ void AssetIndex::saveCache(const std::string& cachePath, uint64_t signature) con
         }
     };
     if (paths_.isHd) {
+        uint64_t stampDigest = signature;
         putU32(out, static_cast<uint32_t>(dxSources_.size()));
         for (const auto& item : dxSources_) {
             const auto& source = *item.second;
             putStr(out, source.path);
+            if (stamped) {
+                const auto stamp = verifiedDx ? dxSourceStamp(item.first, *verifiedDx) : dxSourceStamps_.at(item.first);
+                putU64(out, stamp.size);
+                putU64(out, stamp.mtime);
+                out.push_back(static_cast<char>(stamp.siblingPresent));
+                stampDigest ^= dxStampDigest(item.first, stamp.size, stamp.mtime, stamp.siblingPresent);
+            }
             out.push_back(static_cast<char>(source.priority));
             writeEntries(source.entries);
             putU32(out, static_cast<uint32_t>(source.choices.size()));
@@ -753,12 +867,13 @@ void AssetIndex::saveCache(const std::string& cachePath, uint64_t signature) con
                 putStr(out, choice.uuid); putStr(out, choice.name); putStr(out, choice.type);
             }
         }
+        if (stamped) putU64(out, stampDigest);
     } else writeEntries(entries_);
     std::string err;
     writeFileBin(u8path(cachePath), out, err);   // 原子替换，其他进程只能读到完整的快照。
 }
 
-bool AssetIndex::loadCache(const std::string& cachePath, const uint64_t* expectedSignature) try {
+bool AssetIndex::loadCache(const std::string& cachePath, const uint64_t* expectedSignature, bool allowStaleDx) try {
     std::string raw, err;
     if (!readFileBin(u8path(cachePath), raw, err)) {
         if (profEnabled()) std::fprintf(stderr, "[prof] cache miss: read %s (%s)\n", cachePath.c_str(), err.c_str());
@@ -771,11 +886,12 @@ bool AssetIndex::loadCache(const std::string& cachePath, const uint64_t* expecte
     Reader r{raw.data(), raw.size(), /*off=*/4, true};   // magic 已用 memcmp 校验
     const uint32_t fmt = r.u32();
     const uint64_t sig = r.u64();
-    if (fmt != (paths_.isHd ? 2 : kAssetCacheFormat)) {
+    const bool stamped = fmt == kDxAssetCacheStamped;
+    if (paths_.isHd ? (fmt != kDxAssetCacheLegacy && !stamped) : fmt != kAssetCacheFormat) {
         if (profEnabled()) std::fprintf(stderr, "[prof] cache miss: fmt=%u\n", fmt);
         return false;
     }
-    if (expectedSignature && sig != *expectedSignature) {
+    if (expectedSignature && sig != *expectedSignature && !(allowStaleDx && stamped)) {
         if (profEnabled()) std::fprintf(stderr, "[prof] cache miss: sig %llu != %llu\n",
                                         (unsigned long long)sig, (unsigned long long)*expectedSignature);
         return false;
@@ -826,6 +942,7 @@ bool AssetIndex::loadCache(const std::string& cachePath, const uint64_t* expecte
     };
     AssetIndex decoded;
     if (paths_.isHd) {
+        uint64_t stampDigest = sig;
         findDxMounts();
         const auto count = r.u32();
         if (count > kAssetCacheMaxEntries) return false;
@@ -833,6 +950,14 @@ bool AssetIndex::loadCache(const std::string& cachePath, const uint64_t* expecte
             auto source = std::make_shared<DxSource>();
             source->path = r.str();
             source->key = pathKey(u8path(source->path));
+            if (stamped) {
+                const auto size = r.u64();
+                const auto mtime = r.u64();
+                const auto sibling = r.u8();
+                const DxSourceStamp stamp{size, mtime, sibling != 0};
+                if (sibling > 1 || !decoded.dxSourceStamps_.emplace(source->key, stamp).second) return false;
+                stampDigest ^= dxStampDigest(source->key, size, mtime, stamp.siblingPresent);
+            }
             source->priority = r.u8();
             if (!endsWith(toLower(source->path), ".meta") || source->priority > 2 || !readEntries(source->entries))
                 return false;
@@ -846,6 +971,7 @@ bool AssetIndex::loadCache(const std::string& cachePath, const uint64_t* expecte
             prepareDxSourceChoices(*source);
             decoded.replaceDxSource(source->key, source);
         }
+        if (stamped && r.u64() != stampDigest) return false;
     } else if (!readEntries(decoded.entries_)) return false;
     if (!r.atEnd()) {
         if (profEnabled()) std::fprintf(stderr, "[prof] cache miss: tail off=%zu/%zu\n", r.off, r.n);
@@ -853,6 +979,8 @@ bool AssetIndex::loadCache(const std::string& cachePath, const uint64_t* expecte
     }
     entries_ = std::move(decoded.entries_);
     dxSources_ = std::move(decoded.dxSources_);
+    dxSourceStamps_ = std::move(decoded.dxSourceStamps_);
+    dxStampsComplete_ = stamped;
     dxOwners_ = std::move(decoded.dxOwners_);
     if (paths_.isHd) updateDxChoices();
     sourceSignature_ = sig;
@@ -953,8 +1081,15 @@ std::shared_ptr<const AssetIndex> AssetIndex::peekReadyForPrefab(const std::stri
     return request == store.live.end() ? nullptr : request->second->ready;
 }
 
+std::shared_ptr<const AssetIndex> AssetIndex::peekReadyForProject(const ProjectPaths& paths) {
+    auto& store = assetIndexStore();
+    const auto key = projectIndexKey(paths);
+    const std::lock_guard<std::mutex> lock(store.mutex);
+    const auto request = store.live.find(key);
+    return request == store.live.end() ? nullptr : request->second->ready;
+}
+
 #ifdef PREFAB_ASSET_INDEX_TESTING
-void assetIndexTestHook(const char* stage, const std::string& key);
 #define ASSET_INDEX_TEST_HOOK(stage) assetIndexTestHook(stage, key)
 #else
 #define ASSET_INDEX_TEST_HOOK(stage) ((void)0)
@@ -1005,7 +1140,7 @@ std::shared_ptr<const AssetIndex> AssetIndex::forStartupPreview(const std::strin
 
 std::shared_ptr<const AssetIndex> AssetIndex::validateStartupPreview(const std::string& prefabPath,
                                                                     bool onlyIfRequested,
-                                                                    const uint64_t* inventorySignature) {
+                                                                    const DxFileInventory* inventory) {
     PreviewScope strict(nullptr);
     auto& store = assetIndexStore();
     const auto paths = detectProjectPaths(prefabPath);
@@ -1021,22 +1156,33 @@ std::shared_ptr<const AssetIndex> AssetIndex::validateStartupPreview(const std::
     }
     // 普通启动尚无严格请求，直接由 forPrefab 做唯一一次签名遍历。若有抢先的请求，
     // 它可能在首轮素材同步之前就取过签名；核对当前源文件再决定是否保留它。
+    DxFileInventory checkedFiles;
     if (previous) {
         const auto checked = previous->result.get();
         // The monitor normalizes Windows path casing. Hash the same spelling
         // used to build this index so that an alternate path is not a change.
-        const auto sig = inventorySignature ? *inventorySignature : computeAssetSourceSignature(checked->paths());
+        if (!inventory && checked->paths().isHd) {
+            computeAssetSourceSignature(checked->paths(), &checkedFiles);
+            inventory = &checkedFiles;
+        }
+        const auto sig = inventory ? inventory->signature : computeAssetSourceSignature(checked->paths());
+        const bool current = checked->sourceSignature_ == sig && (!inventory || checked->dxSnapshotMatches(*inventory));
         const std::lock_guard<std::mutex> lock(store.mutex);
         const auto it = store.live.find(key);
         if (it != store.live.end() && it->second == previous) {
-            if (checked->sourceSignature_ == sig) return checked;
+            if (current) return checked;
             store.live.erase(it);
         }
     }
-    return forPrefab(prefabPath);
+    return forPrefabWithInventory(prefabPath, inventory);
 }
 
 std::shared_ptr<const AssetIndex> AssetIndex::forPrefab(const std::string& prefabPath) {
+    return forPrefabWithInventory(prefabPath, nullptr);
+}
+
+std::shared_ptr<const AssetIndex> AssetIndex::forPrefabWithInventory(const std::string& prefabPath,
+                                                                    const DxFileInventory* inventory) {
     AssetIndexStore& store = assetIndexStore();
     // 路径探测可能访问文件系统，必须在全局锁外。
     const ProjectPaths paths = detectProjectPaths(prefabPath);
@@ -1072,32 +1218,60 @@ std::shared_ptr<const AssetIndex> AssetIndex::forPrefab(const std::string& prefa
         std::shared_ptr<const AssetIndex> result = index;
         const std::string cachePath = assetCachePath(key);
         if (cachePath.empty()) {
-            index->build(paths);
+            index->build(paths, inventory);
+            if (inventory) index->sourceSignature_ = inventory->signature;
         } else {
-            const uint64_t sig = computeAssetSourceSignature(paths);
+            DxFileInventory localInventory;
+            if (paths.isHd && !inventory) {
+                computeAssetSourceSignature(paths, &localInventory);
+                inventory = &localInventory;
+            }
+            const uint64_t sig = inventory ? inventory->signature : computeAssetSourceSignature(paths);
             bool loaded = false;
+            std::shared_ptr<const AssetIndex> previousDx;
             {
                 const std::lock_guard<std::mutex> diskLock(diskGate->mutex);
                 ProfScope _p("AssetIndex.loadCache");
                 const auto preview = diskGate->preview.lock();
-                if (diskGate->usable && preview && preview->generation_ == generation && preview->sourceSignature_ == sig) {
-                    result = preview;
-                    loaded = true;
-                } else if (diskGate->usable && index->loadCache(cachePath, &sig)) {
-                    loaded = true;
-                    if (store.generation.load() == generation) diskGate->preview = index;
+                if (diskGate->usable) {
+                    std::shared_ptr<const AssetIndex> candidate;
+                    if (preview && preview->generation_ == generation &&
+                        (preview->sourceSignature_ == sig || (inventory && preview->dxStampsComplete_))) {
+                        candidate = preview;
+                    } else if (index->loadCache(cachePath, &sig, inventory != nullptr)) {
+                        candidate = index;
+                    }
+                    if (candidate) {
+                        loaded = candidate->sourceSignature_ == sig &&
+                            (!inventory || candidate->dxSnapshotMatches(*inventory));
+                        if (loaded) {
+                            result = candidate;
+                            if (store.generation.load() == generation) diskGate->preview = result;
+                        } else if (inventory && candidate->dxStampsComplete_) previousDx = candidate;
+                    }
                 }
             }
             if (!loaded) {
-                index->build(paths);
+                if (previousDx) {
+                    if (previousDx != index) *index = *previousDx;
+                    index->rebuildDxSources(*inventory, true);
+                } else {
+                    // A decoded legacy snapshot is only reusable when its entire signature matches.
+                    *index = AssetIndex{};
+                    index->build(paths, inventory);
+                }
+                index->generation_ = generation;
                 index->sourceSignature_ = sig;
+            }
+            const bool upgradeDx = loaded && inventory && !result->dxStampsComplete_;
+            if (!loaded || upgradeDx) {
                 ASSET_INDEX_TEST_HOOK("before-save");
                 const std::lock_guard<std::mutex> diskLock(diskGate->mutex);
                 if (store.generation.load() == generation) {
                     ProfScope _p("AssetIndex.saveCache");
-                    index->saveCache(cachePath, sig);
+                    result->saveCache(cachePath, sig, upgradeDx ? inventory : nullptr);
                     diskGate->usable = true;
-                    diskGate->preview = index;
+                    diskGate->preview = result;
                     ASSET_INDEX_TEST_HOOK("after-save");
                     checkSavedGeneration(store, *diskGate, generation, cachePath);
                 }
@@ -1124,7 +1298,8 @@ std::shared_ptr<const AssetIndex> AssetIndex::forPrefab(const std::string& prefa
 
 AssetIndex::DxUpdate AssetIndex::prepareDx(const ProjectPaths& paths, const std::set<std::string>& changed,
                                             uint64_t signature, size_t& parsed, bool remounted,
-                                            const DxUpdate& staged, const std::set<std::string>& unpublished) {
+                                            const DxUpdate& staged, const std::set<std::string>& unpublished,
+                                            const DxFileInventory* inventory) {
     const auto key = projectIndexKey(paths);
     auto& store = assetIndexStore();
     std::shared_ptr<AssetIndexRequest> previous;
@@ -1136,7 +1311,8 @@ AssetIndex::DxUpdate AssetIndex::prepareDx(const ProjectPaths& paths, const std:
     if (!previous) {
         // A cold project has no in-memory baseline. Strict loading validates its disk snapshot.
         // A concurrently opened tab will use the strict index request too.
-        auto current = forPrefab((u8path(paths.prefabRoot) / "__resource_context.prefab").u8string());
+        auto current = forPrefabWithInventory((u8path(paths.prefabRoot) / "__resource_context.prefab").u8string(),
+                                              inventory);
         return {current, current};
     }
     const auto base = previous->result.get();
@@ -1145,12 +1321,16 @@ AssetIndex::DxUpdate AssetIndex::prepareDx(const ProjectPaths& paths, const std:
         next->paths_ = paths;
         next->generation_ = base->generation_;
         next->sourceSignature_ = signature;
-        next->build(paths);
+        next->build(paths, inventory);
         return {base, next};
     }
     const bool reuse = staged.next && staged.base == base;
     if (reuse && changed.empty()) return staged;
     auto next = std::make_shared<AssetIndex>(reuse ? *staged.next : *base);
+    if (!inventory) {
+        next->dxSourceStamps_.clear();
+        next->dxStampsComplete_ = false;
+    }
     std::set<std::string> metas;
     const auto add = [&](const std::string& path) {
         if (endsWith(path, ".meta")) metas.insert(path);
@@ -1168,14 +1348,27 @@ AssetIndex::DxUpdate AssetIndex::prepareDx(const ProjectPaths& paths, const std:
             for (const auto& choice : old->second->choices) affected.insert(choice.uuid);
         const auto file = u8path(keyPath);
         SourcePtr source;
-        if (fs::is_regular_file(file)) {
+        const bool found = inventory ? inventory->files.count(keyPath) != 0 : fs::is_regular_file(file);
+        next->dxSourceStamps_.erase(keyPath);
+        if (found) {
             // The watcher folds paths for identity. Recover both filename and directory casing for display.
             const auto actual = fs::canonical(file);
             ++parsed;
-            source = next->readDxSource(actual, true);
+            if (inventory) {
+                const auto stamp = dxSourceStamp(keyPath, *inventory);
+                source = next->readDxSource(actual, true, &stamp);
+                next->dxSourceStamps_[keyPath] = stamp;
+            } else source = next->readDxSource(actual, true);
         }
         if (source) for (const auto& choice : source->choices) affected.insert(choice.uuid);
         next->replaceDxSource(keyPath, std::move(source));
+    }
+    // A v2 startup preview keeps its identity when validation upgrades the disk cache.
+    // Carry that migration into the first live edit so persisting it cannot downgrade to v2.
+    if (inventory && !next->dxStampsComplete_ && next->dxSnapshotMatches(*inventory)) {
+        for (const auto& item : next->dxSources_)
+            next->dxSourceStamps_[item.first] = dxSourceStamp(item.first, *inventory);
+        next->dxStampsComplete_ = true;
     }
     next->updateDxChoices(&affected);
     next->sourceSignature_ = signature;

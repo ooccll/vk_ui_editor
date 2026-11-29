@@ -89,14 +89,14 @@ def replacement_and_metadata(exe, folder, renderer):
     project, png, meta_path, meta = setup(folder, linked=True)
     changed = copy.deepcopy(meta)
     changed["subMetas"]["Original"].update(trimX=32, borderLeft=5)
-    actions = [wait(1, 1), action(2, "new-tab", path=str(project / "assets/Prefab/Two.prefab")),
+    actions = [wait(1, 0), action(2, "new-tab", path=str(project / "assets/Prefab/Two.prefab")),
                action(3, "wait-workspace-ready", tab=2), action(6, "inspect", id=1),
                action(8, "set", id=1, path="/_name", value="未保存"),
                action(10, "view", zoom=1.25, x=13, y=19), action(12, "tree-checkpoint"),
                action(13, "external-write", path=str(meta_path), document=changed),
-               wait(14, 2), action(17, "tree-checkpoint"),
+               wait(14, 1), action(17, "tree-checkpoint"),
                action(18, "external-copy", source=str(folder / "Replacement.png"), path=str(png)),
-               wait(19, 3), action(22, "tree-checkpoint"),
+               wait(19, 2), action(22, "tree-checkpoint"),
                action(23, "activate-tab", tab=1), action(26, "tree-checkpoint"),
                action(27, "activate-tab", tab=2), action(30, "tree-checkpoint")]
     result = run(exe, folder, project, actions, renderer)
@@ -119,18 +119,18 @@ def new_resource_in_open_picker(exe, folder, external=False):
     new_meta["uuid"] = "30000000-0000-4000-8000-000000000002"
     new_meta["subMetas"] = {"新增图片": {**meta["subMetas"]["Original"], "uuid": NEW_SPRITE,
                                     "rawTextureUuid": new_meta["uuid"]}}
-    actions = [wait(1, 1), action(3, "inspect", id=1), action(5, "tree-checkpoint"),
-               *click(7, "2:/_spriteFrame:choose"), wait(10, 1, "asset-choice:" + SPRITE),
+    actions = [wait(1, 0), action(3, "inspect", id=1), action(5, "tree-checkpoint"),
+               *click(7, "2:/_spriteFrame:choose"), wait(10, 0, "asset-choice:" + SPRITE),
                # PNG and metadata arrive separately; neither operation calls a refresh API.
                action(11, "external-copy", source=str(folder / "Replacement.png"), path=str(added)),
-               wait(12, 2), action(13, "external-write", path=added_meta, document=new_meta),
-               wait(14, 3), *click(17, "atlas-choice:all"),
-               wait(20, 3, "asset-choice:" + NEW_SPRITE),
+               wait(12, 1), action(13, "external-write", path=added_meta, document=new_meta),
+               wait(14, 2), *click(17, "atlas-choice:all"),
+               wait(20, 2, "asset-choice:" + NEW_SPRITE),
                *click(22, "asset-choice:" + NEW_SPRITE), *click(26, "reference-confirm"),
                action(30, "tree-checkpoint"),
-               action(31, "external-remove", path=added_meta), wait(32, 4),
+               action(31, "external-remove", path=added_meta), wait(32, 3),
                action(35, "tree-checkpoint"),
-               action(36, "external-write", path=added_meta, document=new_meta), wait(37, 5),
+               action(36, "external-write", path=added_meta, document=new_meta), wait(37, 4),
                action(40, "tree-checkpoint")]
     result = run(exe, folder, project, actions)
     old, added_frame, removed_frame, restored_frame = checkpoints(result)
@@ -145,12 +145,12 @@ def picker_metadata(exe, folder, draft):
     changed = copy.deepcopy(meta)
     changed["subMetas"]["Original"]["borderLeft"] = 4
     prefix = "reference-nine-slice-"
-    actions = [wait(1, 1), action(3, "inspect", id=1), *click(5, "2:/_spriteFrame:choose"),
-               wait(8, 1, "asset-choice:" + SPRITE), *click(10, prefix + "toggle")]
+    actions = [wait(1, 0), action(3, "inspect", id=1), *click(5, "2:/_spriteFrame:choose"),
+               wait(8, 0, "asset-choice:" + SPRITE), *click(10, prefix + "toggle")]
     if draft:
         actions += text_edit(14, prefix + "left", "7")
     actions += [action(24, "external-write", path=str(meta_path), document=changed),
-                wait(25, 2, prefix + "left"), action(28, "directory-checkpoint")]
+                wait(25, 1, prefix + "left"), action(28, "directory-checkpoint")]
     result = run(exe, folder, project, actions)
     picker = result["picker"]
     assert picker["open"] and picker["pending"]["__uuid__"] == SPRITE

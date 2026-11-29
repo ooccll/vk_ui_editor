@@ -1074,6 +1074,10 @@ void drawCanvasContent(Application& app, WorkspaceState& st, CanvasFrame& frame,
                 dl->AddCallback(previewPremultipliedBlend, st.preview.gpuPreview.get());
             }
             dl->AddImage(static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(st.preview.srv)), from, to);
+#ifdef EDITOR_ENABLE_GUI_TESTS
+            if (!interactive && st.loading.keepDisplayedFrame)
+                st.automation.testControls["retained-preview-image"] = ImVec4(from.x, from.y, to.x, to.y);
+#endif
             if (premultiplied) dl->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
         }
         if (interactive) {
@@ -1151,7 +1155,7 @@ void drawCanvasPanel(Application& app, WorkspaceState& st, float availH, bool fl
         st.panels.canvasFocused = false;
         app.referenceDropSurface = {};
         const ImVec2 canvasSize = ImGui::GetContentRegionAvail();
-        if (workspaceLoadProgressVisible(st)) {
+        if (!st.loading.keepDisplayedFrame && workspaceLoadProgressVisible(st)) {
             const float centerInset = std::max(0.0f,
                 (canvasSize.y - ImGui::GetTextLineHeightWithSpacing() * 3.0f) * 0.5f);
             ImGui::SetCursorPosY(ImGui::GetCursorPosY() + centerInset);

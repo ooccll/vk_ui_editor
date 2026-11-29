@@ -15,7 +15,7 @@ from gui_external_atlas_sync import layout
 from gui_inspector_edit import label, node, ref, tree_rename
 from gui_list_view import hover_click
 from gui_resource_refresh import ROOT, NEW_SPRITE, SPRITE, TEXTURE, action, wait, write
-from gui_workspace_loading import activate, pages, ready
+from gui_workspace_loading import activate, pages, ready, state_for
 from gui_workspace_tabs import click, key
 
 
@@ -344,6 +344,173 @@ def mixed_session(exe, folder):
     print("PASS mixed project tabs, scene cache isolation, legacy save and session restore")
 
 
+def mixed_startup_resource_refresh(exe, folder):
+    _, dx, dx_png, _ = hd_project(folder / "DX")
+    vk_root = folder / "VK"
+    vk = legacy_project(vk_root)
+    vk_png = vk_root / "client/mui/Texture/Shared.png"
+    dx_update, vk_update = folder / "dx-green.png", folder / "vk-green.png"
+    Image.new("RGBA", (64, 32), UPDATED_COLOR).save(dx_update)
+    Image.new("RGBA", (32, 32), UPDATED_COLOR).save(vk_update)
+    env = {"LOCALAPPDATA": str(folder / "user-data")}
+    state = folder / "state.json"
+    config = state_for(dx.parent, [dx, vk])
+    config["workspaces"][1]["prefab_root"] = str(vk.parent)
+
+    write(state, config)
+    cold = run(exe, folder / "cold", ["--startup-shot"], [
+        ready(1, 1), wait(2, 0), action(4, "directory-checkpoint"),
+    ], state=state, extra_env=env)
+    assert_events(cold)
+    cold_loads = [row for row in cold["workspaceLoads"] if row["workspace"] == 1]
+    assert not any(row["phase"] == "requeue" for row in cold_loads), cold_loads
+    assert pages(cold)[1]["loadGeneration"] == 1, cold_loads
+
+    write(state, config)
+    dx_initial, vk_initial, dx_after_vk, vk_after_vk, dx_after_dx, vk_after_dx = (
+        folder / f"{name}.png" for name in ("dx-initial", "vk-initial", "dx-after-vk",
+                                          "vk-after-vk", "dx-after-dx", "vk-after-dx"))
+    warmed = run(exe, folder / "warm", ["--startup-shot"], [
+        ready(1, 1), wait(2, 0), action(4, "preview-save", path=str(dx_initial)),
+        activate(6, 2), ready(7, 2), wait(8, 0), action(10, "preview-save", path=str(vk_initial)),
+        activate(12, 1), action(14, "preview-checkpoint"),
+        action(15, "external-copy", source=str(vk_update), path=str(vk_png)),
+        action(16, "wait-directory-refresh", legacyResourceRefreshes=1),
+        wait(17, 0), action(19, "preview-checkpoint"),
+        action(20, "preview-save", path=str(dx_after_vk)),
+        activate(22, 2), wait(23, 0), action(25, "preview-save", path=str(vk_after_vk)),
+        action(26, "preview-checkpoint"),
+        action(27, "external-copy", source=str(dx_update), path=str(dx_png)),
+        action(28, "wait-directory-refresh", dxTextureBatches=1),
+        wait(29, 0), action(31, "preview-checkpoint"),
+        action(32, "preview-save", path=str(vk_after_dx)),
+        activate(34, 1), wait(35, 0), action(37, "preview-save", path=str(dx_after_dx)),
+        action(38, "directory-checkpoint"),
+    ], state=state, extra_env=env)
+
+    assert_events(warmed)
+    dx_loads = [row for row in warmed["workspaceLoads"] if row["workspace"] == 1]
+    assert not any(row["phase"] == "requeue" for row in dx_loads), dx_loads
+    assert any(row["phase"] == "asset-cache-preview" for row in dx_loads), dx_loads
+    assert sum(row["phase"] == "gpu-upload-render" for row in dx_loads) == 1, dx_loads
+    dx_before, dx_after, vk_before, vk_after = [
+        event for event in warmed["events"] if event["op"] == "preview-checkpoint"]
+    for before, after in ((dx_before, dx_after), (vk_before, vk_after)):
+        assert before["imageHash"] == after["imageHash"]
+        assert before["frameSerial"] == after["frameSerial"]
+        assert before["synchronousRenders"] == after["synchronousRenders"]
+    for image in (dx_initial, dx_after_vk):
+        assert_color(image, HD_COLOR)
+    assert_color(vk_initial, LEGACY_COLOR)
+    for image in (vk_after_vk, vk_after_dx, dx_after_dx):
+        assert_color(image, UPDATED_COLOR)
+    cold_baseline = next(event for event in cold["events"] if event["op"] == "directory-checkpoint")
+    updated = next(event for event in warmed["events"] if event["op"] == "directory-checkpoint")
+    assert cold_baseline["legacyResourceRefreshes"] == 0, cold_baseline
+    assert updated["legacyResourceRefreshes"] == 1 and updated["dxTextureBatches"] == 1, updated
+    print("PASS warm/cold mixed startup loads DX once, and both projects refresh independently")
+
+
+def stale_dx_startup_preview(exe, folder):
+    container, prefab, png, (_, meta_path, _) = hd_project(folder / "DX")
+    second = document(container / "project_hd", name="Second")
+    second_document = json.loads(second.read_text(encoding="utf-8"))
+    image = Image.new("RGBA", (64, 32), HD_COLOR)
+    image.paste(UPDATED_COLOR, (32, 0, 64, 32))
+    image.save(png)
+    state = folder / "state.json"
+    config = state_for(prefab.parent, [prefab])
+    write(state, config)
+    env = {"LOCALAPPDATA": str(folder / "user-data")}
+    seeded = folder / "seeded.png"
+    report = run(exe, folder / "seed", ["--startup-shot"], [
+        ready(1), wait(2, 0), action(4, "preview-save", path=str(seeded)),
+    ], state=state, extra_env=env)
+    assert_events(report)
+    assert_color(seeded, HD_COLOR)
+
+    # The offline edit changes only the UUID-to-atlas-frame crop, so the saved index still
+    # shows blue pixels. A rebuilt index must pick up the unchanged PNG's green half.
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["subMetas"]["Original"]["trimX"] = 32
+    write(meta_path, meta)
+    write(state, config)
+    gate = folder / "startup-check.gate"
+    gate.touch()
+    pixels_gate = folder / "corrected-pixels.gate"
+    previous, switched, pending, refreshed = (folder / f"{name}.png" for name in
+        ("during-validation", "switched-during-validation", "during-corrected-preview", "refreshed"))
+    report = run(exe, folder / "reload", ["--startup-shot"], [
+        ready(1), action(2, "wait-directory-refresh", fileExists=str(gate) + ".ready"),
+        action(4, "wait", ms=400), action(5, "list-feedback-checkpoint", label="validating"),
+        action(6, "preview-save", path=str(previous)),
+        *hover_click(8, "result:Second"),
+        action(11, "wait-directory-refresh", document=second_document, previewPending=False),
+        action(13, "preview-save", path=str(switched)),
+        action(14, "external-write-text", path=str(pixels_gate), text="hold"),
+        action(15, "external-remove", path=str(gate)),
+        action(16, "wait-directory-refresh", previewPending=True),
+        action(17, "wait-directory-refresh", fileExists=str(pixels_gate) + ".ready"),
+        action(19, "wait", ms=400), action(20, "list-feedback-checkpoint", label="corrected-preview"),
+        action(21, "preview-save", path=str(pending)),
+        action(22, "external-remove", path=str(pixels_gate)),
+        action(23, "wait-directory-refresh", resourceRefreshes=1, previewPending=False),
+        action(25, "preview-save", path=str(refreshed)),
+    ], state=state, extra_env={**env,
+                               "PREFAB_TEST_DX_STARTUP_CHECK_WAIT_FILE": str(gate.relative_to(ROOT)),
+                               "PREFAB_TEST_WORKSPACE_PIXELS_WAIT_FILE": str(pixels_gate.relative_to(ROOT))})
+    assert_events(report)
+    validation, rendering = (event for event in report["events"] if event["op"] == "list-feedback-checkpoint")
+    assert Path(validation["current"]) == prefab and "prefab-load-progress" not in validation["controls"], validation
+    assert Path(rendering["current"]) == second and "prefab-load-progress" not in rendering["controls"], rendering
+    assert "preview-view" in validation["controls"]
+    assert "retained-preview-image" in rendering["controls"]
+    for image in (previous, switched, pending):
+        assert_color(image, HD_COLOR)
+    assert_color(refreshed, UPDATED_COLOR)
+    loads = report["workspaceLoads"]
+    assert any(row["phase"] == "asset-cache-preview" for row in loads), loads
+    assert any(row["phase"] == "asset-cache-validated" and row["changed"] for row in loads), loads
+    print("PASS stale DX startup keeps the last preview visible until the corrected atlas frame is ready")
+
+
+def dx_startup_texture_notification(exe, folder):
+    _, prefab, png, _ = hd_project(folder / "DX")
+    state = folder / "state.json"
+    config = state_for(prefab.parent, [prefab])
+    env = {"LOCALAPPDATA": str(folder / "user-data")}
+    write(state, config)
+    seeded = run(exe, folder / "seed", ["--startup-shot"], [ready(1), wait(2, 0)],
+                 state=state, extra_env=env)
+    assert_events(seeded)
+
+    # A write that changes only PNG bytes keeps the UUID index's signature valid,
+    # but the startup frame must still pick up the watcher notification.
+    replacement = folder / "replacement.png"
+    Image.new("RGBA", (64, 32), UPDATED_COLOR).save(replacement)
+    gate = folder / "startup-check.gate"
+    gate.touch()
+    write(state, config)
+    previous, refreshed = folder / "before-validation.png", folder / "after-validation.png"
+    report = run(exe, folder / "reload", ["--startup-shot"], [
+        ready(1), action(2, "wait-directory-refresh", fileExists=str(gate) + ".ready"),
+        action(4, "preview-save", path=str(previous)),
+        action(5, "external-copy", source=str(replacement), path=str(png)),
+        action(6, "wait-directory-refresh", resourceEventsPending=True),
+        action(8, "external-remove", path=str(gate)),
+        action(9, "wait-directory-refresh", dxTextureBatches=1),
+        action(11, "wait-directory-refresh", resourceRefreshes=1, previewPending=False),
+        action(13, "preview-save", path=str(refreshed)),
+    ], state=state, extra_env={**env,
+                               "PREFAB_TEST_DX_STARTUP_CHECK_WAIT_FILE": str(gate.relative_to(ROOT))})
+    assert_events(report)
+    assert_color(previous, HD_COLOR)
+    assert_color(refreshed, UPDATED_COLOR)
+    loads = report["workspaceLoads"]
+    assert any(row["phase"] == "asset-cache-validated" and not row["changed"] for row in loads), loads
+    print("PASS PNG content updated during DX startup validation is repainted")
+
+
 def index_wait_in_open_tab(exe, folder):
     container, first, _, _ = hd_project(folder / "HD")
     second = document(container / "project_hd", name="Second")
@@ -556,6 +723,9 @@ def main():
     incremental_metadata(args.exe.resolve(), out / "delta")
     batched_refresh(args.exe.resolve(), out / "batch")
     mixed_session(args.exe.resolve(), out / "session")
+    mixed_startup_resource_refresh(args.exe.resolve(), out / "mixed_startup")
+    stale_dx_startup_preview(args.exe.resolve(), out / "stale_startup")
+    dx_startup_texture_notification(args.exe.resolve(), out / "startup_texture")
     index_wait_in_open_tab(args.exe.resolve(), out / "progress")
     external_reload_while_loading(args.exe.resolve(), out / "external_reload")
     for renderer in ("gpu", "cpu"):
