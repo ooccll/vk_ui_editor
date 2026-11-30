@@ -523,7 +523,7 @@ bool ancestorInactive(const pr::Node* node) {
 std::string labelNotMeasuredReason(const pr::Node& node, const pr::Comp* label, const pr::AssetIndex& index) {
     const ordered_json& data = label->json();
     if (endsWithLower(pr::resolveLabelFontRefPath(node, data, index), ".fnt")) return "bitmap-font";
-    const std::string text = node.effectiveText(*label);
+    const std::string text = node.displayedLabelText(*label);
     const double overflowRaw = pr::numOr(
         pr::firstNonNull(data, "_N$overflow", "_overflow"), 0.0);
     const int overflow = static_cast<int>(overflowRaw);
@@ -559,6 +559,10 @@ ordered_json buildTextFacts(pr::Node* node, const ordered_json& stateEntry,
         item["effectiveString"] = localizedText ? ordered_json(*localizedText) : pr::member(cs, "string");
 
         if (type == "cc.Label") {
+            if (node && comp && index.paths().isHd) {
+                item["displayString"] = node->displayedLabelText(*comp);
+                item["truncated"] = static_cast<bool>(node->labelEllipsis);
+            }
             item["overflow"] = pr::member(cs, "overflow");
             item["enableWrapText"] = pr::member(cs, "enableWrapText");
             item["horizontalAlign"] = pr::member(cs, "horizontalAlign");

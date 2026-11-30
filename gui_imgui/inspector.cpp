@@ -2936,7 +2936,24 @@ void Inspector::drawLabelExtWritingProperties(int id, int depth) {
     overflow.label = "竖排尺寸模式";
     overflow.tooltip = "RESIZE_WIDTH：固定高度、自动扩宽；CLAMP：宽高均可手动调整。换列使用 Label 的 Enable Wrap Text";
     overflow.enums.erase("RESIZE_HEIGHT");
+    if (isDx_ && labelAutoEllipsisEnabled(label)) {
+        overflow.readOnly = true;
+        overflow.tooltip = "自动省略号开启时，Overflow 固定为 CLAMP";
+        propertyLabels[fieldId(id, "/verticalOverflow") + ":locked"] = "true";
+    }
     draw(overflow, "verticalOverflow");
+}
+
+void Inspector::drawDxLabelOverflowOptions(int id, int depth) {
+    const auto& objects = document_->doc.arr;
+    const int target = dxbutton::component(objects, nodeOfComponent(objects, id), "cc.Label");
+    if (target < 0) return;
+    const auto& label = objects[target];
+    for (const auto* option : {"autoEtc", "autoTip"}) {
+        const auto field = propertyFor(label, option, true);
+        const auto value = propertyValue(label, field) == true;
+        drawValue(target, "/" + field.key, field, value, depth, -1, "", fieldId(id, std::string("/") + option));
+    }
 }
 
 bool Inspector::dxButtonGroup(int id, const Property& p) {
@@ -3204,6 +3221,7 @@ void Inspector::drawProperties(int id, int depth) {
         if (type == "cc.LabelExt" && isLabelExtWritingProperty(p.name)) continue;
         if (isDx_ && type == "cc.LabelExt" && (p.name == "fontSchemeId" || p.name == "fontSchemeColorName")) {
             drawDxLabelScheme(id, depth, p);
+            if (p.name == "fontSchemeColorName") drawDxLabelOverflowOptions(id, depth);
             continue;
         }
         if (isDx_ && type == "cc.Button") {
@@ -3311,7 +3329,14 @@ void Inspector::drawProperties(int id, int depth) {
             propertyLabels[fieldId(id, "/" + token(key)) + ":locked"] = "true";
         }
         auto displayed = propertyValue(o, p);
-        if (type == "cc.Label" && p.name == "overflow") displayed = labelOverflowForWritingMode(o, displayed);
+        if (type == "cc.Label" && p.name == "overflow") {
+            displayed = labelOverflowForWritingMode(o, displayed);
+            if (isDx_ && labelAutoEllipsisEnabled(o)) {
+                p.readOnly = true;
+                p.tooltip = "自动省略号开启时，Overflow 固定为 CLAMP";
+                propertyLabels[fieldId(id, "/" + token(key)) + ":locked"] = "true";
+            }
+        }
         if (type == "cc.ParticleSystem" && p.name == "custom") displayed = particleCustomEnabled(displayed);
         drawValue(id, "/" + token(key), p, displayed, depth);
     }

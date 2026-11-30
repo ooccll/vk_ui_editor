@@ -26,6 +26,7 @@ std::string storageKey(const ordered_json& object, const Property& property);
 ordered_json propertyValue(const ordered_json& object, const Property& property);
 Property propertyFor(const ordered_json& object, const std::string& key, bool dxProject = false);
 ordered_json labelOverflowForWritingMode(const ordered_json& label, const ordered_json& overflow);
+bool labelAutoEllipsisEnabled(const ordered_json& label);
 bool isInternalField(const std::string& key);
 bool isValueObjectType(const std::string& type);
 bool isAssetType(const std::string& type);

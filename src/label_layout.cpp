@@ -58,9 +58,9 @@ double shadowExtension(double extra, double offset) {
 LabelLayout measureLabel(const ordered_json& labelData, const ordered_json& outlineData,
                          bool hasOutline, const ordered_json& shadowData, bool hasShadow,
                          double nodeWidth, double nodeHeight, const FontTables* tables,
-                         const DxFontSchemeStyle* scheme, const std::string* localizedText) {
+                         const DxFontSchemeStyle* scheme, const std::string* displayText) {
     LabelLayout out;
-    const std::string rawText = localizedText ? *localizedText
+    const std::string rawText = displayText ? *displayText
         : strOr(labelValue(labelData, "string", ordered_json("")), "");
 
     const double requestedSize = scheme ? scheme->fontSize

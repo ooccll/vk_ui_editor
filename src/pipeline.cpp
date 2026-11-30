@@ -310,6 +310,7 @@ void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
     // 尺寸/锚点/位置改掉，因此必须晚于 SpriteFrame 尺寸与 Layout/Widget 才和 Creator 观感一致。
     applyProgressBarLayout(root);
     refreshWorldBounds(root);
+    refreshDxLabelEllipsis(root, index, refresh);
 }
 
 } // namespace pr

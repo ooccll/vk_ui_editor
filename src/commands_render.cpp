@@ -11,6 +11,7 @@
 #include "render_cli.h"
 #include "render_node.h"
 #include "background_blur.h"
+#include "text_prepare.h"
 
 #include <cstdlib>
 
@@ -172,6 +173,12 @@ int cmdRender(const Args& a) {
         pr::AssetIndex::forPrefab(prefabPath);
     const pr::AssetIndex& index = *indexRef;
     pr::AtlasCache atlas(index);
+    if (animationEnabled) {
+        pr::TextRefresh refresh;
+        refresh.atlas = &atlas;
+        refresh.diagnostics = &diagnostics;
+        pr::refreshDxLabelEllipsis(tree.root, index, refresh);
+    }
     pr::RenderStats stats;
     for (const pr::Diagnostic& d : diagnostics) fprintf(stderr, "%s\n", pr::diagnosticLine(d).c_str());
 

@@ -31,6 +31,10 @@ std::string Node::effectiveText(const Comp& component) const {
     return strOr(firstNonNull(component.json(), "_N$string", "_string"), "");
 }
 
+std::string Node::displayedLabelText(const Comp& label) const {
+    return labelEllipsis ? labelEllipsis->displayText : effectiveText(label);
+}
+
 double Node::effectiveScaleX() const {
     return labelFontScheme ? scaleX * labelFontScheme->scale : scaleX;
 }

@@ -161,6 +161,10 @@ ordered_json nodeTextMetrics(WorkspaceState& st,int id) {
             for(double s:unique)sizes.push_back(s);m["available"]=true;
         } else if(c->type=="cc.Label") {
             m["overflowMode"] = pr::effectiveLabelOverflow(d);
+            if (st.preview.visualProbeIndex->paths().isHd) {
+                m["displayString"] = n->displayedLabelText(*c);
+                m["truncated"] = static_cast<bool>(n->labelEllipsis);
+            }
             const auto path=pr::resolveLabelFontRefPath(*n,d,*st.preview.visualProbeIndex);
             if(path.size()>=4&&path.substr(path.size()-4)==".fnt") {
                 pr::BmFontLayoutOptions o;o.fontSize=m["declaredFontSize"];o.boxWidth=n->width;o.boxHeight=n->height;
@@ -169,7 +173,7 @@ ordered_json nodeTextMetrics(WorkspaceState& st,int id) {
                 o.spacingX=pr::numOr(pr::firstNonNull(d,"_spacingX","_N$spacingX"),0);
                 pr::applyVerticalBmFontOptions(d,o);
                 pr::BmFontLayout layout;const auto font=pr::loadBmFont(path);
-                if(font&&pr::measureBmFontText(*font,n->effectiveText(*c),o,layout)) {
+                if(font&&pr::measureBmFontText(*font,n->displayedLabelText(*c),o,layout)) {
                     lines=layout.lineWidths.size();width=layout.textWidth;height=layout.textHeight;
                     if(o.vertical)m["layoutBoxSize"]={{"width",layout.contentWidth},{"height",layout.contentHeight}};
                     sizes.push_back(layout.glyphScale*font->fontSize);m["available"]=true;

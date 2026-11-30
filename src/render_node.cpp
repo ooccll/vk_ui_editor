@@ -760,11 +760,14 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
         labelComp != nullptr ? resolveLabelFontRefPath(node, labelComp->json(), *context.index) : "";
     const bool bmFontLabel = endsWithLower(labelFontPath, ".fnt");
     const bool verticalBmFont = bmFontLabel && verticalLabelEnabled(labelComp->json());
+    const bool transformedEllipsis = bmFontLabel && node.labelEllipsis &&
+        (viewport.scale != 1.0 || (node.hasLinear &&
+            (node.linA != 1.0 || node.linB != 0.0 || node.linC != 0.0 || node.linD != 1.0)));
     if (context.options.showText && bmFontLabel &&
         ((context.options.probeSemantic && context.options.probeGpuText) ||
-         (verticalBmFont && !context.localTextRaster))) {
-        // Both preview backends lay out vertical text in node coordinates before transforming it.
-        // Horizontal CPU rendering keeps the legacy direct-to-screen path.
+         ((verticalBmFont || transformedEllipsis) && !context.localTextRaster))) {
+        // Fit and place vertical and shortened text in local coordinates on both backends.
+        // Ordinary horizontal CPU rendering keeps the legacy direct-to-screen path.
         Node local = node;
         local.comps.erase(std::remove_if(local.comps.begin(),local.comps.end(),
             [](const Comp& c){return c.type=="cc.RichText";}),local.comps.end());
@@ -877,9 +880,10 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
 
     // .fnt：renderer._render_bmfont_text（直接画在文本层上）
     if (context.options.showText && labelComp != nullptr && !labelHandled &&
-        ((verticalBmFont && sw > 0 && sh > 0) || (sw > 5 && sh > 5))) {
+        ((verticalBmFont && sw > 0 && sh > 0) || (sw > 5 && sh > 5)
+         || (node.labelEllipsis && sw > 0 && sh > 0))) {
         const ordered_json& data = labelComp->json();
-        const std::string text = node.effectiveText(*labelComp);
+        const std::string text = node.displayedLabelText(*labelComp);
         if (!text.empty()) {
             const auto bmOptions = bmFontOptions(data, verticalBmFont ? node.width : sw,
                                                  verticalBmFont ? node.height : sh,
@@ -1501,7 +1505,7 @@ void nodeScreenBounds(const Node& node, const Viewport& viewport, int& x0, int& 
     const auto options = bmFontOptions(label->json(), 0, 0, false);
     std::vector<BmFontDrawGlyph> glyphs;
     std::string error;
-    if (!layoutBmFontGlyphs(*font, node.effectiveText(*label),
+    if (!layoutBmFontGlyphs(*font, node.displayedLabelText(*label),
                             0, 0, 0, 0, options, glyphs, error) || glyphs.empty()) return;
     int l = glyphs.front().x, r = l, t = glyphs.front().y, b = t;
     for (const auto& glyph : glyphs) {
@@ -1604,7 +1608,7 @@ bool probeNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
         if(endsWithLower(path,".fnt")) {
             const auto font=loadBmFont(path, &atlas);
             if(!font||font->chars.empty()||font->pages.empty()){out.reason="missing_resource";return false;}
-            const auto text=node.effectiveText(*label);
+            const auto text=node.displayedLabelText(*label);
             double maxAdvance=font->fontSize;
             for(const auto& ch:font->chars)maxAdvance=std::max(maxAdvance,double(std::abs(ch.second.xadvance)+ch.second.width+std::abs(ch.second.xoffset)));
             extent=std::max(extent,(text.size()+2)*maxAdvance*std::max(1.,firstNumber(label->json(),"_fontSize","_N$fontSize",26.)/std::max(1,font->fontSize)));
@@ -1771,7 +1775,7 @@ bool renderLocalText(Node& source, const AssetIndex& index, AtlasCache& atlas,
             const auto options = bmFontOptions(label->json(), vertical ? node.width : sw,
                                                vertical ? node.height : sh, context.options.probeUnclippedText);
             std::vector<BmFontDrawGlyph> glyphs;
-            if (!layoutBmFontGlyphs(*font, node.effectiveText(*label),
+            if (!layoutBmFontGlyphs(*font, node.displayedLabelText(*label),
                                    sx, sy, sw, sh, options, glyphs, err)) return false;
             double l = 0, t = 0, r = original.imgW, b = original.imgH;
             const auto [padX, padY] = bmFontGlyphPadding(

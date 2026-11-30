@@ -82,6 +82,7 @@ struct Node {
     // 文本组件刷新结果（对应 Python 动态挂到节点上的 _label_layout / _rich_text_layout）
     bool hasLabelLayout = false;
     std::shared_ptr<LabelLayout> labelLayout;
+    std::shared_ptr<const DxLabelEllipsis> labelEllipsis;
     std::string labelFontFile;   // acquireFont 实际落到的字体文件（绘制用）
     // GUI game-font override, resolved before layout; never serialized.
     std::string previewFontFile;
@@ -96,6 +97,10 @@ struct Node {
         return localizedText && localizedTextComponent == component.sourceIndex ? &*localizedText : nullptr;
     }
     std::string effectiveText(const Comp& component) const;
+    const std::string* labelDisplayOverride(const Comp& label) const {
+        return labelEllipsis ? &labelEllipsis->displayText : localizedTextFor(label);
+    }
+    std::string displayedLabelText(const Comp& label) const;
 
     double effectiveScaleX() const;
     double effectiveScaleY() const;

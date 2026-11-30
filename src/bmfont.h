@@ -83,6 +83,9 @@ void invalidateBmFontTextures(const std::function<bool(const std::string&)>& cha
 bool measureBmFontText(const BmFont& font, const std::string& text,
                        const BmFontLayoutOptions& options, BmFontLayout& layout);
 
+// Measures an unwrapped DX line using bitmap-font glyph advances and kerning.
+double bmFontLineAdvance(const BmFont& font, const std::string& text, double fontSize, double spacingX);
+
 // Pixel rectangles before overflow clipping. Shared by painting and local texture
 // allocation so alignment, glyph offsets and ties-to-even rounding cannot drift.
 // Glyph pointers remain valid for the lifetime of font.

@@ -1,6 +1,7 @@
 // text_prepare.cpp — 文本自有尺寸刷新（对应 renderer.prepare_text_layout / refresh_auto_label_sizes）
 #include "text_prepare.h"
 #include "bmfont.h"
+#include "dx_text_catalog.h"
 #include "font_resolve.h"
 #include "json_util.h"
 #include "layout_trace.h"
@@ -48,6 +49,58 @@ void reportMissingFonts(Node* node, const AssetIndex& index, TextRefresh& refres
     }
 }
 
+void refreshLabelEllipsis(Node& node, Comp& label, const AssetIndex& index, TextRefresh& refresh) {
+    if (node.labelEllipsis) {
+        node.labelEllipsis.reset();
+        node.labelLayout.reset();
+        node.hasLabelLayout = false;
+    }
+    if (node.width <= 0 || node.height <= 0) return;
+
+    const auto& data = label.json();
+    const bool autoEtc = firstNonNull(data, "_autoEtc", "_N$autoEtc", "autoEtc") == true;
+    const bool autoTip = firstNonNull(data, "_autoTip", "_N$autoTip", "autoTip") == true;
+    if ((!autoEtc && !autoTip) || verticalLabelEnabled(data) || effectiveLabelOverflow(data) != 1 ||
+        firstNonNull(data, "_enableWrapText", "_N$enableWrapText", "enableWrapText") != false) return;
+
+    auto text = node.effectiveText(label);
+    if (text.empty() || text.find_first_of("\r\n") != std::string::npos) return;
+    const auto fontPath = resolveLabelFontRefPath(node, data, index);
+    if (fontPath.empty()) return;
+    const auto extension = toLower(u8path(fontPath).extension().u8string());
+    static const auto ellipsis = codepointsToUtf8({0x2026});
+    constexpr char dots[] = "...";
+
+    std::optional<std::string> display;
+    if (extension == ".fnt") {
+        const auto font = loadBmFont(fontPath, refresh.atlas);
+        if (!font || font->chars.empty() || font->pages.empty()) return;
+        const auto marker = font->chars.find(0x2026);
+        const bool hasEllipsis = marker != font->chars.end() && marker->second.width > 0 && marker->second.height > 0 &&
+            font->pages.count(marker->second.page) != 0;
+        const double size = numOr(firstNonNull(data, "_fontSize", "_N$fontSize"), 26.0);
+        const double spacing = numOr(firstNonNull(data, "_spacingX", "_N$spacingX"), 0.0);
+        display = ellipsizeLabel(text, node.width, hasEllipsis ? ellipsis : dots,
+            [&](const std::string& line) { return bmFontLineAdvance(*font, line, size, spacing); });
+    } else if (extension == ".ttf" || node.labelFontScheme) {
+        const auto& displayedFont = node.previewFontFile.empty() ? fontPath : node.previewFontFile;
+        const auto* tables = loadFontTables(displayedFont);
+        if (!tables) return;
+        const double size = node.labelFontScheme ? node.labelFontScheme->fontSize
+            : std::max(1.0, numOr(firstNonNull(data, "_N$fontSize", "_fontSize"), 26.0));
+        display = ellipsizeLabel(text, node.width, fontCoversText(*tables, ellipsis) ? ellipsis : dots,
+                                 FontMeasure{tables, size});
+    }
+    if (!display) return;
+
+    auto result = std::make_shared<DxLabelEllipsis>();
+    result->displayText = std::move(*display);
+    if (autoTip) result->tip = std::move(text);
+    node.labelEllipsis = std::move(result);
+    node.labelLayout.reset();
+    node.hasLabelLayout = false;
+}
+
 // renderer._label_layout_for_node 的度量部分
 bool measureLabelSize(Node* node, const AssetIndex& index, TextRefresh& refresh, LabelLayout& out,
                       std::string* fontFileOut = nullptr) {
@@ -65,7 +118,7 @@ bool measureLabelSize(Node* node, const AssetIndex& index, TextRefresh& refresh,
                                      static_cast<const void*>(outline != nullptr ? outline->data : nullptr),
                                      static_cast<const void*>(shadow != nullptr ? shadow->data : nullptr),
                                      static_cast<const void*>(node->labelFontScheme.get()),
-                                     node->localizedTextFor(*label), node->width, node->height);
+                                     node->labelDisplayOverride(*label), node->width, node->height);
     auto cached = refresh.labelMeasureCache.find(key);
     if (cached != refresh.labelMeasureCache.end()) {
         out = cached->second.first;
@@ -90,7 +143,7 @@ bool measureLabelSize(Node* node, const AssetIndex& index, TextRefresh& refresh,
     out = measureLabel(label->json(), outline != nullptr ? outline->json() : ordered_json(),
                        outline != nullptr, shadow != nullptr ? shadow->json() : ordered_json(),
                        shadow != nullptr, node->width, node->height, handle.tables,
-                       node->labelFontScheme.get(), node->localizedTextFor(*label));
+                       node->labelFontScheme.get(), node->labelDisplayOverride(*label));
     if (out.measured) {
         refresh.labelMeasureCache.emplace(key, std::make_pair(out, handle.file));
     }
@@ -259,7 +312,7 @@ void prepareTextLayout(Node* root, const AssetIndex& index, TextRefresh& refresh
     Comp* label = root->label();
     if (label == nullptr) return;
 
-    const std::string text = root->effectiveText(*label);
+    const std::string text = root->displayedLabelText(*label);
     const int overflow = effectiveLabelOverflow(label->json());
     if (text.empty() && (overflow == 1 || overflow == 2)) return;
     if (endsWith(toLower(resolveLabelFontRefPath(*root, label->json(), index)), ".fnt")) {
@@ -287,6 +340,32 @@ bool labelLayoutForNode(Node* node, const AssetIndex& index, TextRefresh& refres
                         LabelLayout& layout, std::string& fontFile) {
     fontFile.clear();
     return measureLabelSize(node, index, refresh, layout, &fontFile);
+}
+
+void refreshDxLabelEllipsis(Node* root, const AssetIndex& index, TextRefresh& refresh) {
+    if (!root || !index.paths().isHd) return;
+    for (auto* child : root->children) refreshDxLabelEllipsis(child, index, refresh);
+    auto* label = root->label();
+    if (!label) {
+        root->labelEllipsis.reset();
+        return;
+    }
+
+    // Label CLAMP never changes node dimensions. The renderer may recompute lazily,
+    // but build its final layout here so bounds and text facts share its padding.
+    const bool previouslyTruncated = static_cast<bool>(root->labelEllipsis);
+    refreshLabelEllipsis(*root, *label, index, refresh);
+    if ((!previouslyTruncated && !root->labelEllipsis)
+        || endsWith(toLower(resolveLabelFontRefPath(*root, label->json(), index)), ".fnt")) return;
+
+    TextRefresh measurement;
+    measurement.diagnostics = refresh.diagnostics;
+    LabelLayout layout;
+    std::string fontFile;
+    if (!measureLabelSize(root, index, measurement, layout, &fontFile)) return;
+    root->labelFontFile = std::move(fontFile);
+    root->hasLabelLayout = true;
+    root->labelLayout = std::make_shared<LabelLayout>(std::move(layout));
 }
 
 bool refreshAutoLabelSizes(Node* root, const AssetIndex& index, TextRefresh& refresh) {

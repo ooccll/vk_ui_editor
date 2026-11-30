@@ -3,9 +3,22 @@
 #include "font_resolve.h"
 #include "vertical_label_layout.h"
 
+#include <optional>
+
 namespace pr {
 
 struct DxFontSchemeStyle;
+struct Node;
+
+struct DxLabelEllipsis {
+    std::string displayText;
+    std::optional<std::string> tip;
+};
+
+// Width fitting preserves grapheme boundaries and measures the marker with the prefix.
+std::optional<std::string> ellipsizeLabel(const std::string& text, double width, const std::string& marker,
+                                         const std::function<double(const std::string&)>& measure);
+const std::string* dxLabelFullTextTip(const Node& node);
 
 // 与"某个字号下的某套字体表"绑定的测宽器（对应 Python 的 lambda s: text_advance(font, s)）
 struct FontMeasure {
@@ -65,6 +78,6 @@ struct LabelLayout {
 LabelLayout measureLabel(const ordered_json& labelData, const ordered_json& outlineData,
                          bool hasOutline, const ordered_json& shadowData, bool hasShadow,
                          double nodeWidth, double nodeHeight, const FontTables* tables,
-                         const DxFontSchemeStyle* scheme = nullptr, const std::string* localizedText = nullptr);
+                         const DxFontSchemeStyle* scheme = nullptr, const std::string* displayText = nullptr);
 
 } // namespace pr

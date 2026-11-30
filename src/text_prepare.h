@@ -39,6 +39,8 @@ int componentListIndex(const Node* node, const Comp* comp);
 
 // 递归刷新文本组件自有尺寸（子节点先于自身，与参考实现一致）
 void prepareTextLayout(Node* root, const AssetIndex& index, TextRefresh& refresh);
+// Re-evaluate the DX single-line settings after Widget or animation changes the node box.
+void refreshDxLabelEllipsis(Node* root, const AssetIndex& index, TextRefresh& refresh);
 
 // 对应 renderer.refresh_auto_label_sizes：Widget 之后对自动尺寸 Label 再刷一次
 bool refreshAutoLabelSizes(Node* root, const AssetIndex& index, TextRefresh& refresh);

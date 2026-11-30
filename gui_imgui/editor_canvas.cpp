@@ -784,6 +784,28 @@ void reportCanvasHoverBatch(WorkspaceState& st, CanvasFrame& frame) {
     }
 }
 
+bool drawLabelFullTextTip(Application& app, WorkspaceState& st, const CanvasFrame& frame) {
+    if (!st.hdProject || !frame.hovered || frame.inTopRuler || frame.inLeftRuler || frame.inRulerCorner ||
+        frame.moveInteraction || frame.guideInteraction || st.canvas.moveDrag || st.canvas.guideDragAxis ||
+        ImGui::IsMouseDragging(ImGuiMouseButton_Middle) || ImGui::IsMouseDragging(ImGuiMouseButton_Right) ||
+        st.selection.hoverCands.empty()) return false;
+
+    const auto& hit = st.selection.hits[st.selection.hoverCands[st.selection.hoverIdx]];
+    const auto* fullText = labelFullTextTipAt(st, hit.itemIndex, st.automation.lastHoverDocX, st.automation.lastHoverDocY);
+    if (!fullText) return false;
+
+    if (ImGui::BeginTooltip()) {
+        ImGui::PushTextWrapPos(360.0f * app.theme.scale);
+        ImGui::TextUnformatted(fullText->data(), fullText->data() + fullText->size());
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+#ifdef EDITOR_ENABLE_GUI_TESTS
+        st.automation.labelFullTextTip = *fullText;
+#endif
+    }
+    return true;
+}
+
 void drawCanvasOverlays(Application& app, WorkspaceState& st, CanvasFrame& frame, ImDrawList* dl, CanvasOverlayState& overlay) {
     auto& canvasPos = frame.canvasPos;
     auto& canvasSize = frame.canvasSize;
@@ -828,6 +850,7 @@ void drawCanvasOverlays(Application& app, WorkspaceState& st, CanvasFrame& frame
     // 同时画会完全叠住）；节点/动态控件的悬停框照旧，只是不再写字。
     const bool guideLabelActive =
         st.canvas.showRuler && (st.canvas.guideHoverAxis != 0 || st.canvas.guideDragAxis != 0);
+    const bool fullTextTip = drawLabelFullTextTip(app, st, frame);
     if (!st.canvas.dynHoverCands.empty()) {
         // 动态控件悬停/选中（对应 _draw_dynamic_widget_hover_overlay / _draw_selected_dynamic_widget）
         const DynGeom& hg = st.canvas.dynGeom[st.canvas.dynHoverCands[st.canvas.dynHoverIdx]];
@@ -851,7 +874,7 @@ void drawCanvasOverlays(Application& app, WorkspaceState& st, CanvasFrame& frame
         const int n = static_cast<int>(st.selection.hoverCands.size());
         std::string label = hn.name;
         if (n > 1) label += " " + std::to_string(st.selection.hoverIdx + 1) + "/" + std::to_string(n);
-        if (!guideLabelActive) hoverLabel(label);
+        if (!guideLabelActive && !fullTextTip) hoverLabel(label);
     }
     // 已选中的动态控件框（蓝 #0099ff）
     for (const DynGeom& g : st.canvas.dynGeom) {
@@ -1167,6 +1190,9 @@ void drawPreviewLoadProgress(WorkspaceState& st) {
 }
 
 void drawCanvasPanel(Application& app, WorkspaceState& st, float availH, bool flushX, CanvasOverlayState& overlay) {
+#ifdef EDITOR_ENABLE_GUI_TESTS
+    st.automation.labelFullTextTip.clear();
+#endif
     const auto& style = ImGui::GetStyle();
     // 中：画布 + 工具条（宽度 0 = 吃满左列剩余宽度；节点树及属性栏已在左列宽度里扣除）
     // 同左列：本列是固定高度的容器，内容（工具条 + 吃满的画布）不需要滚动。不给这两个标志时，

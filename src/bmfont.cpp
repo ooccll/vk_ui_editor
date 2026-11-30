@@ -450,6 +450,21 @@ void measureVerticalBmFont(const BmFont& font, const std::string& text, double n
 
 } // namespace
 
+double bmFontLineAdvance(const BmFont& font, const std::string& text, double fontSize, double spacingX) {
+    const double nativeSize = font.fontSize > 0 ? font.fontSize : font.lineHeight > 0 ? font.lineHeight : 32;
+    const double scale = std::max(0.05, fontSize > 0 ? fontSize : nativeSize) / nativeSize;
+    const auto codepoints = utf8ToCodepoints(text);
+    double pen = 0;
+    uint32_t previous = 0;
+    for (const auto cp : codepoints) {
+        const auto* glyph = bmGlyph(font, cp);
+        if (!glyph) continue;
+        pen += bmKerning(font, previous, cp) + glyph->xadvance * scale + spacingX;
+        previous = cp;
+    }
+    return std::max(0.0, pen);
+}
+
 bool measureBmFontText(const BmFont& font, const std::string& text,
                        const BmFontLayoutOptions& options, BmFontLayout& layout) {
     if (font.chars.empty() || font.pages.empty()) return false;

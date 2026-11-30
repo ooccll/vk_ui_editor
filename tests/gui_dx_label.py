@@ -20,6 +20,10 @@ FONT_SCHEME = f"{EXT}:/fontSchemeId"
 COLOR_SCHEME = f"{EXT}:/fontSchemeColorName"
 FONT_FIELDS = ("_fontSize", "_N$file", "_isSystemFontUsed")
 FONT_UUID = "82000000-0000-4000-8000-000000000001"
+BITMAP_UUID = "82000000-0000-4000-8000-000000000002"
+BITMAP_DOTS_UUID = "82000000-0000-4000-8000-000000000003"
+AUTO_ETC = f"{EXT}:/autoEtc"
+AUTO_TIP = f"{EXT}:/autoTip"
 
 
 def setup(root, creator_project):
@@ -54,12 +58,33 @@ def setup(root, creator_project):
     shutil.copyfile(Path(os.environ["WINDIR"]) / "Fonts/arialbd.ttf", fonts / "Caption.ttf")
     (fonts / "Caption.ttf.meta").write_text(json.dumps({"uuid": FONT_UUID, "importer": "ttf-font"}), encoding="utf-8")
     shutil.copytree(fonts, ui.PROJECT / "assets/Fonts")
+    write_bitmap_font(ui.PROJECT / "assets/Fonts")
     if creator_project:
         import _winapi
         _winapi.CreateJunction(str(creator_project / "packages"), str(ui.PROJECT / "packages"))
         engine = ui.PROJECT.parent / "engine"
         engine.mkdir()
         (engine / "package.json").write_text('{"version":"2.4.9"}', encoding="utf-8")
+
+
+def write_bitmap_font(fonts):
+    with Image.new("RGBA", (24, 14)) as atlas:
+        atlas.paste((255, 255, 255, 255), (0, 0, 9, 13))
+        for x in (12, 15, 18):
+            atlas.paste((255, 255, 255, 255), (x, 9, x + 2, 11))
+        atlas.save(fonts / "Fixture.png")
+    font = fonts / "Fixture.fnt"
+    font.write_text(
+        'info face="Fixture" size=24\ncommon lineHeight=24 base=20\npage id=0 file="Fixture.png"\nchars count=2\n'
+        'char id=65 x=0 y=0 width=9 height=13 xoffset=0 yoffset=0 xadvance=10 page=0\n'
+        'char id=8230 x=12 y=8 width=8 height=4 xoffset=0 yoffset=9 xadvance=9 page=0\n', encoding="utf-8")
+    font.with_suffix(".fnt.meta").write_text(json.dumps({"uuid": BITMAP_UUID, "importer": "bitmap-font"}), encoding="utf-8")
+    dots = fonts / "Dots.fnt"
+    dots.write_text(
+        'info face="Dots" size=24\ncommon lineHeight=24 base=20\npage id=0 file="Fixture.png"\nchars count=2\n'
+        'char id=65 x=0 y=0 width=9 height=13 xoffset=0 yoffset=0 xadvance=10 page=0\n'
+        'char id=46 x=12 y=8 width=2 height=4 xoffset=0 yoffset=9 xadvance=3 page=0\n', encoding="utf-8")
+    dots.with_suffix(".fnt.meta").write_text(json.dumps({"uuid": BITMAP_DOTS_UUID, "importer": "bitmap-font"}), encoding="utf-8")
 
 
 def write_string_table(resource_root, rows):
@@ -96,9 +121,11 @@ def run(exe, name, actions=(), data=None, backend="gpu", locale=""):
 def count_color(name, red=False, green=False, blue=False):
     with Image.open(ui.OUT / (name + "_pixels.png")) as image:
         channels = (red, green, blue)
+        rgba = image.convert("RGBA")
+        pixels = getattr(rgba, "get_flattened_data", rgba.getdata)()
         return sum(
             a >= 128 and all(c >= 160 if high else c <= 80 for c, high in zip((r, g, b), channels))
-            for r, g, b, a in image.convert("RGBA").get_flattened_data()
+            for r, g, b, a in pixels
         )
 
 
@@ -215,11 +242,126 @@ def test_localization(exe, creator_project):
     assert 0 < text_width("rich_base") < text_width("rich_translation")
 
 
+def set_text(label, value):
+    label["_string"] = label["_N$string"] = value
+
+
+def test_overflow_settings(exe, creator_project):
+    initial = fixture()
+    initial[LABEL].update({"_N$overflow": 2, "_overflow": 2, "_enableWrapText": True})
+    actions = [act(3, "scroll", y=1500)] + hover_click(8, AUTO_TIP)
+    actions += [act(14, "tree-checkpoint")]
+    actions += hover_click(20, AUTO_ETC) + [act(27, "layout-checkpoint"), act(30, "undo"), act(33, "tree-checkpoint"),
+                                          act(37, "redo"), act(42, "save")]
+    report, _, after = run(exe, "overflow_switches", actions, data=initial)
+    saved = json.loads(after)
+    variant, reverted = [e["document"][LABEL] for e in report["events"] if e["op"] == "tree-checkpoint"]
+    assert variant == reverted == (initial[LABEL] | {"_autoTip": True})
+    assert saved[LABEL]["_autoEtc"] is True and saved[LABEL]["_autoTip"] is True
+    assert saved[LABEL]["_N$overflow"] == saved[LABEL]["_overflow"] == 1 and not saved[LABEL]["_enableWrapText"]
+    locked = next(e["propertyLabels"] for e in report["events"] if e["op"] == "layout-checkpoint")
+    assert locked.get(f"{LABEL}:/_N$overflow:locked") == "true"
+    assert "_autoEtc" not in saved[EXT] and "_autoTip" not in saved[EXT]
+    if creator_project:
+        saved[LABEL].update({"_isSystemFontUsed": False, "_N$file": {"__uuid__": FONT_UUID}})
+        assert export_binary(saved, "autoEtc") is True
+        assert export_binary(saved, "autoTip") is True
+        assert export_binary(saved, "labelText") == initial[LABEL]["_string"]
+
+
+def pixel_bytes(name):
+    with Image.open(ui.OUT / (name + "_pixels.png")) as image:
+        return image.tobytes()
+
+
+def test_overflow_preview(exe):
+    no_gizmo = hover_click(5, "menu-view") + hover_click(11, "menu-move-tool")
+    hover = no_gizmo + [act(17, "hover", target="preview-view", x=0.5, y=0.5),
+                        act(21, "preview-checkpoint")]
+    leave = [act(26, "hover", target="preview-language-menu"), act(30, "preview-checkpoint")]
+
+    def verify(name, data, full_text, backend="gpu"):
+        result, before, after = run(exe, name, hover + [capture(23, name)] + leave, data=data, backend=backend)
+        tooltips = [entry["labelFullTextTip"] for entry in result["events"] if entry["op"] == "preview-checkpoint"]
+        assert tooltips == [full_text, ""], (name, tooltips, result.get("previewHoverName"))
+        assert not result["dirty"] and before == after and result["document"] == data
+
+    ttf = fixture()
+    ttf[1]["_contentSize"].update(width=100, height=45)
+    ttf[LABEL].update({"_autoTip": True, "_isSystemFontUsed": False, "_N$file": {"__uuid__": FONT_UUID},
+                       "_enableWrapText": False, "_N$horizontalAlign": 0})
+    long = "MMMMMMMMMMMM"
+    set_text(ttf[LABEL], long)
+    verify("overflow_ttf", ttf, long)
+    no_flags = json.loads(json.dumps(ttf))
+    no_flags[LABEL].pop("_autoTip")
+    verify("overflow_ttf_clamp", no_flags, "")
+    assert pixel_bytes("overflow_ttf") != pixel_bytes("overflow_ttf_clamp")
+    no_flags[LABEL]["_autoEtc"] = True
+    verify("overflow_ttf_no_tip", no_flags, "")
+    assert pixel_bytes("overflow_ttf") == pixel_bytes("overflow_ttf_no_tip")
+
+    guarded = json.loads(json.dumps(ttf))
+    guarded[LABEL]["_enableWrapText"] = True
+    verify("overflow_wrap_enabled", guarded, "")
+    guarded[LABEL]["_enableWrapText"] = False
+    set_text(guarded[LABEL], long + "\n" + long)
+    verify("overflow_explicit_newline", guarded, "")
+    set_text(guarded[LABEL], long)
+    guarded[1]["_components"].append(ui.ref(4))
+    guarded.append({"__type__": "cc.Mask", "node": ui.ref(1), "_enabled": True, "_type": 0, "_N$inverted": True})
+    verify("overflow_masked", guarded, "")
+
+    bitmap = fixture()
+    bitmap[1]["_contentSize"].update(width=44, height=40)
+    bitmap[LABEL].update({"_autoTip": True, "_isSystemFontUsed": False, "_N$file": {"__uuid__": BITMAP_UUID},
+                          "_enableWrapText": False, "_N$horizontalAlign": 0})
+    set_text(bitmap[LABEL], "AAAAAAAAA")
+    verify("overflow_bitmap", bitmap, "AAAAAAAAA", backend="cpu")
+    assert text_width("overflow_bitmap") > 0
+    bitmap[LABEL].pop("_autoTip")
+    set_text(bitmap[LABEL], "AAA…")
+    verify("overflow_bitmap_expected", bitmap, "", backend="cpu")
+    assert pixel_bytes("overflow_bitmap") == pixel_bytes("overflow_bitmap_expected")
+    bitmap[LABEL]["_autoTip"] = True
+    set_text(bitmap[LABEL], "AAAA")
+    verify("overflow_bitmap_fits", bitmap, "")
+    bitmap[1]["_contentSize"]["width"] = 7
+    verify("overflow_bitmap_suffix_too_wide", bitmap, "AAAA", backend="cpu")
+    assert text_width("overflow_bitmap_suffix_too_wide") == 0
+    bitmap[1]["_contentSize"]["width"] = 44
+    bitmap[LABEL]["_N$file"] = {"__uuid__": BITMAP_DOTS_UUID}
+    set_text(bitmap[LABEL], "AAAAAAAAA")
+    verify("overflow_bitmap_dots", bitmap, "AAAAAAAAA")
+    bitmap[LABEL].pop("_autoTip")
+    set_text(bitmap[LABEL], "AAA...")
+    verify("overflow_bitmap_dots_expected", bitmap, "")
+    assert pixel_bytes("overflow_bitmap_dots") == pixel_bytes("overflow_bitmap_dots_expected")
+    assert text_width("overflow_bitmap_dots") > 0
+
+    system = fixture()
+    system[1]["_contentSize"].update(width=90, height=45)
+    system[LABEL].update({"_autoTip": True, "_enableWrapText": False, "_N$horizontalAlign": 0})
+    set_text(system[LABEL], long)
+    verify("overflow_system_font", system, "")
+    system[EXT]["fontSchemeId"] = 7
+    system[1]["_components"].append(ui.ref(4))
+    system.append({"__type__": "cc.Localization", "node": ui.ref(1), "_enabled": True,
+                   "key": "Register", "tablePath": "Scheme/Case/string_ui.txt"})
+    verify("overflow_localized_fit", system, "")
+    actions = no_gizmo + hover_click(17, "preview-language-menu") + hover_click(24, "preview-locale:en_US")
+    actions += [act(30, "hover", target="preview-view", x=0.5, y=0.5), act(34, "preview-checkpoint")]
+    result, before, after = run(exe, "overflow_localized_truncated", actions, data=system)
+    checkpoint = next(e for e in result["events"] if e["op"] == "preview-checkpoint")
+    assert checkpoint["labelFullTextTip"] == "MMMMMMMM"
+    assert not result["dirty"] and before == after
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
     parser.add_argument("--creator-project", type=Path)
-    parser.add_argument("--stage", choices=("appearance", "localization"))
+    parser.add_argument("--stage", choices=("appearance", "localization", "overflow"))
     args = parser.parse_args()
     with TemporaryDirectory(prefix="dx-label-") as directory:
         setup(Path(directory), args.creator_project)
@@ -228,6 +370,9 @@ def main():
             test_schemes(exe, args.creator_project)
         if args.stage in (None, "localization"):
             test_localization(exe, args.creator_project)
+        if args.stage in (None, "overflow"):
+            test_overflow_settings(exe, args.creator_project)
+            test_overflow_preview(exe)
 
 
 if __name__ == "__main__":

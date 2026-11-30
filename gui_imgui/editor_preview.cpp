@@ -9,6 +9,8 @@
 #include "editor_index_jobs.h"
 #include "background_blur.h"
 #include "dx_button.h"
+#include "text_label.h"
+#include "text_prepare.h"
 
 namespace editor {
 
@@ -657,6 +659,10 @@ bool preparePreviewLayout(Application& app, WorkspaceState& st, PreviewRenderFra
             logLine(st, "[AnimationClip] " + animationError);
             return false;
         }
+        pr::TextRefresh refresh;
+        refresh.diagnostics = frame.po.diagnostics;
+        refresh.atlas = frame.atlas;
+        pr::refreshDxLabelEllipsis(frame.tree->root, *frame.indexRef, refresh);
     }
     return true;
 }
@@ -1153,18 +1159,24 @@ static void collectHoverFrameControls(HoverFramePlayback& playback, pr::PrefabTr
     visit(visit, *tree.root);
 }
 
+static bool nodeHoverUv(const pr::Node& node, double x, double y, double& u, double& v) {
+    const double det = node.linA * node.linD - node.linB * node.linC;
+    if (std::abs(det) < 1e-12 || node.width <= 0 || node.height <= 0) return false;
+    x -= node.worldAnchorX;
+    y -= node.worldAnchorY;
+    u = (node.linD * x - node.linC * y) / det / node.width + node.anchorX;
+    v = (node.linA * y - node.linB * x) / det / node.height + node.anchorY;
+    return true;
+}
+
 static bool hitsHoverFrameControl(const pr::Node& node, const pr::RenderOptions& options,
                                  const inspector::polygon::Outline& outline, double x, double y) {
     for (auto* n = &node; n; n = n->parent) {
         if (options.hiddenNodes.count(n->idx) || (!n->active && !options.forcedVisibleNodes.count(n->idx)) ||
             n->opacity <= 0) return false;
     }
-    const double det = node.linA * node.linD - node.linB * node.linC;
-    if (std::abs(det) < 1e-12 || node.width <= 0 || node.height <= 0) return false;
-    x -= node.worldAnchorX;
-    y -= node.worldAnchorY;
-    const double u = (node.linD * x - node.linC * y) / det / node.width + node.anchorX;
-    const double v = (node.linA * y - node.linB * x) / det / node.height + node.anchorY;
+    double u, v;
+    if (!nodeHoverUv(node, x, y, u, v)) return false;
     if (outline.empty()) return u >= 0 && u <= 1 && v >= 0 && v <= 1;
     const inspector::polygon::Point point{u, v};
     bool inside = false;
@@ -1176,6 +1188,44 @@ static bool hitsHoverFrameControl(const pr::Node& node, const pr::RenderOptions&
         if ((a.y > v) != (b.y > v) && u < a.x + (b.x - a.x) * (v - a.y) / (b.y - a.y)) inside = !inside;
     }
     return inside;
+}
+
+const std::string* labelFullTextTipAt(const WorkspaceState& st, int nodeId, float docX, float docY) {
+    const auto& preview = st.preview;
+    if (!preview.previewTree || preview.previewInvalidated || preview.renderedRevision != st.editDocument->revision ||
+        !preview.previewRenderOptions.showText || preview.previewRenderOptions.scale <= 0) return nullptr;
+    const auto node = preview.previewTree->byIdx.find(nodeId);
+    if (node == preview.previewTree->byIdx.end() || node->second->colorA <= 0) return nullptr;
+    const auto* text = pr::dxLabelFullTextTip(*node->second);
+    if (!text) return nullptr;
+    const double scale = preview.previewRenderOptions.scale;
+    const double x = docX / scale, y = (preview.imgH - docY) / scale;
+    if (!hitsHoverFrameControl(*node->second, preview.previewRenderOptions, {}, x, y)) return nullptr;
+    for (auto* ancestor = node->second; ancestor; ancestor = ancestor->parent) {
+        const auto* mask = ancestor->getEnabledComponent("cc.Mask");
+        if (!mask) continue;
+        const auto& data = mask->json();
+        const int kind = pr::intOr(pr::member(data, "_type"), 0);
+        double u, v;
+        bool inside = nodeHoverUv(*ancestor, x, y, u, v) && u >= 0 && u <= 1 && v >= 0 && v <= 1;
+        if (inside && kind == 1) inside = std::hypot(u - 0.5, v - 0.5) <= 0.5;
+        if (inside && kind == 2) {
+            const auto uuid = pr::strOr(pr::member(pr::member(data, "_spriteFrame"), "__uuid__"), "");
+            const auto* sprite = preview.visualProbeIndex && preview.previewRenderOptions.sprites && !uuid.empty()
+                ? preview.visualProbeIndex->resolveSpriteFrame(uuid) : nullptr;
+            pr::Image image;
+            inside = sprite && preview.visualProbeAtlas &&
+                preview.visualProbeAtlas->getSpriteImage(*sprite, image) && !image.empty();
+            if (inside) {
+                const int px = std::min(int(u * image.width), image.width - 1);
+                const int py = std::min(int((1.0 - v) * image.height), image.height - 1);
+                const double threshold = pr::numOr(pr::firstNonNull(data, "_N$alphaThreshold", "_alphaThreshold"), 0.1);
+                inside = image.at(px, py)[3] >= threshold * 255.0;
+            }
+        }
+        if (inside == pr::truthy(pr::firstNonNull(data, "_N$inverted", "_inverted"))) return nullptr;
+    }
+    return text;
 }
 
 void updateHoverFrameAnimation(Application& app, WorkspaceState& st, const ImVec2* mouse,

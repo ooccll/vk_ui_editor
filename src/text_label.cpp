@@ -1,6 +1,7 @@
 // text_label.cpp — Label 断行与尺寸测量（对应 label_wrap.py + label_texture.measure_label）
 #include "text_label.h"
 #include "json_util.h"
+#include "prefab_tree.h"
 #include "text_common.h"
 
 #include <algorithm>
@@ -40,6 +41,31 @@ std::string joinGraphemes(const std::vector<std::string>& units, size_t from, si
 }
 
 } // namespace
+
+std::optional<std::string> ellipsizeLabel(const std::string& text, double width, const std::string& marker,
+                                         const std::function<double(const std::string&)>& measure) {
+    if (text.empty() || text.find_first_of("\r\n") != std::string::npos || measure(text) <= width) {
+        return std::nullopt;
+    }
+    if (measure(marker) > width) return std::string();
+
+    std::vector<size_t> boundaries{0};
+    for (const auto& grapheme : graphemes(text)) {
+        boundaries.push_back(boundaries.back() + grapheme.size());
+    }
+    if (boundaries.size() < 2 || boundaries.back() != text.size()) return marker;
+    size_t low = 0, high = boundaries.size() - 2;
+    while (low < high) {
+        const size_t mid = low + (high - low + 1) / 2;
+        if (measure(text.substr(0, boundaries[mid]) + marker) <= width) low = mid;
+        else high = mid - 1;
+    }
+    return text.substr(0, boundaries[low]) + marker;
+}
+
+const std::string* dxLabelFullTextTip(const Node& node) {
+    return node.labelEllipsis && node.labelEllipsis->tip ? &*node.labelEllipsis->tip : nullptr;
+}
 
 std::vector<std::string> wrapLabelText(const std::string& rawText, const FontMeasure& measure,
                                       double width) {

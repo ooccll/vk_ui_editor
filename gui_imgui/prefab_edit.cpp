@@ -19,11 +19,19 @@ namespace inspector {
 namespace {
 constexpr const char* kSpriteExtType = "cc.SpriteExt";
 constexpr const char* kBackgroundBlurKey = "bBackgroundBlur";
+constexpr const char* kLabelType = "cc.Label";
 constexpr const char* kLabelExtType = "cc.LabelExt";
+constexpr const char* kAutoEtc = "autoEtc";
+constexpr const char* kAutoTip = "autoTip";
 constexpr const char* kLabelFontScheme = "fontSchemeId";
 constexpr const char* kLabelColorScheme = "fontSchemeColorName";
 constexpr const char* kLabelUseNodeColor = "fontSchemeUseNodeColor";
 
+bool isLabelOverflowOption(std::string_view key) {
+    if (key.rfind("_N$", 0) == 0) key.remove_prefix(3);
+    else if (!key.empty() && key.front() == '_') key.remove_prefix(1);
+    return key == kAutoEtc || key == kAutoTip;
+}
 bool isLabelSchemeField(std::string_view key) {
     return key == kLabelFontScheme || key == kLabelColorScheme || key == kLabelUseNodeColor;
 }
@@ -86,6 +94,12 @@ void preloadMaterial(ordered_json& component, const char* uuid) {
 bool needsLabelStringAlias(const ordered_json& object) {
     return object.is_object() && object.value("__type__", "") == "cc.Label" &&
         !object.contains("_N$string") && object.contains("_string") && object["_string"].is_string();
+}
+void writeWithExistingAliases(ordered_json& object, const char* canonical, const char* alias,
+                              const char* legacy, const ordered_json& value) {
+    object[canonical] = value;
+    for (const auto* key : {alias, legacy})
+        if (object.contains(key)) object[key] = value;
 }
 void completeLabelStringAliases(ordered_json& objects) {
     // Creator 2.4 reads the formerlySerializedAs key without falling back to _string.
@@ -1400,6 +1414,9 @@ std::string storageKey(const ordered_json& object, const Property& p) {
     return p.key;
 }
 ordered_json propertyValue(const ordered_json& o, const Property& p) {
+    if (p.name == kAutoEtc && objectType(o) == kLabelType) return labelAutoEllipsisEnabled(o);
+    if (p.name == kAutoTip && objectType(o) == kLabelType)
+        return pr::firstNonNull(o, "_autoTip", "_N$autoTip", kAutoTip) == true;
     const std::string key = storageKey(o, p);
     const int mask = flagMask(key);
     if (mask) return (o.value(flagsKey(key), 0) & mask) != 0;
@@ -1477,6 +1494,7 @@ std::vector<Property> properties(const ordered_json& o, PropertyList list, bool 
         if (used.count(it.key()) || isInternalField(it.key())) continue;
         if (t == kSpriteExtType && it.key() == kBackgroundBlurKey) continue;
         if (t == kLabelExtType && isLabelSchemeField(it.key())) continue;
+        if ((t == kLabelType || t == kLabelExtType) && isLabelOverflowOption(it.key())) continue;
         if (t == "cc.Node" && it.key() == "_active") continue;
         Property p; p.name = p.key = it.key(); p.label = cleanLabel(p.key); p.fallback = it.value();
         p.array = it.value().is_array();
@@ -1491,6 +1509,23 @@ std::vector<Property> properties(const ordered_json& o, PropertyList list, bool 
         out.push_back(std::move(p));
     }
     applyDisplayOrder(t, out, list);
+    if (dxProject && t == kLabelType && labelAutoEllipsisEnabled(o)) {
+        const auto overflow = std::find_if(out.begin(), out.end(), [](const Property& field) {
+            return field.name == "overflow";
+        });
+        if (overflow != out.end()) {
+            overflow->readOnly = true;
+            overflow->tooltip = "自动省略号开启时，Overflow 固定为 CLAMP";
+        }
+    }
+    if (dxProject && t == kLabelType && list == PropertyList::All) {
+        out.push_back(fromJson({{"name", kAutoEtc}, {"key", "_autoEtc"}, {"label", "自动省略号"},
+            {"type", "Boolean"}, {"default", false},
+            {"tooltip", "开启后自动设为 CLAMP 并关闭自动换行。使用字体资源或字体方案的横排单行文字超宽时显示省略号。"}}));
+        out.push_back(fromJson({{"name", kAutoTip}, {"key", "_autoTip"}, {"label", "Tips 全显"},
+            {"type", "Boolean"}, {"default", false},
+            {"tooltip", "使用字体资源或字体方案的横排单行 Label，在 CLAMP 且关闭自动换行时，超宽显示省略号，悬停显示原文。"}}));
+    }
     if (dxProject && t == kLabelExtType) {
         auto fontScheme = fromJson({{"name", kLabelFontScheme}, {"label", "Font Scheme"},
             {"type", "Integer"}, {"default", -1}, {"min", -1}, {"max", INT32_MAX},
@@ -1525,9 +1560,14 @@ Property propertyFor(const ordered_json& o, const std::string& key, bool dxProje
                  (isInternalField(key) && key != "_name" && key != "_enabled") ||
                  (!dxProject && key == kBackgroundBlurKey && type == kSpriteExtType) ||
                  (!dxProject && type == kLabelExtType && isLabelSchemeField(key)) ||
+                 ((!dxProject || type == kLabelExtType) && (type == kLabelType || type == kLabelExtType) &&
+                    isLabelOverflowOption(key)) ||
                  (!dxProject && type == dxbutton::localizationType && (key == "tablePath" || key == "key"));
     applyExtraTooltip(objectType(o), p);
     return p;
+}
+bool labelAutoEllipsisEnabled(const ordered_json& label) {
+    return pr::firstNonNull(label, "_autoEtc", "_N$autoEtc", kAutoEtc) == true;
 }
 ordered_json labelOverflowForWritingMode(const ordered_json& label, const ordered_json& overflow) {
     if (overflow != 3 && overflow != 5) return overflow;
@@ -1654,14 +1694,14 @@ std::vector<Property> EditDocument::listProperties(int id, PropertyList list) co
     if (!validObject(id)) return {};
     const auto& object = doc.arr[id];
     const auto type = objectType(object);
-    return properties(object, list, (type == kSpriteExtType || type == kLabelExtType ||
+    return properties(object, list, (type == kSpriteExtType || type == kLabelType || type == kLabelExtType ||
         type == dxbutton::localizationType || dxbutton::hasHoverAnimation(type)) && isDxProject());
 }
 Property EditDocument::describeProperty(int id, const std::string& key) const {
     if (!validObject(id)) return {};
     const auto& object = doc.arr[id];
     const auto type = objectType(object);
-    return propertyFor(object, key, (type == kSpriteExtType || type == kLabelExtType ||
+    return propertyFor(object, key, (type == kSpriteExtType || type == kLabelType || type == kLabelExtType ||
         type == dxbutton::localizationType || dxbutton::hasHoverAnimation(type)) && isDxProject());
 }
 void EditDocument::setUntitledPrefabDirectory(const fs::path& dir) {
@@ -1804,8 +1844,23 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
         return "";
     }
     auto& o = doc.arr[id];
-    const bool label = objectType(o) == "cc.Label";
+    const bool label = objectType(o) == kLabelType;
     const bool labelOverflow = label && property.name == "overflow";
+    if (label && isLabelOverflowOption(property.name) && isDxProject()) {
+        const auto previous = o;
+        const bool autoEtc = property.name == kAutoEtc;
+        writeWithExistingAliases(o, property.key.c_str(), autoEtc ? "_N$autoEtc" : "_N$autoTip",
+                                 property.name.c_str(), value);
+        if (autoEtc && value == true) {
+            writeWithExistingAliases(o, "_N$overflow", "_overflow", "overflow", 1);
+            writeWithExistingAliases(o, "_enableWrapText", "_N$enableWrapText", "enableWrapText", false);
+        }
+        if (o != previous) {
+            markDirtyId(id);
+            updateDirty();
+        }
+        return {};
+    }
     const auto normalizedOverflow = labelOverflow ? labelOverflowForWritingMode(o, value) : ordered_json{};
     const auto& v = labelOverflow ? normalizedOverflow : value;
     // Lua variable arrays store references to separate serialized objects.  Validate
