@@ -2,6 +2,7 @@
 #include "directory_monitor.h"
 #include "component_materials.h"
 #include "dx_button.h"
+#include "dx_text_catalog.h"
 #include "inspector_visibility.h"
 #include "ui_widgets.h"
 #include "imgui_internal.h"
@@ -53,6 +54,9 @@ std::string token(const std::string& s) {
     return out;
 }
 std::string fieldId(int id, const std::string& path) { return std::to_string(id) + ":" + path; }
+bool isLabelManualFontProperty(std::string_view name) {
+    return name == "fontSize" || name == "font" || name == "useSystemFont";
+}
 bool isLabelExtWritingProperty(std::string_view name) {
     if (name.rfind("_N$", 0) == 0) name.remove_prefix(3);
     else if (!name.empty() && name.front() == '_') name.remove_prefix(1);
@@ -1251,6 +1255,12 @@ void Inspector::finishTextEdit() {
 }
 bool Inspector::commitDraft(Draft& d) {
     if (!d.touched) return true;
+    if (dxLabelManualFontLocked(d.id, d.path)) {
+        d.error.clear();
+        d.id = -1;
+        d.touched = d.conflicted = d.externalConflict = false;
+        return true;
+    }
     if (d.externalConflict) return false;
     if (liveTextDraft_ && liveTextDraft_ != &d) finishTextEdit();
     if (d.applyTemporary) {
@@ -1368,6 +1378,11 @@ bool Inspector::flush(EditDocument& document) {
     forgetRemovedObjects(document.removedObjects);
     bool ok = true;
     for (const auto& a : actions_) {
+        if (dxLabelManualFontLocked(a.id, a.path)) {
+            ok = false;
+            error = "当前字体方案控制此属性。清除方案后可继续编辑原设置。";
+            continue;
+        }
         if (a.path == "@dxTipsBinding") {
             const auto message = document.applyAtomic([&](EditDocument& next) {
                 auto e = next.set(a.id, "/buttonTipsTable", a.value.at(0));
@@ -1784,7 +1799,7 @@ void Inspector::drawScalar(int id, const std::string& path, const Property& p, c
     const bool labelString = isLabelString(type, p);
     const std::string key = controlKey.empty() ? fieldId(id, labelString ? "/_string" : path) : controlKey;
     ImGui::PushID(key.c_str());
-    const bool fontPresets = v.is_number() && p.name == "fontSize" && textComponentType(type);
+    const bool fontPresets = !p.readOnly && v.is_number() && p.name == "fontSize" && textComponentType(type);
     const float presetButtonWidth = ImGui::GetFrameHeight();
     ImGui::SetNextItemWidth(fontPresets
         ? std::max(1.0f, ImGui::GetContentRegionAvail().x - presetButtonWidth - ImGui::GetStyle().ItemSpacing.x)
@@ -3020,6 +3035,63 @@ void Inspector::drawDxTipsBinding(int id) {
     ImGui::PopID();
 }
 
+void Inspector::refreshDxLabelSchemes() {
+    std::string error;
+    auto catalog = pr::dxTextCatalogFor(dxResources_, error);
+    if (catalog == labelSchemeCatalog_ && error == labelSchemeError_ && labelFontChoices_.is_object()) return;
+    labelFontChoices_ = {{"None", -1}};
+    labelColorChoices_ = {{"None", ""}};
+    validLabelSchemes_.clear();
+    labelSchemeError_ = std::move(error);
+    labelSchemeCatalog_ = std::move(catalog);
+    if (!labelSchemeCatalog_) return;
+    for (const auto& [id, scheme] : labelSchemeCatalog_->schemes) {
+        std::string error;
+        if (!labelSchemeCatalog_->resolveScheme(id, {}, error)) continue;
+        validLabelSchemes_.insert(id);
+        const auto caption = std::to_string(id) + (scheme.name.empty() ? "" : " " + scheme.name);
+        labelFontChoices_[caption] = id;
+    }
+    for (const auto& entry : labelSchemeCatalog_->colors) {
+        const auto& name = entry.second.name;
+        labelColorChoices_[name == "None" ? "None (颜色)" : name] = name;
+    }
+}
+
+bool Inspector::dxLabelFontLocked(int labelId) {
+    const auto& objects = document_->doc.arr;
+    const int extensionId = dxbutton::component(objects, nodeOfComponent(objects, labelId), "cc.LabelExt");
+    if (extensionId < 0) return false;
+    const auto& extension = objects[extensionId];
+    const auto& scheme = pr::member(extension, "fontSchemeId");
+    if (!scheme.is_number_integer() || scheme < 0 || scheme > INT32_MAX || pr::member(extension, "_enabled") == false)
+        return false;
+    refreshDxLabelSchemes();
+    return validLabelSchemes_.count(scheme.get<int>()) != 0;
+}
+
+bool Inspector::dxLabelManualFontLocked(int id, const std::string& path) {
+    if (!isDx_ || path.empty() || path.front() != '/' || !document_->validObject(id)) return false;
+    const auto& object = document_->doc.arr[id];
+    return objectType(object) == "cc.Label" &&
+        isLabelManualFontProperty(propertyFor(object, path.substr(1)).name) && dxLabelFontLocked(id);
+}
+
+void Inspector::drawDxLabelScheme(int id, int depth, Property field) {
+    const auto& objects = document_->doc.arr;
+    if (dxbutton::component(objects, nodeOfComponent(objects, id), "cc.Label") < 0) return;
+    refreshDxLabelSchemes();
+    const auto& object = objects[id];
+    field.enums = field.name == "fontSchemeId" ? labelFontChoices_ : labelColorChoices_;
+    if (!labelSchemeError_.empty()) field.tooltip += "\n" + labelSchemeError_;
+    auto value = propertyValue(object, field);
+    if (field.name == "fontSchemeColorName" && labelSchemeCatalog_ && value.is_string()) {
+        if (const auto* color = labelSchemeCatalog_->findColor(value.get_ref<const std::string&>()))
+            value = color->name;
+    }
+    drawValue(id, "/" + token(storageKey(object, field)), field, value, depth);
+}
+
 void Inspector::drawDxTargetLabel(int id, int depth, const Property& p) {
     if (!dxButtonGroup(id, p)) return;
     const auto& owner = document_->doc.arr[id];
@@ -3079,7 +3151,8 @@ void Inspector::drawProperties(int id, int depth) {
     const auto& o = document_->doc.arr[id];
     const auto type = objectType(o);
     auto fields = properties(o, PropertyList::Inspector, isDx_);
-    const bool bitmapFont = type == "cc.Label" && labelUsesBitmapFont(o, fields);
+    const bool labelFontLocked = isDx_ && type == "cc.Label" && dxLabelFontLocked(id);
+    const bool bitmapFont = type == "cc.Label" && !labelFontLocked && labelUsesBitmapFont(o, fields);
     filterInspectorFields(fields, o, document_->doc.arr, type, bitmapFont);
     const bool isButton = isAssignable(type, "cc.Button");
     ordered_json transition;
@@ -3099,6 +3172,10 @@ void Inspector::drawProperties(int id, int depth) {
     bool layoutPaddingHeader = false;
     for (auto& p : fields) {
         if (type == "cc.LabelExt" && isLabelExtWritingProperty(p.name)) continue;
+        if (isDx_ && type == "cc.LabelExt" && (p.name == "fontSchemeId" || p.name == "fontSchemeColorName")) {
+            drawDxLabelScheme(id, depth, p);
+            continue;
+        }
         if (isDx_ && type == "cc.Button") {
             if (p.name == "labelTransTarget") { drawDxTargetLabel(id, depth, p); continue; }
             if (p.name == "buttonSFXEnabled") {
@@ -3197,6 +3274,11 @@ void Inspector::drawProperties(int id, int depth) {
                 ImVec2(table->WorkRect.Max.x, y + thickness), ImGui::GetColorU32(ImGuiCol_Separator));
             ImGui::TablePopBackgroundChannel();
             ImGui::Dummy(ImVec2(0, 8 * scale_ + thickness));
+        }
+        if (labelFontLocked && isLabelManualFontProperty(p.name)) {
+            p.readOnly = true;
+            p.tooltip = "当前字体方案控制此属性。清除方案后可继续编辑原设置。";
+            propertyLabels[fieldId(id, "/" + token(key)) + ":locked"] = "true";
         }
         auto displayed = propertyValue(o, p);
         if (type == "cc.Label" && p.name == "overflow") displayed = labelOverflowForWritingMode(o, displayed);

@@ -53,7 +53,7 @@ double sfxDurationSeconds(const PssFile& pss) {
 } // namespace
 
 std::pair<double, double> sfxWorldOrigin(const Node& node) {
-    const Linear local = localLinear(node.eulerZ, node.scaleX, node.scaleY, node.skewX, node.skewY);
+    const Linear local = localLinear(node.eulerZ, node.effectiveScaleX(), node.effectiveScaleY(), node.skewX, node.skewY);
     const double x0 = -node.anchorX * node.width;
     const double x1 = x0 + node.width;
     const double y0 = -node.anchorY * node.height;

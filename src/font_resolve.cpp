@@ -138,6 +138,10 @@ std::string resolveFontRefPath(const ordered_json& data, const AssetIndex& index
     return path;
 }
 
+std::string resolveLabelFontRefPath(const Node& node, const ordered_json& data, const AssetIndex& index) {
+    return node.labelFontScheme ? node.previewFontFile : resolveFontRefPath(data, index);
+}
+
 std::string resolveSystemFamilyFile(const ordered_json& data) {
     if (!textUsesSystemFont(data)) return "";
     const std::string family =

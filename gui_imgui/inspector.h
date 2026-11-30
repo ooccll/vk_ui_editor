@@ -17,7 +17,7 @@
 #include <mutex>
 #include <thread>
 
-namespace pr { class AssetIndex; }
+namespace pr { class AssetIndex; struct DxTextCatalog; }
 
 namespace inspector {
 
@@ -304,6 +304,14 @@ private:
     ordered_json schemeChoices_;
     std::string schemeError_;
     double nextSchemeCheck_ = 0;
+    std::shared_ptr<const pr::DxTextCatalog> labelSchemeCatalog_;
+    ordered_json labelFontChoices_, labelColorChoices_;
+    std::set<int> validLabelSchemes_;
+    std::string labelSchemeError_;
+    void refreshDxLabelSchemes();
+    bool dxLabelFontLocked(int labelId);
+    bool dxLabelManualFontLocked(int id, const std::string& path);
+    void drawDxLabelScheme(int id, int depth, Property field);
     bool dxButtonGroup(int id, const Property& property);
     void drawDxHoverAnimation(int id, int depth, const std::vector<Property>& fields);
     std::weak_ptr<const pr::AssetIndex> hoverAnimationIndex_;

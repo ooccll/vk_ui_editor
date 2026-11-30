@@ -5,6 +5,8 @@
 
 namespace pr {
 
+struct DxFontSchemeStyle;
+
 // 与"某个字号下的某套字体表"绑定的测宽器（对应 Python 的 lambda s: text_advance(font, s)）
 struct FontMeasure {
     const FontTables* tables = nullptr;
@@ -62,6 +64,7 @@ struct LabelLayout {
 // outlineData/shadowData 为对应组件数据；hasOutline/hasShadow 表示组件存在且启用。
 LabelLayout measureLabel(const ordered_json& labelData, const ordered_json& outlineData,
                          bool hasOutline, const ordered_json& shadowData, bool hasShadow,
-                         double nodeWidth, double nodeHeight, const FontTables* tables);
+                         double nodeWidth, double nodeHeight, const FontTables* tables,
+                         const DxFontSchemeStyle* scheme = nullptr);
 
 } // namespace pr

@@ -1,6 +1,7 @@
 // pipeline.cpp — 布局准备管线（对应 core.prepare_prefab_layout）
 #include "pipeline.h"
 #include "asset_index.h"
+#include "dx_text_catalog.h"
 #include "json_util.h"
 #include "layout_trace.h"
 #include "layout_world.h"
@@ -8,6 +9,8 @@
 #include "progress_bar.h"
 #include "runtime_visibility.h"
 #include "text_prepare.h"
+
+#include <limits>
 
 namespace pr {
 
@@ -40,6 +43,73 @@ public:
 private:
     std::vector<std::pair<Node*, bool>> original_;
 };
+
+void applyDxLabelSchemes(Node* node, const AssetIndex& index, const PreviewFontOverride& previewFont,
+                         std::optional<std::shared_ptr<const DxTextCatalog>>& catalog,
+                         std::string& catalogError, TextRefresh& refresh) {
+    if (node->labelFontScheme) {
+        node->labelFontScheme.reset();
+        node->labelLayout.reset();
+        node->labelFontFile.clear();
+        node->hasLabelLayout = false;
+    }
+    node->labelSchemeColor.reset();
+    for (auto* child : node->children) applyDxLabelSchemes(child, index, previewFont, catalog, catalogError, refresh);
+
+    auto* ext = node->getEnabledComponent("cc.LabelExt");
+    if (!ext || !node->label()) return;
+    const auto& data = ext->json();
+    const auto& schemeBinding = member(data, "fontSchemeId");
+    const int schemeId = schemeBinding.is_number_integer() && schemeBinding >= 0 && schemeBinding <= std::numeric_limits<int>::max()
+        ? schemeBinding.get<int>() : -1;
+    const auto colorName = strOr(member(data, "fontSchemeColorName"), "");
+    if (schemeId < 0 && colorName.empty()) return;
+
+    auto report = [&](const std::string& error) {
+        Diagnostic diagnostic("warning", "label-font-scheme", "text-measure", error);
+        diagnostic.sourceObjectIndex = node->idx;
+        diagnostic.componentType = ext->type;
+        diagnostic.componentIndex = componentListIndex(node, ext);
+        diagnostic.sourceComponentIndex = ext->sourceIndex;
+        refresh.report(diagnostic);
+    };
+    if (!catalog) catalog = dxTextCatalogFor(u8path(index.paths().productUiRoot), catalogError);
+    if (!*catalog) {
+        report(catalogError);
+        return;
+    }
+    const auto* namedColor = (*catalog)->findColor(colorName);
+    if (namedColor) node->labelSchemeColor = namedColor->rgb;
+    else if (!colorName.empty()) report("颜色方案不存在：" + colorName);
+    if (schemeId < 0) return;
+
+    std::string error;
+    auto style = (*catalog)->resolveScheme(schemeId, {}, error);
+    if (!style) {
+        report(error);
+        return;
+    }
+
+    double offsetY = 0;
+    std::string fontFile;
+    if (style->source == "fontID" && !previewFont.file.empty()) {
+        fontFile = previewFont.file;
+        offsetY = previewFont.offsetY;
+    } else if (style->source == "system") {
+        fontFile = resolveSystemFamilyFile(ordered_json{{"_fontFamily", style->asset}});
+    } else {
+        fontFile = (u8path(index.paths().assetsRoot) / u8path(style->asset)).u8string();
+    }
+    if (fontFile.empty() || !loadFontTables(fontFile)) {
+        report("字体方案资源无法读取：" + style->asset);
+        return;
+    }
+
+    node->previewFontFile = std::move(fontFile);
+    node->previewFontOffsetY = offsetY;
+    if (!namedColor && !truthy(member(data, "fontSchemeUseNodeColor"))) node->labelSchemeColor = style->color;
+    node->labelFontScheme = std::make_shared<DxFontSchemeStyle>(std::move(*style));
+}
 
 } // namespace
 
@@ -89,6 +159,11 @@ void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
     TextRefresh refresh;
     refresh.diagnostics = opt.diagnostics;
     refresh.atlas = opt.textureDependencies;
+    if (index.paths().isHd) {
+        std::optional<std::shared_ptr<const DxTextCatalog>> catalog;
+        std::string catalogError;
+        applyDxLabelSchemes(root, index, opt.previewFont, catalog, catalogError, refresh);
+    }
 
     {
         ProfScope _p("layout.spriteSizes");

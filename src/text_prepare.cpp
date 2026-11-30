@@ -36,7 +36,8 @@ std::string stringOf(const ordered_json& data) {
 void reportMissingFonts(Node* node, const AssetIndex& index, TextRefresh& refresh) {
     Comp* comps[2] = {node->label(), node->richText()};
     for (Comp* comp : comps) {
-        if (comp == nullptr || textUsesSystemFont(comp->json())) continue;
+        if (comp == nullptr || textUsesSystemFont(comp->json())
+            || (comp->type == "cc.Label" && node->labelFontScheme)) continue;
         const ordered_json& ref = firstNonNull(comp->json(), "_N$file", "_font", "_N$font");
         const std::string uuid = ref.is_object() ? strOr(member(ref, "__uuid__"), "") : "";
         if (uuid.empty()) continue;
@@ -65,10 +66,11 @@ bool measureLabelSize(Node* node, const AssetIndex& index, TextRefresh& refresh,
     if (shadow != nullptr && !cacheMode.is_null() && static_cast<int>(numOr(cacheMode, 0.0)) == 2) {
         shadow = nullptr;
     }
-    // 命中缓存：组件数据对象、外描边/投影对象、盒子尺寸都不变 → 度量结果必然相同（成功路径无诊断）。
+    // 组件数据、方案和盒子尺寸共同决定本次布局期间的测量结果。
     const auto key = std::make_tuple(static_cast<const void*>(label->data),
                                      static_cast<const void*>(outline != nullptr ? outline->data : nullptr),
                                      static_cast<const void*>(shadow != nullptr ? shadow->data : nullptr),
+                                     static_cast<const void*>(node->labelFontScheme.get()),
                                      node->width, node->height);
     auto cached = refresh.labelMeasureCache.find(key);
     if (cached != refresh.labelMeasureCache.end()) {
@@ -92,7 +94,8 @@ bool measureLabelSize(Node* node, const AssetIndex& index, TextRefresh& refresh,
     if (fontFileOut != nullptr) *fontFileOut = handle.file;
     out = measureLabel(label->json(), outline != nullptr ? outline->json() : ordered_json(),
                        outline != nullptr, shadow != nullptr ? shadow->json() : ordered_json(),
-                       shadow != nullptr, node->width, node->height, handle.tables);
+                       shadow != nullptr, node->width, node->height, handle.tables,
+                       node->labelFontScheme.get());
     if (out.measured) {
         refresh.labelMeasureCache.emplace(key, std::make_pair(out, handle.file));
     }
@@ -263,7 +266,7 @@ void prepareTextLayout(Node* root, const AssetIndex& index, TextRefresh& refresh
     const std::string text = stringOf(label->json());
     const int overflow = effectiveLabelOverflow(label->json());
     if (text.empty() && (overflow == 1 || overflow == 2)) return;
-    if (endsWith(toLower(resolveFontRefPath(label->json(), index)), ".fnt")) {
+    if (endsWith(toLower(resolveLabelFontRefPath(*root, label->json(), index)), ".fnt")) {
         refreshBmFontSize(root, index, refresh);
         return;
     }
@@ -301,7 +304,7 @@ bool refreshAutoLabelSizes(Node* root, const AssetIndex& index, TextRefresh& ref
     if (overflow != 0 && overflow != 3 && overflow != 5) {
         return changed;
     }
-    if (endsWith(toLower(resolveFontRefPath(label->json(), index)), ".fnt")) {
+    if (endsWith(toLower(resolveLabelFontRefPath(*root, label->json(), index)), ".fnt")) {
         return refreshBmFontSize(root, index, refresh) || changed;
     }
     LabelLayout layout;

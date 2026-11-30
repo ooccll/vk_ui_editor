@@ -193,7 +193,7 @@ bool alignWidgetInParentSpace(Node* node, Node* target) {
         double translation = 0.0;
         double scale = 1.0;
         for (Node* ancestor : chain) {
-            const double ancestorScale = isX ? ancestor->scaleX : ancestor->scaleY;
+            const double ancestorScale = isX ? ancestor->effectiveScaleX() : ancestor->effectiveScaleY();
             translation = translation * ancestorScale + (isX ? ancestor->posX : ancestor->posY);
             scale *= ancestorScale;
         }
@@ -214,7 +214,7 @@ bool alignWidgetInParentSpace(Node* node, Node* target) {
                          * inverseScale;
         const double high = ((1.0 - targetAnchor) * span - offsetOf(isX ? "right" : "top")
                              - translation) * inverseScale;
-        const double ownScale = isX ? node->scaleX : node->scaleY;
+        const double ownScale = isX ? node->effectiveScaleX() : node->effectiveScaleY();
         double anchor = isX ? node->anchorX : node->anchorY;
         if (ownScale < 0) anchor = 1.0 - anchor;
         double extent = (isX ? node->width : node->height) * std::fabs(ownScale);
@@ -385,11 +385,11 @@ void layoutChildren(Node* parent, bool applyWidgets) {
 
     for (Node* child : parent->children) {
         const Linear parentLinear{parent->linA, parent->linB, parent->linC, parent->linD};
-        child->worldScaleX = parentWsX * child->scaleX;
-        child->worldScaleY = parentWsY * child->scaleY;
+        child->worldScaleX = parentWsX * child->effectiveScaleX();
+        child->worldScaleY = parentWsY * child->effectiveScaleY();
         child->worldRotationZ = parentRotZ + child->eulerZ;
-        const Linear linear = composeLinear(parentLinear, child->eulerZ, child->scaleX,
-                                            child->scaleY, child->skewX, child->skewY);
+        const Linear linear = composeLinear(parentLinear, child->eulerZ, child->effectiveScaleX(),
+                                            child->effectiveScaleY(), child->skewX, child->skewY);
         child->linA = linear.a; child->linB = linear.b;
         child->linC = linear.c; child->linD = linear.d;
         child->hasLinear = true;
@@ -462,11 +462,11 @@ void translateTree(Node* root, double dx, double dy) {
 void computeLayout(Node* root, double canvasW, double canvasH, bool cocosCanvas,
                    const std::function<void(Node*)>& textMeasure, bool centerContentByBounds,
                    const PreviewPlacement* placement) {
-    root->worldScaleX = root->scaleX;
-    root->worldScaleY = root->scaleY;
+    root->worldScaleX = root->effectiveScaleX();
+    root->worldScaleY = root->effectiveScaleY();
     root->worldRotationZ = root->eulerZ;
     const Linear rootLinear = composeLinear(
-        Linear{1.0, 0.0, 0.0, 1.0}, root->eulerZ, root->scaleX, root->scaleY,
+        Linear{1.0, 0.0, 0.0, 1.0}, root->eulerZ, root->effectiveScaleX(), root->effectiveScaleY(),
         root->skewX, root->skewY);
     root->linA = rootLinear.a; root->linB = rootLinear.b;
     root->linC = rootLinear.c; root->linD = rootLinear.d;
@@ -539,13 +539,13 @@ void layoutDynamicRoot(Node* root, Node* parent, const std::function<void(Node*)
     const double parentRotZ = parent->worldRotationZ;
 
     root->parent = parent;
-    root->worldScaleX = parentWsX * root->scaleX;
-    root->worldScaleY = parentWsY * root->scaleY;
+    root->worldScaleX = parentWsX * root->effectiveScaleX();
+    root->worldScaleY = parentWsY * root->effectiveScaleY();
     root->worldRotationZ = parentRotZ + root->eulerZ;
     const Linear parentLinear = parent->hasLinear
                                     ? Linear{parent->linA, parent->linB, parent->linC, parent->linD}
                                     : Linear{1.0, 0.0, 0.0, 1.0};
-    const Linear rootLinear = composeLinear(parentLinear, root->eulerZ, root->scaleX, root->scaleY,
+    const Linear rootLinear = composeLinear(parentLinear, root->eulerZ, root->effectiveScaleX(), root->effectiveScaleY(),
                                             root->skewX, root->skewY);
     root->linA = rootLinear.a;
     root->linB = rootLinear.b;

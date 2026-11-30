@@ -160,7 +160,7 @@ ordered_json nodeTextMetrics(WorkspaceState& st,int id) {
             for(double s:unique)sizes.push_back(s);m["available"]=true;
         } else if(c->type=="cc.Label") {
             m["overflowMode"] = pr::effectiveLabelOverflow(d);
-            const auto path=pr::resolveFontRefPath(d,*st.preview.visualProbeIndex);
+            const auto path=pr::resolveLabelFontRefPath(*n,d,*st.preview.visualProbeIndex);
             if(path.size()>=4&&path.substr(path.size()-4)==".fnt") {
                 pr::BmFontLayoutOptions o;o.fontSize=m["declaredFontSize"];o.boxWidth=n->width;o.boxHeight=n->height;
                 o.lineHeight=pr::numOr(pr::firstNonNull(d,"_N$lineHeight","_lineHeight"),0);o.overflow=m["overflowMode"];

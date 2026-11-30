@@ -1,5 +1,6 @@
 // prefab_tree.cpp — prefab JSON → 节点/组件树（对应 prefab_parser.py）
 #include "prefab_tree.h"
+#include "dx_text_catalog.h"
 #include "json_util.h"
 #include "prof.h"
 
@@ -23,6 +24,14 @@ bool Comp::enabled() const {
     const ordered_json& v = member(*data, "_enabled");
     if (v.is_null()) return true;   // data.get("_enabled", True)
     return truthy(v);
+}
+
+double Node::effectiveScaleX() const {
+    return labelFontScheme ? scaleX * labelFontScheme->scale : scaleX;
+}
+
+double Node::effectiveScaleY() const {
+    return labelFontScheme ? scaleY * labelFontScheme->scale : scaleY;
 }
 
 Comp* Node::getComponent(const std::string& type) {

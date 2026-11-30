@@ -3,6 +3,7 @@
 // 状态链只需要 width/height，但绘制（paint_label）还需要每行位置、left/top、
 // flags、outline/shadow 与画布尺寸，故把 measure_label 完整移植到本文件。
 #include "text_label.h"
+#include "dx_text_catalog.h"
 #include "math_match.h"
 #include "json_util.h"
 #include "text_common.h"
@@ -56,12 +57,14 @@ double shadowExtension(double extra, double offset) {
 
 LabelLayout measureLabel(const ordered_json& labelData, const ordered_json& outlineData,
                          bool hasOutline, const ordered_json& shadowData, bool hasShadow,
-                         double nodeWidth, double nodeHeight, const FontTables* tables) {
+                         double nodeWidth, double nodeHeight, const FontTables* tables,
+                         const DxFontSchemeStyle* scheme) {
     LabelLayout out;
     const ordered_json& stringValue = labelValue(labelData, "string", ordered_json(""));
     const std::string rawText = strOr(stringValue, "");
 
-    const double requestedSize = std::max(1.0, labelNumber(labelData, "fontSize", 26.0));
+    const double requestedSize = scheme ? scheme->fontSize
+                                        : std::max(1.0, labelNumber(labelData, "fontSize", 26.0));
     double requestedHeight = labelNumber(labelData, "lineHeight", requestedSize);
     if (requestedHeight == 0.0) requestedHeight = requestedSize;
     const int overflow = effectiveLabelOverflow(labelData);
@@ -72,7 +75,12 @@ LabelLayout measureLabel(const ordered_json& labelData, const ordered_json& outl
 
     double outlineWidth = 0.0;
     int outlineColor[4] = {0, 0, 0, 255};
-    if (hasOutline) {
+    if (scheme) {
+        if (scheme->outline) {
+            outlineWidth = scheme->outline->width;
+            std::copy(scheme->outline->color.begin(), scheme->outline->color.end(), outlineColor);
+        }
+    } else if (hasOutline) {
         outlineWidth = std::max(0.0, numOr(member(outlineData, "_width"), 0.0));
         const int outlineDefaults[4] = {0, 0, 0, 255};
         rgbaOf(member(outlineData, "_color"), outlineDefaults, outlineColor);
@@ -81,18 +89,29 @@ LabelLayout measureLabel(const ordered_json& labelData, const ordered_json& outl
     double left = outlineWidth, right = outlineWidth;
     double top = outlineWidth, bottom = outlineWidth;
     LabelShadow shadow;
-    if (hasShadow) {
+    if (scheme) {
+        const auto& cacheMode = firstNonNull(labelData, "_N$cacheMode", "_cacheMode");
+        hasShadow = scheme->shadow.has_value() && intOr(cacheMode, 0) != 2;
+        if (hasShadow) {
+            shadow.dx = scheme->shadow->size;
+            shadow.dy = -scheme->shadow->size;
+            shadow.blur = 0;
+            std::copy(scheme->shadow->color.begin(), scheme->shadow->color.end(), shadow.color);
+        }
+    } else if (hasShadow) {
         const ordered_json& offset = member(shadowData, "_offset");
         shadow.dx = numOr(member(offset, "x"), 2.0);
         shadow.dy = numOr(member(offset, "y"), 2.0);
         shadow.blur = std::max(0.0, numOr(member(shadowData, "_blur"), 2.0));
+        const int shadowDefaults[4] = {0, 0, 0, 255};
+        rgbaOf(member(shadowData, "_color"), shadowDefaults, shadow.color);
+    }
+    if (hasShadow) {
         const double extent = shadow.blur + outlineWidth;
         left = std::max(outlineWidth, extent - shadow.dx);
         right = std::max(outlineWidth, extent + shadow.dx);
         top = std::max(outlineWidth, extent + shadow.dy);
         bottom = std::max(outlineWidth, extent - shadow.dy);
-        const int shadowDefaults[4] = {0, 0, 0, 255};
-        rgbaOf(member(shadowData, "_color"), shadowDefaults, shadow.color);
     }
     // math.radians(12) 是 12 * (pi/180)（CPython 的 degToRad 常量），
     // 不能写成 (12*pi)/180——两者差 1ulp，tan 后再差 1ulp，会翻像素。

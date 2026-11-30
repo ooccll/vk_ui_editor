@@ -4,10 +4,14 @@
 #include "text_label.h"
 #include "text_rich.h"
 
+#include <array>
+#include <optional>
+
 namespace pr {
 
 struct Node;
 struct Image;
+struct DxFontSchemeStyle;
 
 // 注入的动态子控件（对应 core._inject_dynamic_widgets 追加到 node.dynamic_children 的记录）
 struct DynamicChild {
@@ -82,7 +86,15 @@ struct Node {
     // GUI game-font override, resolved before layout; never serialized.
     std::string previewFontFile;
     double previewFontOffsetY = 0;
+    std::shared_ptr<const DxFontSchemeStyle> labelFontScheme;
+    std::optional<std::array<int, 3>> labelSchemeColor;
     std::shared_ptr<RichLayout> richLayout;
+
+    double effectiveScaleX() const;
+    double effectiveScaleY() const;
+    std::array<int, 3> labelColor() const {
+        return labelSchemeColor.value_or(std::array<int, 3>{colorR, colorG, colorB});
+    }
 
     // 组件查找（对应 PrefabNode.get_component / get_enabled_component / get_components）
     Comp* getComponent(const std::string& type);

@@ -242,7 +242,7 @@ ordered_json collectVisual(pr::Node& node, const std::string& basis,
             out["note"] = "该节点没有 Label 组件（RichText 等其他文字未提供文字层采集）";
             return out;
         }
-        if (endsWithLower(pr::resolveFontRefPath(labelComp->json(), index), ".fnt")) {
+        if (endsWithLower(pr::resolveLabelFontRefPath(node, labelComp->json(), index), ".fnt")) {
             out["status"] = "unsupported-kind";
             out["note"] = "位图字体(.fnt)只支持绘制，未提供等价的文字层采集";
             return out;

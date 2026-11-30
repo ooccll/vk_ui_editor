@@ -45,10 +45,10 @@ Affine transformOf(const Node* node, const Affine& parent) {
     const double angle = toRadians(node->eulerZ);
     const double co = msCos(angle);
     const double si = msSin(angle);
-    const double a = co * node->scaleX;
-    const double b = si * node->scaleX;
-    const double c = -si * node->scaleY;
-    const double d = co * node->scaleY;
+    const double a = co * node->effectiveScaleX();
+    const double b = si * node->effectiveScaleX();
+    const double c = -si * node->effectiveScaleY();
+    const double d = co * node->effectiveScaleY();
     Affine out;
     out.a = parent.a * a + parent.c * b;
     out.b = parent.b * a + parent.d * b;
@@ -206,8 +206,8 @@ void applyLayoutComponent(Node* node) {
 
     auto scales = [&](Node* child, double& sx, double& sy) {
         if (affected) {
-            sx = std::fabs(child->scaleX);
-            sy = std::fabs(child->scaleY);
+            sx = std::fabs(child->effectiveScaleX());
+            sy = std::fabs(child->effectiveScaleY());
         } else {
             sx = 1.0;
             sy = 1.0;

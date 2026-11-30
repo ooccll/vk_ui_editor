@@ -20,6 +20,8 @@ std::string paintSystemFontFamily(const ordered_json& data, bool richText = fals
 
 // _resolve_font_path：字体引用 uuid → 存在的文件路径（不存在或引用缺失时为空）
 std::string resolveFontRefPath(const ordered_json& data, const AssetIndex& index);
+// A resolved scheme replaces the manual resource, including an authored BMFont.
+std::string resolveLabelFontRefPath(const Node& node, const ordered_json& data, const AssetIndex& index);
 // _resolve_system_family_path：系统字体家族名 → 字体文件
 std::string resolveSystemFamilyFile(const ordered_json& data);
 // _usable_system_family_path：家族字体缺字时整标签回退（返回空串）

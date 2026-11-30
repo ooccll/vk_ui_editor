@@ -1,5 +1,6 @@
 #include "gpu_preview.h"
 #include "background_blur.h"
+#include "dx_text_catalog.h"
 #include "json_util.h"
 #include "layout_world.h"
 #include "prof.h"
@@ -1053,6 +1054,14 @@ struct GpuPreview::Impl {
         signature.push_back(options->textRasterBackend);
         signature.push_back(n.previewFontFile);
         signature.push_back(n.previewFontOffsetY);
+        if (n.labelSchemeColor) signature.push_back(*n.labelSchemeColor);
+        if (const auto& scheme = n.labelFontScheme) {
+            signature.push_back(scheme->fontSize);
+            signature.push_back(scheme->outline
+                ? ordered_json::array({scheme->outline->width, scheme->outline->color}) : ordered_json());
+            signature.push_back(scheme->shadow
+                ? ordered_json::array({scheme->shadow->size, scheme->shadow->color}) : ordered_json());
+        }
         for (auto& c:n.comps) if (c.type=="cc.Label" || c.type=="cc.RichText" || c.type=="cc.LabelOutline" || c.type=="cc.LabelShadow" || c.type=="cc.LabelExt") {
             auto data=c.json(); data.erase("node"); data.erase("_id"); signature.push_back(std::move(data));
         }

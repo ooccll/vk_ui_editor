@@ -764,7 +764,7 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
     bool labelHandled = false;
     Comp* labelComp = node.label();
     const std::string labelFontPath =
-        labelComp != nullptr ? resolveFontRefPath(labelComp->json(), *context.index) : "";
+        labelComp != nullptr ? resolveLabelFontRefPath(node, labelComp->json(), *context.index) : "";
     const bool bmFontLabel = endsWithLower(labelFontPath, ".fnt");
     const bool verticalBmFont = bmFontLabel && verticalLabelEnabled(labelComp->json());
     if (context.options.showText && bmFontLabel &&
@@ -844,9 +844,8 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
         input.font.file = fontFile;
         input.font.systemFontFamily = node.previewFontFile.empty() ? paintSystemFontFamily(data) : "";
         input.font.offsetY = node.previewFontOffsetY;
-        input.color[0] = static_cast<uint8_t>(node.colorR);
-        input.color[1] = static_cast<uint8_t>(node.colorG);
-        input.color[2] = static_cast<uint8_t>(node.colorB);
+        const auto color = node.labelColor();
+        for (int i = 0; i < 3; ++i) input.color[i] = static_cast<uint8_t>(color[i]);
         input.color[3] = static_cast<uint8_t>(node.colorA);
         input.opacity = opacity;
         input.transparentStroke = context.options.probeTransparentStroke;
@@ -900,10 +899,11 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                 }
             }
             (void)outlineWidth;   // 位图字体分支不使用描边
+            const auto color = node.labelColor();
             uint8_t textColor[4] = {
-                static_cast<uint8_t>(toU8(node.colorR)),
-                static_cast<uint8_t>(toU8(node.colorG)),
-                static_cast<uint8_t>(toU8(node.colorB)),
+                static_cast<uint8_t>(toU8(color[0])),
+                static_cast<uint8_t>(toU8(color[1])),
+                static_cast<uint8_t>(toU8(color[2])),
                 static_cast<uint8_t>(toU8(std::min(effectiveOpacity,
                                                    static_cast<double>(node.colorA))))};
             std::string bmError;
@@ -1492,7 +1492,7 @@ void nodeScreenBounds(const Node& node, const Viewport& viewport, int& x0, int& 
     };
     const auto* label = enabled("cc.Label");
     if (!label || effectiveLabelOverflow(label->json()) != 0) return;
-    const auto path = resolveFontRefPath(label->json(), *index);
+    const auto path = resolveLabelFontRefPath(node, label->json(), *index);
     if (!endsWithLower(path, ".fnt")) return;
     const auto font = loadBmFont(path);
     if (!font) return;
@@ -1600,7 +1600,7 @@ bool probeNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
             +std::abs(f.span.offsetX)+std::abs(f.span.offsetY)+f.span.imageHeight+f.span.imageWidth);
     // BMFont overflow may extend beyond its content box; conservatively include advances.
     if(auto* label=node.label()) {
-        const auto path=resolveFontRefPath(label->json(),index);
+        const auto path=resolveLabelFontRefPath(node,label->json(),index);
         if(endsWithLower(path,".fnt")) {
             const auto font=loadBmFont(path, &atlas);
             if(!font||font->chars.empty()||font->pages.empty()){out.reason="missing_resource";return false;}
@@ -1690,7 +1690,7 @@ bool renderLocalText(Node& source, const AssetIndex& index, AtlasCache& atlas,
     auto* label=source.label();
     if (raster->usesEngineCanvas() && label && !source.richText() &&
         (!probeOptions || !probeOptions->probeUnclippedText) &&
-        !endsWithLower(resolveFontRefPath(label->json(),index),".fnt")) {
+        !endsWithLower(resolveLabelFontRefPath(source,label->json(),index),".fnt")) {
         const LabelLayout* layout=source.labelLayout.get();
         LabelLayout fresh;std::string fontFile=source.labelFontFile;
         if (!layout || layout->width!=source.width || layout->height!=source.height) {
@@ -1703,8 +1703,9 @@ bool renderLocalText(Node& source, const AssetIndex& index, AtlasCache& atlas,
         LabelPaintInput input;input.font.file=fontFile;
         input.font.systemFontFamily=source.previewFontFile.empty()?paintSystemFontFamily(label->json()):"";
         input.font.offsetY=source.previewFontOffsetY;
-        input.color[0]=uint8_t(source.colorR);input.color[1]=uint8_t(source.colorG);
-        input.color[2]=uint8_t(source.colorB);input.color[3]=uint8_t(source.colorA);
+        const auto color = source.labelColor();
+        for (int i = 0; i < 3; ++i) input.color[i] = uint8_t(color[i]);
+        input.color[3] = uint8_t(source.colorA);
         if (probeOptions) {
             input.glyphOnly=probeOptions->probeGlyphOnly;
             input.transparentStroke=probeOptions->probeTransparentStroke;
@@ -1752,7 +1753,7 @@ bool renderLocalText(Node& source, const AssetIndex& index, AtlasCache& atlas,
     nodeScreenBounds(node, context.viewport, x0, y0, x1, y1);
     if (label && (context.options.probeUnclippedText ||
                   effectiveLabelOverflow(label->json()) == 0)) {
-        const auto path = resolveFontRefPath(label->json(), index);
+        const auto path = resolveLabelFontRefPath(source, label->json(), index);
         if (endsWithLower(path, ".fnt")) {
             const auto font = loadBmFont(path, &atlas);
             if (!font || font->chars.empty() || font->pages.empty()) {

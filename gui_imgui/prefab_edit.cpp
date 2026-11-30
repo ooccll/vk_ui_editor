@@ -19,6 +19,14 @@ namespace inspector {
 namespace {
 constexpr const char* kSpriteExtType = "cc.SpriteExt";
 constexpr const char* kBackgroundBlurKey = "bBackgroundBlur";
+constexpr const char* kLabelExtType = "cc.LabelExt";
+constexpr const char* kLabelFontScheme = "fontSchemeId";
+constexpr const char* kLabelColorScheme = "fontSchemeColorName";
+constexpr const char* kLabelUseNodeColor = "fontSchemeUseNodeColor";
+
+bool isLabelSchemeField(std::string_view key) {
+    return key == kLabelFontScheme || key == kLabelColorScheme || key == kLabelUseNodeColor;
+}
 
 bool nodeActiveInHierarchy(const ordered_json& objects, int nodeId) {
     const int root = rootId(objects);
@@ -1408,6 +1416,7 @@ std::vector<Property> properties(const ordered_json& o, PropertyList list, bool 
     for (auto it = o.begin(); it != o.end(); ++it) {
         if (used.count(it.key()) || isInternalField(it.key())) continue;
         if (t == kSpriteExtType && it.key() == kBackgroundBlurKey) continue;
+        if (t == kLabelExtType && isLabelSchemeField(it.key())) continue;
         if (t == "cc.Node" && it.key() == "_active") continue;
         Property p; p.name = p.key = it.key(); p.label = cleanLabel(p.key); p.fallback = it.value();
         p.array = it.value().is_array();
@@ -1422,6 +1431,18 @@ std::vector<Property> properties(const ordered_json& o, PropertyList list, bool 
         out.push_back(std::move(p));
     }
     applyDisplayOrder(t, out, list);
+    if (dxProject && t == kLabelExtType) {
+        auto fontScheme = fromJson({{"name", kLabelFontScheme}, {"label", "Font Scheme"},
+            {"type", "Integer"}, {"default", -1}, {"min", -1}, {"max", INT32_MAX},
+            {"tooltip", "设置同节点 Label 的字体方案"}});
+        auto colorScheme = fromJson({{"name", kLabelColorScheme}, {"label", "Color Scheme"},
+            {"type", "String"}, {"default", ""},
+            {"tooltip", "优先使用颜色方案，其次使用字体方案字色或节点颜色"}});
+        const auto fontId = std::find_if(out.begin(), out.end(), [](const Property& p) { return p.name == "fontID"; });
+        out.insert(fontId == out.end() ? fontId : std::next(fontId), {std::move(fontScheme), std::move(colorScheme)});
+        if (list == PropertyList::All)
+            out.push_back(fromJson({{"name", kLabelUseNodeColor}, {"type", "Boolean"}, {"default", false}}));
+    }
     if (t == "cc.Button") dxbutton::addProperties(out, dxProject);
     if (dxbutton::hasHoverAnimation(t)) dxbutton::addHoverAnimationProperties(out, dxProject);
     return out;
@@ -1442,7 +1463,8 @@ Property propertyFor(const ordered_json& o, const std::string& key, bool dxProje
     p.readOnly = (!dxProject && ((type == "cc.Button" && dxbutton::ownsField(key)) ||
                  (dxbutton::hasHoverAnimation(type) && dxbutton::hoverAnimationField(key)))) ||
                  (isInternalField(key) && key != "_name" && key != "_enabled") ||
-                 (!dxProject && key == kBackgroundBlurKey && objectType(o) == kSpriteExtType);
+                 (!dxProject && key == kBackgroundBlurKey && type == kSpriteExtType) ||
+                 (!dxProject && type == kLabelExtType && isLabelSchemeField(key));
     applyExtraTooltip(objectType(o), p);
     return p;
 }
@@ -1571,13 +1593,13 @@ std::vector<Property> EditDocument::listProperties(int id, PropertyList list) co
     if (!validObject(id)) return {};
     const auto& object = doc.arr[id];
     const auto type = objectType(object);
-    return properties(object, list, (type == kSpriteExtType || dxbutton::hasHoverAnimation(type)) && isDxProject());
+    return properties(object, list, (type == kSpriteExtType || type == kLabelExtType || dxbutton::hasHoverAnimation(type)) && isDxProject());
 }
 Property EditDocument::describeProperty(int id, const std::string& key) const {
     if (!validObject(id)) return {};
     const auto& object = doc.arr[id];
     const auto type = objectType(object);
-    return propertyFor(object, key, (type == kSpriteExtType || dxbutton::hasHoverAnimation(type)) && isDxProject());
+    return propertyFor(object, key, (type == kSpriteExtType || type == kLabelExtType || dxbutton::hasHoverAnimation(type)) && isDxProject());
 }
 void EditDocument::setUntitledPrefabDirectory(const fs::path& dir) {
     untitledPrefabDirectory_ = dir;
