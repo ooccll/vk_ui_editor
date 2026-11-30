@@ -291,7 +291,9 @@ def batched_refresh(exe, folder):
     ], state=state)
     assert_events(report)
     assert_color(warm, UPDATED_COLOR)
-    assert Path(report["picker"]["revealCurrent"]).parent.name == "Moved", report["picker"]
+    picker = report["picker"]
+    assert Path(picker["atlas"]) == Path("UIAtlas") / "Moved" / plist_meta.with_suffix("").name, picker
+    assert not picker["revealCurrent"], picker
     assert any(row["phase"] == "asset-cache-validated" and not row["changed"]
                for row in report["workspaceLoads"]), report["workspaceLoads"]
     print("PASS DX batched writes keep old pixels, publish once, reconcile directory rename and reuse disk cache")

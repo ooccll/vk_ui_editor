@@ -427,11 +427,15 @@ void revealInExplorer(const std::string& file) {
 // 图集帧名形如 <根名>_<相对目录>_<图集名>_<切图文件名>，下划线在目录名和
 // 文件名里原样保留（如 Match_3、Btn_Cancel），所以只能按已知的图集来源路径拼出前缀、再取余下部分，
 // 不能反向截取下划线。纯路径解析不依赖切图文件是否存在，也供缩略图显示名称使用。
-fs::path sourceSpriteRelativePath(const AssetChoice& choice) {
+fs::path sourceSpriteRelativePath(const std::string& projectRoot, const AssetChoice& choice) {
     const size_t frame = choice.name.find_first_of("/\\");
     if (frame == std::string::npos) return {};
     std::string source = displayPath(choice.source);
-    while (source.rfind("..\\", 0) == 0) source.erase(0, 3);
+    // VK 有时从 client/mui 扫到图集。树中仍显示相对 assets 的路径，帧名前缀则从 UIAtlas2 开始。
+    if (source.rfind("..\\", 0) == 0) {
+        const auto mui = pr::clientMuiForProject(u8path(projectRoot));
+        source = displayPath(u8path(choice.path).lexically_relative(mui).u8string());
+    }
     const size_t first = source.find('\\');
     if (first == std::string::npos) return {};
     const std::string root = source.substr(0, first), rest = source.substr(first + 1);
@@ -449,16 +453,17 @@ fs::path sourceSpriteRelativePath(const AssetChoice& choice) {
     folder /= u8path(stem);
     return folder / u8path(key.substr(prefix.size()));
 }
-// 未打包的切图在工程的 <根名> 目录下。缺失时沿用所在目录、图集文件的回退顺序。
+// 独立图片可以直接定位；图集帧只定位到未打包的切图或其源目录。
 std::string sourceSpriteFile(const std::string& projectRoot, const AssetChoice& choice) {
-    const auto relative = sourceSpriteRelativePath(choice);
-    if (relative.empty() || projectRoot.empty()) return choice.path;
+    const auto relative = sourceSpriteRelativePath(projectRoot, choice);
+    if (relative.empty()) return lower(u8path(choice.path).extension().u8string()) == ".plist" ? "" : choice.path;
+    if (projectRoot.empty()) return {};
     const fs::path file = u8path(projectRoot) / relative;
     const auto folder = file.parent_path();
     std::error_code ec;
-    if (fs::exists(file, ec)) return file.u8string();
-    if (fs::exists(folder, ec)) return folder.u8string();
-    return choice.path;
+    if (fs::is_regular_file(file, ec)) return file.u8string();
+    if (fs::is_directory(folder, ec)) return folder.u8string();
+    return {};
 }
 } // namespace
 
@@ -4207,7 +4212,8 @@ void Inspector::spritePicker() {
                         ImGui::PopItemFlag();
                         record("asset-choice:" + c.uuid);
                         if (ImGui::BeginPopupContextItem("##asset-context")) {
-                            if (ImGui::MenuItem("打开切图所在目录")) revealInExplorer(sourceSpriteFile(catalogProject_, c));
+                            const auto target = sourceSpriteFile(catalogProject_, c);
+                            if (ImGui::MenuItem("打开切图所在目录", nullptr, false, !target.empty())) revealInExplorer(target);
                             record("asset-open-dir:" + c.uuid);
                             ImGui::EndPopup();
                         }
@@ -4247,7 +4253,7 @@ void Inspector::spritePicker() {
                             picker_.grid ? imageEnd.y + padding : pos.y + padding);
                         const float textWidth = cellWidth - (textPos.x - pos.x) - padding;
                         const std::string frameName = u8path(c.name).filename().u8string();
-                        const auto sourceSprite = sourceSpriteRelativePath(c);
+                        const auto sourceSprite = sourceSpriteRelativePath(catalogProject_, c);
                         const std::string sliceName = sourceSprite.empty() ? frameName : sourceSprite.filename().u8string();
                         propertyLabels["asset-slice-name:" + c.uuid] = sliceName;
                         propertyLabels["asset-frame-name:" + c.uuid] = frameName;
