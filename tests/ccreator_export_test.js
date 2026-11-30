@@ -53,10 +53,14 @@ function spriteResource(assets) {
   write(path.join(assets, 'Fonts', '图片.png.meta'), {uuid: ids.texture, importer: 'texture', type: 'sprite', subMetas: {'图片': {uuid: ids.sprite, importer: 'sprite-frame', rawTextureUuid: ids.texture,
     trimType: 'custom', trimThreshold: 1, rotated: false, width: 1, height: 1, rawWidth: 1, rawHeight: 1, trimX: 0, trimY: 0, offsetX: 0, offsetY: 0, borderTop: 0, borderBottom: 0, borderLeft: 0, borderRight: 0}}});
 }
+function ttfResource(assets) {
+  write(path.join(assets, 'Fonts', '字体.ttf'), 'test font');
+  write(path.join(assets, 'Fonts', '字体.ttf.meta'), {uuid: ids.font, importer: 'ttf-font'});
+}
 function resources(f) {
   const assets = path.join(f.project, 'assets');
   spriteResource(assets);
-  write(path.join(assets, 'Fonts', '字体.ttf'), 'test font'); write(path.join(assets, 'Fonts', '字体.ttf.meta'), {uuid: ids.font, importer: 'ttf-font'});
+  ttfResource(assets);
   write(path.join(assets, 'Fonts', '位图.fnt'), 'info face="Test" size=32\ncommon lineHeight=32\npage id=0 file="图片.png"\nchars count=0');
   write(path.join(assets, 'Fonts', '位图.fnt.meta'), {uuid: ids.bmfont, importer: 'bitmap-font', textureUuid: ids.texture});
   write(path.join(assets, 'Animation', '改名动画.anim'), {__type__: 'cc.AnimationClip', _name: 'OldName', _duration: 1, sample: 60, speed: 1, wrapMode: 1, curveData: {}, events: []});
@@ -166,9 +170,9 @@ try {fails(() => result(f), '另一个工具窗口');} finally {fs.unlinkSync(lo
 write(lock, {pid: 2147483647});
 check(result(f).ok && !fs.existsSync(lock), 'stale worker lock recovers after terminated process');
 conflictRegression();
-if (fs.existsSync(dxProject)) dxBackgroundBlurRegression();
+if (fs.existsSync(dxProject)) dxExportRegression();
 console.log('ccreator export: ' + checks + ' checks passed');
-function dxBackgroundBlurRegression() {
+function dxExportRegression() {
   const home = path.join(out, 'DX导出工程'), project = path.join(home, 'Tools', 'CocosCreator', 'project_hd');
   const client = path.join(home, 'JX3Native', 'ui'), decoded = path.join(home, 'roundtrip');
   const assets = path.join(project, 'assets'), plugin = path.join(project, 'packages', 'creator-luacpp-support');
@@ -188,7 +192,27 @@ function dxBackgroundBlurRegression() {
   write(path.join(project, 'settings', 'project.json'), {'collision-matrix': [[true]]});
   write(path.join(project, 'settings', 'creator-luacpp-support.json'), {path: '../../../JX3Native/ui'});
   spriteResource(assets);
+  ttfResource(assets);
   const compiler = path.join(plugin, 'bin', 'flatc.exe'), schema = path.join(plugin, 'CreatorReader.fbs');
+  function readBinary(exported, name) {
+    const unpack = cp.spawnSync(compiler, ['-t', '--strict-json', '--defaults-json', '-o', decoded, schema, '--', exported.binary_path], {encoding: 'utf8', windowsHide: true});
+    check(unpack.status === 0, 'DX FlatBuffers readback: ' + (unpack.stderr || unpack.error));
+    return read(path.join(decoded, name + '.prefab.json'));
+  }
+
+  // A direct font reference exercises the DX parser's resource lookup.
+  const prefab = path.join(assets, 'Samples', 'TtfLabel.prefab');
+  const originalText = '需要保留的完整中文文案';
+  write(prefab, fixture([{__type__: 'cc.Label', _string: originalText, _isSystemFontUsed: false,
+    _N$file: {__uuid__: ids.font}, _N$overflow: 1, _enableWrapText: false, _autoTip: true}]));
+  const label = readBinary(result({prefab}), 'TtfLabel');
+  check(find(label, 'fontType') === 'TTF' && find(label, 'fontName') === 'Fonts/字体.ttf', 'DX binary resolves the referenced TTF asset');
+  check(find(label, 'labelText') === originalText, 'DX binary preserves the full Label text');
+  if (fs.readFileSync(schema, 'utf8').includes('autoTip:bool')) {
+    const autoEtc = find(label, 'autoEtc');
+    check(find(label, 'autoTip') === true && (autoEtc === false || autoEtc === 0), 'DX binary preserves the Tips-only Label settings');
+  }
+
   for (const [name, enabled] of [['BlurOn', true], ['BlurOff', false], ['LegacySprite', undefined]]) {
     const prefab = path.join(assets, 'Samples', name + '.prefab');
     const extension = {__type__: 'cc.SpriteExt', ...(enabled !== undefined && {bBackgroundBlur: enabled})};
@@ -199,9 +223,7 @@ function dxBackgroundBlurRegression() {
     check(find(serialized, 'spriteFrameName') === 'Fonts/图片.png', 'DX resolves the sprite resource');
     const field = find(serialized, 'bBackgroundBlur');
     check(field === enabled || (enabled === undefined && field === false), 'DX export preserves the configured blur boolean');
-    const unpack = cp.spawnSync(compiler, ['-t', '--strict-json', '--defaults-json', '-o', decoded, schema, '--', exported.binary_path], {encoding: 'utf8', windowsHide: true});
-    check(unpack.status === 0, 'DX FlatBuffers readback: ' + (unpack.stderr || unpack.error));
-    const value = find(read(path.join(decoded, name + '.prefab.json')), 'bBackgroundBlur');
+    const value = find(readBinary(exported, name), 'bBackgroundBlur');
     check(enabled === true ? value === true : value === false || value === 0, 'DX binary blur flag follows the schema default');
   }
 }

@@ -188,9 +188,16 @@ function createOfflineDb(project, resources, defaults) {
   const assetdb = {uuidToFspath: uuid => record(uuid).source,
     mountInfoByUuid: uuid => ({path: record(uuid).mount}),
     _uuid2meta: new Proxy({}, {get: (_, uuid) => {const r = record(uuid); return {...r.meta, __subMetas__: r.meta.subMetas || {}};}})};
+  function lookupExportAsset(uuid) {
+    const asset = record(uuid);
+    return [importedFile(uuid), asset.meta];
+  }
+  // DX calls get(uuid); VK and older exporters index by UUID.
+  const uuidmap = new Proxy({}, {
+    get: (_, key) => key === 'get' ? lookupExportAsset : lookupExportAsset(key)
+  });
   return {assets, assetdb, record, importedFile, normalize, virtualFiles, loadedSources,
-    beginConversion: () => usedConflicts.clear(), assertNoUsedConflicts, conflictWarnings,
-    uuidmap: new Proxy({}, {get: (_, uuid) => {const r = record(uuid); return [importedFile(uuid), r.meta];}})};
+    beginConversion: () => usedConflicts.clear(), assertNoUsedConflicts, conflictWarnings, uuidmap};
 }
 
 function convert(project, prefab, defaults, resources, database) {
