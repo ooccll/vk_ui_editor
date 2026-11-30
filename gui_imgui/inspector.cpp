@@ -16,6 +16,7 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <algorithm>
 #include <charconv>
 #include <cctype>
@@ -402,7 +403,7 @@ bool folderIconButton(const char* id, const char* tooltip) {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tooltip);
     return pressed;
 }
-// 资源来源路径可能混用正/反斜杠；explorer 的 /select 只认反斜杠，先规范化。
+// 资源来源路径可能混用正/反斜杠，传给 Windows Shell 前统一为本机格式。
 std::string nativePath(const std::string& file) {
     fs::path path = u8path(file);
     path.make_preferred();
@@ -416,10 +417,16 @@ void revealInExplorer(const std::string& file) {
         ShellExecuteW(nullptr, L"open", path.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         return;
     }
-    if (fs::exists(path, ec)) {
-        const std::wstring parameters = L"/select,\"" + path.wstring() + L"\"";
-        ShellExecuteW(nullptr, L"open", L"explorer.exe", parameters.c_str(), nullptr, SW_SHOWNORMAL);
-        return;
+    if (fs::is_regular_file(path, ec)) {
+        const HRESULT apartment = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        PIDLIST_ABSOLUTE item = nullptr;
+        HRESULT result = SHParseDisplayName(path.c_str(), nullptr, &item, 0, nullptr);
+        if (SUCCEEDED(result)) {
+            result = SHOpenFolderAndSelectItems(item, 0, nullptr, 0);
+            CoTaskMemFree(item);
+        }
+        if (SUCCEEDED(apartment)) CoUninitialize();
+        if (SUCCEEDED(result)) return;
     }
     const std::wstring parent = path.parent_path().wstring();
     if (!parent.empty()) ShellExecuteW(nullptr, L"open", parent.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
