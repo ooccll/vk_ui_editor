@@ -89,6 +89,13 @@ struct Node {
     std::shared_ptr<const DxFontSchemeStyle> labelFontScheme;
     std::optional<std::array<int, 3>> labelSchemeColor;
     std::shared_ptr<RichLayout> richLayout;
+    std::optional<std::string> localizedText;
+    int localizedTextComponent = -1;
+
+    const std::string* localizedTextFor(const Comp& component) const {
+        return localizedText && localizedTextComponent == component.sourceIndex ? &*localizedText : nullptr;
+    }
+    std::string effectiveText(const Comp& component) const;
 
     double effectiveScaleX() const;
     double effectiveScaleY() const;

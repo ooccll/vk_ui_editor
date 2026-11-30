@@ -22,9 +22,9 @@ struct TextRefresh {
     // 键用组件数据指针：布局期间组件 JSON 不会被改写，指针身份即内容身份；盒子尺寸进入键，
     // 尺寸变化（Layout/Widget 改过）时自然失效。仅缓存测量成功的结果——失败路径才产出诊断，
     // 故命中不改变任何诊断输出。
-    std::map<std::tuple<const void*, const void*, const void*, const void*, double, double>,
+    std::map<std::tuple<const void*, const void*, const void*, const void*, const std::string*, double, double>,
              std::pair<LabelLayout, std::string>> labelMeasureCache;
-    std::map<std::tuple<const void*, int, int, int, int>, RichLayout> richMeasureCache;
+    std::map<std::tuple<const void*, const std::string*, int, int, int, int>, RichLayout> richMeasureCache;
 
     void report(const Diagnostic& d) {
         if (diagnostics == nullptr) return;

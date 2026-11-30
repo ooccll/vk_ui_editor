@@ -1054,6 +1054,7 @@ struct GpuPreview::Impl {
         signature.push_back(options->textRasterBackend);
         signature.push_back(n.previewFontFile);
         signature.push_back(n.previewFontOffsetY);
+        if (n.localizedText) signature.push_back({n.localizedTextComponent, *n.localizedText});
         if (n.labelSchemeColor) signature.push_back(*n.labelSchemeColor);
         if (const auto& scheme = n.labelFontScheme) {
             signature.push_back(scheme->fontSize);

@@ -153,6 +153,8 @@ void prepareLayout(LoadTask& task) {
     pr::AssetIndex::PreviewScope previewAssets(st.preview.visualProbeIndex);
     st.preview.visualProbeAtlas = std::make_unique<pr::AtlasCache>(*st.preview.visualProbeIndex);
     if (st.hdProject) options.textureDependencies = st.preview.visualProbeAtlas.get();
+    options.dxLocale = st.preview.dxLocale;
+    options.dxLocalizationDependencies = &st.preview.dxLocalizationDependencies;
     options.canvasW = st.canvas.previewCanvasWidth;
     options.canvasH = st.canvas.previewCanvasHeight;
     options.cocosCanvas = st.preview.cocosCanvas;
@@ -558,6 +560,8 @@ static LoadRetryReason taskRetryReason(Application& app, const WorkspaceState& s
                             : LoadRetryReason{"vk-resource-index", "VK 工程资源已刷新"};
     if (task.gameFontGeneration != app.gameFontGeneration)
         return {"game-font", "游戏字体设置已变化"};
+    if (st.preview.dxLocale != task.prepared->preview.dxLocale)
+        return {"preview-locale", "预览语言已变化"};
     if (!task.previewOnly && (st.search.directoryGeneration != task.directoryGeneration ||
         st.search.indexPath != task.inputIndexPath || workspaceSearchCatalogGeneration() != task.searchGeneration))
         return {"workspace-search", "预制目录或搜索索引已变化"};

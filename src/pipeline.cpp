@@ -1,6 +1,7 @@
 // pipeline.cpp — 布局准备管线（对应 core.prepare_prefab_layout）
 #include "pipeline.h"
 #include "asset_index.h"
+#include "dx_localization.h"
 #include "dx_text_catalog.h"
 #include "json_util.h"
 #include "layout_trace.h"
@@ -44,20 +45,63 @@ private:
     std::vector<std::pair<Node*, bool>> original_;
 };
 
-void applyDxLabelSchemes(Node* node, const AssetIndex& index, const PreviewFontOverride& previewFont,
-                         std::optional<std::shared_ptr<const DxTextCatalog>>& catalog,
-                         std::string& catalogError, TextRefresh& refresh) {
-    if (node->labelFontScheme) {
-        node->labelFontScheme.reset();
-        node->labelLayout.reset();
-        node->labelFontFile.clear();
-        node->hasLabelLayout = false;
-    }
-    node->labelSchemeColor.reset();
-    for (auto* child : node->children) applyDxLabelSchemes(child, index, previewFont, catalog, catalogError, refresh);
+struct DxTextPreview {
+    const AssetIndex& index;
+    const PipelineOptions& options;
+    TextRefresh& refresh;
+    fs::path resources;
+    std::optional<std::shared_ptr<const DxTextCatalog>> catalog;
+    std::string catalogError;
+    std::map<std::pair<std::string, std::string>, DxLocalizationDependency> tables;
 
-    auto* ext = node->getEnabledComponent("cc.LabelExt");
-    if (!ext || !node->label()) return;
+    const DxLocalizationDependency& getTable(const std::string& tablePath, const std::string& locale) {
+        auto [item, inserted] = tables.try_emplace(std::make_pair(tablePath, locale));
+        auto& dependency = item->second;
+        if (inserted) {
+            dependency.tablePath = tablePath;
+            dependency.locale = locale;
+            dependency.table = dxStringTableFor(resources, tablePath, locale, dependency.error);
+            if (options.dxLocalizationDependencies) options.dxLocalizationDependencies->push_back(dependency);
+        }
+        return dependency;
+    }
+
+    const DxTextCatalog* getCatalog() {
+        if (!catalog) catalog = dxTextCatalogFor(resources, catalogError);
+        return catalog->get();
+    }
+
+    void report(const Node& node, const Comp& component, const char* code, const std::string& error) {
+        Diagnostic diagnostic("warning", code, "text-measure", error);
+        diagnostic.sourceObjectIndex = node.idx;
+        diagnostic.componentType = component.type;
+        diagnostic.componentIndex = componentListIndex(&node, &component);
+        diagnostic.sourceComponentIndex = component.sourceIndex;
+        refresh.report(diagnostic);
+    }
+
+    void apply(Node* node);
+    void applyLabelScheme(Node& node);
+    void applyLocalization(Node& node);
+};
+
+void DxTextPreview::apply(Node* node) {
+    for (auto* child : node->children) apply(child);
+    applyLabelScheme(*node);
+    applyLocalization(*node);
+}
+
+void DxTextPreview::applyLabelScheme(Node& node) {
+    if (node.labelFontScheme) {
+        node.labelFontScheme.reset();
+        node.labelLayout.reset();
+        node.labelFontFile.clear();
+        node.hasLabelLayout = false;
+    }
+    node.labelSchemeColor.reset();
+
+    auto* ext = node.getEnabledComponent("cc.LabelExt");
+    if (!ext || !node.label()) return;
     const auto& data = ext->json();
     const auto& schemeBinding = member(data, "fontSchemeId");
     const int schemeId = schemeBinding.is_number_integer() && schemeBinding >= 0 && schemeBinding <= std::numeric_limits<int>::max()
@@ -65,50 +109,115 @@ void applyDxLabelSchemes(Node* node, const AssetIndex& index, const PreviewFontO
     const auto colorName = strOr(member(data, "fontSchemeColorName"), "");
     if (schemeId < 0 && colorName.empty()) return;
 
-    auto report = [&](const std::string& error) {
-        Diagnostic diagnostic("warning", "label-font-scheme", "text-measure", error);
-        diagnostic.sourceObjectIndex = node->idx;
-        diagnostic.componentType = ext->type;
-        diagnostic.componentIndex = componentListIndex(node, ext);
-        diagnostic.sourceComponentIndex = ext->sourceIndex;
-        refresh.report(diagnostic);
-    };
-    if (!catalog) catalog = dxTextCatalogFor(u8path(index.paths().productUiRoot), catalogError);
-    if (!*catalog) {
-        report(catalogError);
+    const auto* colors = getCatalog();
+    const auto reportSchemeError = [&](const std::string& error) { report(node, *ext, "label-font-scheme", error); };
+    if (!colors) {
+        reportSchemeError(catalogError);
         return;
     }
-    const auto* namedColor = (*catalog)->findColor(colorName);
-    if (namedColor) node->labelSchemeColor = namedColor->rgb;
-    else if (!colorName.empty()) report("颜色方案不存在：" + colorName);
+    const auto* namedColor = colors->findColor(colorName);
+    if (namedColor) node.labelSchemeColor = namedColor->rgb;
+    else if (!colorName.empty()) reportSchemeError("颜色方案不存在：" + colorName);
     if (schemeId < 0) return;
 
     std::string error;
-    auto style = (*catalog)->resolveScheme(schemeId, {}, error);
+    DxFontSchemeOptions fontOptions;
+    fontOptions.locale = options.dxLocale;
+    auto style = colors->resolveScheme(schemeId, fontOptions, error);
     if (!style) {
-        report(error);
+        reportSchemeError(error);
         return;
     }
 
     double offsetY = 0;
     std::string fontFile;
-    if (style->source == "fontID" && !previewFont.file.empty()) {
-        fontFile = previewFont.file;
-        offsetY = previewFont.offsetY;
+    if (style->source == "fontID" && !options.previewFont.file.empty()) {
+        fontFile = options.previewFont.file;
+        offsetY = options.previewFont.offsetY;
     } else if (style->source == "system") {
         fontFile = resolveSystemFamilyFile(ordered_json{{"_fontFamily", style->asset}});
     } else {
         fontFile = (u8path(index.paths().assetsRoot) / u8path(style->asset)).u8string();
     }
     if (fontFile.empty() || !loadFontTables(fontFile)) {
-        report("字体方案资源无法读取：" + style->asset);
+        reportSchemeError("字体方案资源无法读取：" + style->asset);
         return;
     }
 
-    node->previewFontFile = std::move(fontFile);
-    node->previewFontOffsetY = offsetY;
-    if (!namedColor && !truthy(member(data, "fontSchemeUseNodeColor"))) node->labelSchemeColor = style->color;
-    node->labelFontScheme = std::make_shared<DxFontSchemeStyle>(std::move(*style));
+    node.previewFontFile = std::move(fontFile);
+    node.previewFontOffsetY = offsetY;
+    if (!namedColor && !truthy(member(data, "fontSchemeUseNodeColor"))) node.labelSchemeColor = style->color;
+    node.labelFontScheme = std::make_shared<DxFontSchemeStyle>(std::move(*style));
+}
+
+void DxTextPreview::applyLocalization(Node& node) {
+    if (node.localizedText) {
+        node.localizedText.reset();
+        node.localizedTextComponent = -1;
+        node.labelLayout.reset();
+        node.labelFontFile.clear();
+        node.hasLabelLayout = false;
+        node.richLayout.reset();
+    }
+    auto* binding = node.getEnabledComponent("cc.Localization");
+    if (!binding || node.getComponent("cc.ClearFlag")) return;
+
+    const auto& data = binding->json();
+    const auto tablePath = strOr(member(data, "tablePath"), "");
+    const auto key = strOr(member(data, "key"), "");
+    if (tablePath.empty() || key.empty()) return;
+
+    const auto* target = node.getComponent("cc.Label");
+    if (!target) target = node.getComponent("cc.RichText");
+    if (!target || !target->enabled()) return;
+
+    const auto* selected = options.dxLocale.empty() ? nullptr : &getTable(tablePath, options.dxLocale);
+    const auto& base = getTable(tablePath, "");
+    const auto& tableError = selected && !selected->error.empty() ? selected->error : base.error;
+    const auto lookup = [&](const DxLocalizationDependency* dependency) -> const std::string* {
+        if (!dependency || !dependency->table) return nullptr;
+        const auto& entries = dependency->table->entries;
+        const auto found = entries.find(key);
+        return found != entries.end() ? &found->second : nullptr;
+    };
+
+    std::string value;
+    if (!tableError.empty()) {
+        report(node, *binding, "label-localization", tableError);
+        value = "[" + tableError + "]";
+    } else if (const auto* translated = lookup(selected)) {
+        value = *translated;
+    } else if (const auto* source = lookup(&base)) {
+        value = *source;
+    } else {
+        value = "[" + key + "]";
+    }
+    if (target->type == "cc.RichText") {
+        std::string conversionError;
+        value = localizedRichText(value, [&](int id) -> std::optional<LocalizedRichTextStyle> {
+            const auto* fonts = getCatalog();
+            if (!fonts) {
+                conversionError = catalogError;
+                return std::nullopt;
+            }
+            if (!fonts->schemes.count(id)) return std::nullopt;
+            DxFontSchemeOptions fontOptions;
+            fontOptions.locale = options.dxLocale;
+            std::string error;
+            auto style = fonts->resolveScheme(id, fontOptions, error);
+            if (!style) {
+                conversionError = error;
+                return std::nullopt;
+            }
+            return LocalizedRichTextStyle{style->fontSize, style->color};
+        });
+        if (!conversionError.empty()) {
+            report(node, *binding, "label-localization", conversionError);
+            value = "[" + conversionError + "]";
+        }
+    }
+    node.localizedTextComponent = target->sourceIndex;
+    node.localizedText = std::move(value);
 }
 
 } // namespace
@@ -145,6 +254,7 @@ void prepareSpriteSizesForTree(Node* root, const AssetIndex& index) {
 
 void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
                          const PipelineOptions& opt) {
+    if (opt.dxLocalizationDependencies) opt.dxLocalizationDependencies->clear();
     Node* root = tree.root;
     if (root == nullptr) return;
 
@@ -160,9 +270,8 @@ void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
     refresh.diagnostics = opt.diagnostics;
     refresh.atlas = opt.textureDependencies;
     if (index.paths().isHd) {
-        std::optional<std::shared_ptr<const DxTextCatalog>> catalog;
-        std::string catalogError;
-        applyDxLabelSchemes(root, index, opt.previewFont, catalog, catalogError, refresh);
+        DxTextPreview preview{index, opt, refresh, u8path(index.paths().productUiRoot)};
+        preview.apply(root);
     }
 
     {

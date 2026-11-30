@@ -2,6 +2,7 @@
 // pipeline.h — 布局准备管线（对应参考实现的 core.prepare_prefab_layout）
 #include "asset_index.h"
 #include "diagnostics.h"
+#include "dx_localization.h"
 #include "prefab_tree.h"
 #include "font_resolve.h"
 #include <set>
@@ -29,6 +30,9 @@ struct PipelineOptions {
     // 结构化诊断（字体无法解析/无法度量等），不进入对拍状态 JSON
     std::vector<Diagnostic>* diagnostics = nullptr;
     PreviewFontOverride previewFont;
+    std::string dxLocale;  // Empty selects the DX source language.
+    // Optional snapshots for detecting external edits after this layout pass.
+    std::vector<DxLocalizationDependency>* dxLocalizationDependencies = nullptr;
     AtlasCache* textureDependencies = nullptr;
 };
 

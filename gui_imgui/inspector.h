@@ -1,6 +1,5 @@
 #pragma once
 #include "prefab_edit.h"
-#include "dx_button_tips.h"
 #include "dx_button_polygon.h"
 #include "node_drag.h"
 #include "inspector_labels.h"
@@ -317,10 +316,9 @@ private:
     std::weak_ptr<const pr::AssetIndex> hoverAnimationIndex_;
     std::string hoverAnimationAtlas_;
     std::vector<pr::AtlasAnimationGroup> hoverAnimationGroups_;
-    dxbutton::TipsTable boundTips_, pickerTips_;
-    std::vector<std::string> tipsTables_;
-    std::string pendingTipsTable_;
-    char tipsSearch_[160]{};
+    std::vector<std::string> stringPickerTables_;
+    std::string pendingStringTable_, stringPickerError_;
+    char stringPickerSearch_[160]{};
     struct PolygonEditor {
         EditDocument* document = nullptr;
         uint64_t token = 0;
@@ -334,7 +332,7 @@ private:
     } polygon_;
     void drawPolygonField(int id, const Property& property);
     void polygonEditor();
-    void drawDxTipsBinding(int id);
+    void drawDxStringBinding(int id, bool localization);
     void drawDxTargetLabel(int id, int depth, const Property& property);
     ordered_json groups_;
     int drawnNode_ = -1;

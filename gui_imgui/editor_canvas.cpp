@@ -15,6 +15,7 @@
 #include "editor_test_driver.h"
 #include "editor_search.h"
 #include "editor_log.h"
+#include "dx_localization.h"
 
 namespace editor {
 namespace {
@@ -61,6 +62,10 @@ CanvasZoomRequest drawCanvasToolbar(Application& app, WorkspaceState& st, bool p
     };
     // 预览文字固定为「显示选项」；宽度按字号算（文字 + 箭头 + 内边距），否则会退回 ImGui 默认的整宽
     const float displayOptsWidth = ImGui::CalcTextSize("显示选项").x + ImGui::GetFrameHeight() * 1.6f;
+    const bool showLocale = st.hdProject && st.editDocument->hasDocument();
+    const std::string localeLabel = "预览语言 " +
+        (st.preview.dxLocale.empty() ? std::string("基础语言") : st.preview.dxLocale);
+    const float localeWidth = ImGui::CalcTextSize(localeLabel.c_str()).x + ImGui::GetStyle().FramePadding.x * 2.0f;
     const bool customCanvasSize = st.canvas.previewCanvasWidth != kDefaultPreviewCanvasWidth ||
         st.canvas.previewCanvasHeight != kDefaultPreviewCanvasHeight;
     const std::string canvasSizeLabel = customCanvasSize
@@ -87,7 +92,8 @@ CanvasZoomRequest drawCanvasToolbar(Application& app, WorkspaceState& st, bool p
     const float zoomSliderMaxWidth = 130.0f * app.theme.scale;
     const float zoomFixedWidth = resetZoomWidth + itemSpacing;
     const float minZoomSliderWidth = 70.0f * app.theme.scale;
-    const float preZoomWidth = canvasSizeButtonWidth + itemSpacing + displayOptsWidth + itemSpacing;
+    const float preZoomWidth = canvasSizeButtonWidth + itemSpacing + displayOptsWidth + itemSpacing +
+        (showLocale ? localeWidth + itemSpacing : 0.0f);
     const bool wrapZoomControls = toolbarGroupAvail < preZoomWidth + zoomFixedWidth + minZoomSliderWidth;
     const float zoomControlsWidth = std::min(zoomSliderMaxWidth + zoomFixedWidth,
         toolbarGroupAvail - (wrapZoomControls ? 0.0f : preZoomWidth));
@@ -241,6 +247,31 @@ CanvasZoomRequest drawCanvasToolbar(Application& app, WorkspaceState& st, bool p
         ImGui::SetTooltip("预览显示开关：Lua 动态Widget / 超出画布裁剪 / 显示线框 / 显示节点名 /\n"
                           "优先选可见渲染节点 / 显示文字 / 显示背景图 / 渲染精灵 / 根节点坐标生效 / 内容包围盒居中");
     ImGui::SameLine();
+    if (showLocale) {
+        if (ImGui::Button(localeLabel.c_str(), ImVec2(localeWidth, 0))) ImGui::OpenPopup("##preview-locale");
+        recordUiControl(st, "preview-language-menu");
+        ImGui::SetNextWindowPos(ImVec2(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y), ImGuiCond_Appearing);
+        if (ImGui::BeginPopup("##preview-locale")) {
+            std::string error;
+            const auto root = st.preview.visualProbeIndex
+                ? st.preview.visualProbeIndex->paths().productUiRoot
+                : pr::hdProductUiRoot(pr::hdProjectRoot(st.currentAbs));
+            const auto locales = pr::dxStringLocales(u8path(root), error);
+            auto selectLocale = [&](const std::string& locale, const char* label) {
+                if (ImGui::Selectable(label, st.preview.dxLocale == locale) && st.preview.dxLocale != locale) {
+                    auto previous = std::exchange(st.preview.dxLocale, locale);
+                    if (renderPrefab(app, st, st.currentAbs)) saveGuiState(app, st);
+                    else st.preview.dxLocale = std::move(previous);
+                }
+                recordUiControl(st, "preview-locale:" + (locale.empty() ? std::string("base") : locale));
+            };
+            selectLocale("", "基础语言");
+            for (const auto& locale : locales) selectLocale(locale, locale.c_str());
+            if (!error.empty()) ImGui::TextDisabled("%s", error.c_str());
+            ImGui::EndPopup();
+        }
+        ImGui::SameLine();
+    }
     auto drawCanvasSizeControl = [&]() {
     if (customCanvasSize) {
         ImGui::PushStyleColor(ImGuiCol_Button, palette::kAccent);

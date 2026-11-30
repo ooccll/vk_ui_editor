@@ -32,7 +32,7 @@ bool isAssetType(const std::string& type);
 bool isAssignable(const std::string& actual, const std::string& expected);
 
 struct ComponentChoice { std::string type, name, category; ordered_json defaults; };
-const std::vector<ComponentChoice>& componentCatalog();
+const std::vector<ComponentChoice>& componentCatalog(bool dxProject = false);
 
 struct NodeSnapshot {
     std::string entryId, sourcePath, sourceNodePath, nodeName, copiedAt;
@@ -154,6 +154,7 @@ public:
     // session 初始为 0；失焦/提交后调用方置 0，下一次输入开启新组。
     std::string setTextDuringEdit(int id, const std::string& pointer, const std::string& value, uint64_t& session);
     std::string setProperty(int id, const Property& property, const ordered_json& value);
+    std::string setDxStringBinding(int id, const std::string& table, const std::string& key);
     // 移动工具按快照更新变换及 Widget 边距；全部校验通过后才修改，null 边距恢复缺省字段。
     std::string setPositionMove(int nodeId, const ordered_json& trs, int widgetId,
                                 const ordered_json& margins);

@@ -149,6 +149,7 @@ ordered_json nodeTextMetrics(WorkspaceState& st,int id) {
             {"overflowMode",pr::intOr(pr::firstNonNull(d,"_N$overflow","_overflow"),0)}};
         m["object"]={{"id",c->sourceIndex},{"token",st.editDocument->objectToken(c->sourceIndex)}};
         if(!n->previewFontFile.empty())m["previewFont"]={{"file",n->previewFontFile},{"offsetY",n->previewFontOffsetY}};
+        if (const auto* effective = n->localizedTextFor(*c)) m["effectiveString"] = *effective;
         double width=0,height=0;auto sizes=ordered_json::array();size_t lines=0;
         if(c->type=="cc.RichText"&&n->richLayout) {
             const auto& layout=*n->richLayout;lines=layout.lines.size();height=layout.height;
@@ -168,7 +169,7 @@ ordered_json nodeTextMetrics(WorkspaceState& st,int id) {
                 o.spacingX=pr::numOr(pr::firstNonNull(d,"_spacingX","_N$spacingX"),0);
                 pr::applyVerticalBmFontOptions(d,o);
                 pr::BmFontLayout layout;const auto font=pr::loadBmFont(path);
-                if(font&&pr::measureBmFontText(*font,pr::strOr(pr::firstNonNull(d,"_N$string","_string"),""),o,layout)) {
+                if(font&&pr::measureBmFontText(*font,n->effectiveText(*c),o,layout)) {
                     lines=layout.lineWidths.size();width=layout.textWidth;height=layout.textHeight;
                     if(o.vertical)m["layoutBoxSize"]={{"width",layout.contentWidth},{"height",layout.contentHeight}};
                     sizes.push_back(layout.glyphScale*font->fontSize);m["available"]=true;

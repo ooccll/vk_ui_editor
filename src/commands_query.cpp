@@ -520,10 +520,10 @@ bool ancestorInactive(const pr::Node* node) {
 }
 
 // 未计算排版时给出可核对的分类（只读组件字段，不重算排版）
-std::string labelNotMeasuredReason(const pr::Comp* label, const pr::AssetIndex& index) {
+std::string labelNotMeasuredReason(const pr::Node& node, const pr::Comp* label, const pr::AssetIndex& index) {
     const ordered_json& data = label->json();
-    if (endsWithLower(pr::resolveFontRefPath(data, index), ".fnt")) return "bitmap-font";
-    const std::string text = pr::strOr(pr::firstNonNull(data, "_N$string", "_string"), "");
+    if (endsWithLower(pr::resolveLabelFontRefPath(node, data, index), ".fnt")) return "bitmap-font";
+    const std::string text = node.effectiveText(*label);
     const double overflowRaw = pr::numOr(
         pr::firstNonNull(data, "_N$overflow", "_overflow"), 0.0);
     const int overflow = static_cast<int>(overflowRaw);
@@ -555,8 +555,8 @@ ordered_json buildTextFacts(pr::Node* node, const ordered_json& stateEntry,
         item["componentIndex"] = static_cast<int>(k);
         item["enabled"] = pr::member(cs, "enabled");
         item["declaredString"] = pr::member(cs, "string");
-        // prefab 里没有运行时插值，声明文案与生效文案同值；两者分开输出以便将来区分
-        item["effectiveString"] = pr::member(cs, "string");
+        const auto* localizedText = node && comp ? node->localizedTextFor(*comp) : nullptr;
+        item["effectiveString"] = localizedText ? ordered_json(*localizedText) : pr::member(cs, "string");
 
         if (type == "cc.Label") {
             item["overflow"] = pr::member(cs, "overflow");
@@ -647,7 +647,7 @@ ordered_json buildTextFacts(pr::Node* node, const ordered_json& stateEntry,
             } else {
                 item["layoutStatus"] = "not-computed";
                 item["notComputedReason"] = comp != nullptr
-                    ? labelNotMeasuredReason(comp, index) : "unknown";
+                    ? labelNotMeasuredReason(*node, comp, index) : "unknown";
                 item["layout"] = nullptr;
             }
         } else {

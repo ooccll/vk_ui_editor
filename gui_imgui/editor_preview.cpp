@@ -458,6 +458,7 @@ struct PreviewRenderFrame {
     int keepTreeVisibleFrames = 0;
     pr::PipelineOptions po;
     std::vector<pr::Diagnostic> layoutDiagnostics;
+    std::vector<pr::DxLocalizationDependency> dxLocalizationDependencies;
     std::shared_ptr<const pr::AssetIndex> indexRef;
     pr::AtlasCache* atlas = nullptr;
     pr::RenderOptions ro;
@@ -589,6 +590,8 @@ bool preparePreviewLayout(Application& app, WorkspaceState& st, PreviewRenderFra
     }
     frame.po = pr::PipelineOptions{};
     frame.po.runtimeVisibility = !st.hdProject;
+    frame.po.dxLocale = st.preview.dxLocale;
+    frame.po.dxLocalizationDependencies = &frame.dxLocalizationDependencies;
     if (st.hdProject) frame.po.diagnostics = &frame.layoutDiagnostics;
     frame.po.hiddenPreviewNodes = st.selection.hiddenNodes;
     frame.po.forcedVisiblePreviewNodes = st.selection.forcedVisibleNodes;
@@ -829,7 +832,8 @@ void calculatePreviewDirtyRegion(Application& app, WorkspaceState& st, PreviewRe
     // 增量重绘判定：仅属性编辑（allowIncremental）且各项前提成立时走局部重绘。
     frame.incremental = false;
     frame.dirty = NodeScreenRect{};
-    if (!app.platform.gpuPreviewEnabled && !st.preview.gpuFrame && allowIncremental && !forceFullPreview() && frame.sameDocument && st.preview.hasImage && !st.preview.lastImage.empty() &&
+    if (!app.platform.gpuPreviewEnabled && !st.preview.gpuFrame && allowIncremental && !st.preview.previewInvalidated &&
+        !forceFullPreview() && frame.sameDocument && st.preview.hasImage && !st.preview.lastImage.empty() &&
         // 缺失尚未恢复时检查整幅，避免脏区外缺失被裁掉后误报恢复。
         !st.preview.openSummaryPending && st.preview.loggedMissingSpriteFrames == 0 &&
         !frame.next->dirtyAll && !st.preview.injectLua && st.reference.references.nodes.empty() &&
@@ -998,6 +1002,8 @@ bool publishPreviewFrame(Application& app, WorkspaceState& st, PreviewRenderFram
         if (!st.panels.inspectorDocked) st.panels.showInspector = false;
         st.automation.treeScrollX = st.panels.treeScrollY = 0; st.panels.restoreTreeScroll = true;
     }
+    st.preview.dxLocalizationDependencies = std::move(frame.dxLocalizationDependencies);
+    st.preview.dxLocalizationCheckAfter = GetTickCount64() + 1000;
     st.preview.renderedRevision = frame.inputRevision;
     ++st.preview.frameSerial;
     if(frame.collectLayoutSources) {
@@ -1048,10 +1054,28 @@ static bool redrawPreparedPreview(Application& app, WorkspaceState& st, const Gp
     return true;
 }
 
+static void checkDxStringTables(PreviewState& preview) {
+    if (!preview.visualProbeIndex || preview.dxLocalizationDependencies.empty()) return;
+    const auto now = GetTickCount64();
+    if (now < preview.dxLocalizationCheckAfter) return;
+    preview.dxLocalizationCheckAfter = now + 1000;
+    const auto root = u8path(preview.visualProbeIndex->paths().productUiRoot);
+    for (const auto& dependency : preview.dxLocalizationDependencies) {
+        std::string error;
+        const auto table = pr::dxStringTableFor(root, dependency.tablePath, dependency.locale, error);
+        if (table != dependency.table || error != dependency.error) {
+            preview.previewInvalidated = true;
+            return;
+        }
+    }
+}
+
 static bool refreshPreparedPreview(Application& app, WorkspaceState& st) {
     auto& preview = st.preview;
     if (preview.previewInvalidated || st.editDocument->revision != preview.renderedRevision ||
         !preview.hasImage || !preview.previewTree || !preview.previewTree->root) return false;
+    checkDxStringTables(preview);
+    if (preview.previewInvalidated) return false;
     if (st.playback.sfxRequestDirty) updateSfxPlaybackRequest(st);
     if (!st.playback.sfxPixelsDirty) return true;
     if (st.playback.sfxDevForceAll || !preview.visualProbeIndex || !preview.visualProbeAtlas) return false;

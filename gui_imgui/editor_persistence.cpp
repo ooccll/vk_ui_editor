@@ -126,6 +126,7 @@ ordered_json buildPreviewStateJson(const WorkspaceState& st) {
     s["sprites"] = st.preview.sprites;
     s["show_background"] = st.preview.showBackground;
     s["show_text"] = !st.preview.noText;
+    if (!st.preview.dxLocale.empty()) s["dx_locale"] = st.preview.dxLocale;
     s["clip_to_canvas"] = st.canvas.clipToCanvas;
     s["wireframe"] = st.canvas.showWireframe;
     s["names"] = st.canvas.showNames;
@@ -151,6 +152,7 @@ void applyPreviewState(WorkspaceState& st, const ordered_json& s) {
     st.preview.sprites = asBool("sprites", st.preview.sprites);
     st.preview.showBackground = asBool("show_background", st.preview.showBackground);
     st.preview.noText = !asBool("show_text", !st.preview.noText);
+    st.preview.dxLocale = pr::strOr(pr::member(s, "dx_locale"), "");
     st.canvas.clipToCanvas = asBool("clip_to_canvas", st.canvas.clipToCanvas);
     st.canvas.showWireframe = asBool("wireframe", st.canvas.showWireframe);
     st.canvas.showNames = asBool("names", st.canvas.showNames);

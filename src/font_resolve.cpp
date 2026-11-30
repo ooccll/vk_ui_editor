@@ -165,11 +165,11 @@ std::string resolveSystemFamilyFile(const ordered_json& data) {
     return "";
 }
 
-std::string resolveUsableSystemFamilyFile(const ordered_json& data) {
+std::string resolveUsableSystemFamilyFile(const ordered_json& data, const std::string* localizedText) {
     const std::string path = resolveSystemFamilyFile(data);
     if (path.empty()) return "";
-    const std::string text =
-        strOr(firstNonNull(data, "_N$string", "_string"), "");
+    const std::string text = localizedText ? *localizedText
+        : strOr(firstNonNull(data, "_N$string", "_string"), "");
     const std::string stripped = stripTags(text);
     if (!stripped.empty()) {
         const FontTables* tables = loadFontTables(path);
@@ -187,10 +187,10 @@ std::string resolveTruetypeFontPath(const ordered_json& data, const AssetIndex& 
 }
 
 std::string textComponentFontFile(const ordered_json& data, const AssetIndex& index,
-                                 bool labelMode) {
+                                 bool labelMode, const std::string* localizedText) {
     std::string path = labelMode ? resolveTruetypeFontPath(data, index)
                                  : resolveFontRefPath(data, index);
-    if (path.empty()) path = resolveUsableSystemFamilyFile(data);
+    if (path.empty()) path = resolveUsableSystemFamilyFile(data, localizedText);
     return path;
 }
 

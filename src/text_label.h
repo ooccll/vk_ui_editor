@@ -65,6 +65,6 @@ struct LabelLayout {
 LabelLayout measureLabel(const ordered_json& labelData, const ordered_json& outlineData,
                          bool hasOutline, const ordered_json& shadowData, bool hasShadow,
                          double nodeWidth, double nodeHeight, const FontTables* tables,
-                         const DxFontSchemeStyle* scheme = nullptr);
+                         const DxFontSchemeStyle* scheme = nullptr, const std::string* localizedText = nullptr);
 
 } // namespace pr

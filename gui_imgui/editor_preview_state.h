@@ -1,4 +1,5 @@
 #pragma once
+#include "dx_localization.h"
 #include "editor_common.h"
 #include "editor_canvas_state.h"
 #include "layout_sources.h"
@@ -97,6 +98,9 @@ struct PreviewState {
     std::unique_ptr<pr::ITextRaster> previewTextRaster;
     pr::RenderOptions previewRenderOptions;
     pr::Image lastImage;                // 最近一次渲染结果（保存 PNG 用）
+    std::string dxLocale;
+    std::vector<pr::DxLocalizationDependency> dxLocalizationDependencies;
+    ULONGLONG dxLocalizationCheckAfter = 0;
     bool injectLua = false;     // chk_lua（Lua 动态Widget）
     bool noText = false;        // !chk_show_text（显示文字）
     bool showBackground = true; // chk_show_background（显示背景图）；本版默认开（用户要求）

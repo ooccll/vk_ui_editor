@@ -26,6 +26,11 @@ bool Comp::enabled() const {
     return truthy(v);
 }
 
+std::string Node::effectiveText(const Comp& component) const {
+    if (const auto* text = localizedTextFor(component)) return *text;
+    return strOr(firstNonNull(component.json(), "_N$string", "_string"), "");
+}
+
 double Node::effectiveScaleX() const {
     return labelFontScheme ? scaleX * labelFontScheme->scale : scaleX;
 }

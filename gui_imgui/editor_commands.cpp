@@ -1172,7 +1172,7 @@ ordered_json EditorCommands::dispatch(const std::string& tool, const ordered_jso
             for (const auto& property : result["properties"]) collect(collect, property["value"]);
         } else if (tool == "prefab_get_component_catalog") {
             result["components"] = ordered_json::array();
-            for (const auto& component : inspector::componentCatalog()) result["components"].push_back({{"type", component.type},
+            for (const auto& component : inspector::componentCatalog(document_->isDxProject())) result["components"].push_back({{"type", component.type},
                 {"name", component.name}, {"category", component.category}, {"defaults", component.defaults}});
         } else if (tool == "prefab_search_resources") {
             stringField(args, "query"); const auto limit = args.value("limit", 30);

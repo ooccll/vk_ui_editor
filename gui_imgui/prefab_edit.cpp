@@ -94,7 +94,17 @@ void completeLabelStringAliases(ordered_json& objects) {
         object["_N$string"] = object["_string"];
 }
 const ordered_json& schema() {
-    static const ordered_json data = ordered_json::parse(kInspectorSchemaJson);
+    static const auto data = [] {
+        auto metadata = ordered_json::parse(kInspectorSchemaJson);
+        metadata[dxbutton::localizationType] = {
+            {"parent", "cc.Component"}, {"disallowMultiple", true},
+            {"fields", ordered_json::array({
+                {{"name", "tablePath"}, {"label", "字符串表"}, {"type", "String"}, {"default", ""}},
+                {{"name", "key"}, {"label", "词条 ID"}, {"type", "String"}, {"default", ""}}
+            })}
+        };
+        return metadata;
+    }();
     return data;
 }
 Property fromJson(const ordered_json& j) {
@@ -309,14 +319,23 @@ bool isAssignable(const std::string& actual, const std::string& expected) {
     }
     return false;
 }
-const std::vector<ComponentChoice>& componentCatalog() {
+const std::vector<ComponentChoice>& componentCatalog(bool dxProject) {
     static const auto choices = [] {
         std::vector<ComponentChoice> out;
         for (const auto& entry : ordered_json::parse(kInspectorComponentsJson))
             out.push_back({entry.at("type"), entry.at("name"), entry.at("category"), entry.at("defaults")});
         return out;
     }();
-    return choices;
+    if (!dxProject) return choices;
+    static const auto dxChoices = [] {
+        auto out = choices;
+        const auto position = std::find_if(out.begin(), out.end(), [](const ComponentChoice& choice) {
+            return choice.type == "cc.LuaBind";
+        });
+        out.insert(position, {dxbutton::localizationType, "Localization 多语言", "Lua组件", {{"tablePath", ""}, {"key", ""}}});
+        return out;
+    }();
+    return dxChoices;
 }
 namespace {
 std::string inheritedComponentField(std::string type, const char* field) {
@@ -346,7 +365,11 @@ std::string prepareComponents(const EditDocument& document, const ordered_json& 
     };
     std::set<std::string> visiting;
     std::function<std::string(const std::string&)> append = [&](const std::string& type) -> std::string {
-        const auto& catalog = componentCatalog();
+        if (type == dxbutton::localizationType) {
+            if (!document.isDxProject()) return "仅 DX 支持多语言绑定";
+            if (!copied && !has("cc.Label") && !has("cc.RichText")) return "需要同节点的 Label 或 RichText";
+        }
+        const auto& catalog = componentCatalog(type == dxbutton::localizationType);
         const auto choice = std::find_if(catalog.begin(), catalog.end(), [&](const ComponentChoice& c) { return c.type == type; });
         if (choice == catalog.end() && !(copied && type == requested)) return "不支持添加组件：" + type;
         if (!visiting.insert(type).second) return "组件依赖存在循环：" + type;
@@ -575,6 +598,8 @@ ComponentPasteResult prepareComponentPaste(const EditDocument& document, int nod
         if (source == entry.objects.end() || objectType(source->second) != entry.type ||
             entry.type.empty() || !finite(source->second)) item.error = "复制数据无效";
         else if (!types.insert(entry.type).second) item.error = "每种组件类型只能选择一条";
+        else if (entry.type == dxbutton::localizationType && !document.isDxProject())
+            item.error = "仅 DX 支持多语言绑定";
         if (item.error.empty()) {
             for (int id : compIds(next, nodeId)) if (objectType(next[id]) == entry.type) { item.targetId = id; break; }
             const bool present = item.targetId >= 0;
@@ -646,6 +671,20 @@ ComponentPasteResult prepareComponentPaste(const EditDocument& document, int nod
         }
     }
     result.removedObjects = retireInternalObjects(next, retired);
+    if (!dxbutton::hasTextComponent(next, nodeId) && std::any_of(result.items.begin(), result.items.end(), [](const auto& item) {
+        return item.targetId >= 0 && item.type == dxbutton::localizationType;
+    })) {
+        result.error = "需要同节点的 Label 或 RichText";
+        return result;
+    }
+    const bool changesBindings = std::any_of(result.items.begin(), result.items.end(), [&](const auto& item) {
+        if (item.targetId < 0 || !dxbutton::usesStringBinding(item.type)) return false;
+        const auto previous = document.validObject(item.targetId) ?
+            dxbutton::activeStringTable(document.doc.arr[item.targetId]) : std::string{};
+        const auto current = dxbutton::activeStringTable(next[item.targetId]);
+        return !current.empty() && current != previous;
+    });
+    if (changesBindings && document.isDxProject()) result.error = dxbutton::tableLimit(next);
     return result;
 }
 } // namespace
@@ -945,6 +984,16 @@ NodePasteResult EditDocument::pasteNodeSnapshotsAt(int parentId, const std::vect
             result.roots.push_back(pastedRoot);
         }
         if (!validateNodeGraph(next, result.error)) { result.roots.clear(); return result; }
+        if (isDxProject()) {
+            const auto first = next.begin() + doc.arr.size();
+            const bool copiesBindings = std::any_of(first, next.end(), [](const auto& object) {
+                return !dxbutton::activeStringTable(object).empty();
+            });
+            if (copiesBindings) {
+                result.error = dxbutton::tableLimit(next);
+                if (!result.error.empty()) { result.roots.clear(); return result; }
+            }
+        }
         doc.arr = std::move(next); dirtyAll = true; updateDirty();
     } catch (const std::exception& e) { result.error = e.what(); result.roots.clear(); }
     return result;
@@ -1296,6 +1345,16 @@ ComponentRemoval EditDocument::inspectRemoveComponent(int nodeId, int componentI
     while (changed) {
         changed = false;
         for (int id : components) if (!removed.count(id)) {
+            if (objectType(doc.arr[id]) == dxbutton::localizationType) {
+                if (dxbutton::hasTextComponent(doc.arr, nodeId)) {
+                    const bool hasRemainingText = std::any_of(components.begin(), components.end(), [&](int candidate) {
+                        const auto type = objectType(doc.arr[candidate]);
+                        return !removed.count(candidate) && (type == "cc.Label" || type == "cc.RichText");
+                    });
+                    if (!hasRemainingText) { removed.insert(id); changed = true; }
+                }
+                continue;
+            }
             const auto required = inheritedComponentField(objectType(doc.arr[id]), "requireComponent");
             if (required.empty()) continue;
             bool removedProvider = false, available = false;
@@ -1363,6 +1422,7 @@ ordered_json propertyValue(const ordered_json& o, const Property& p) {
 std::vector<Property> properties(const ordered_json& o, PropertyList list, bool dxProject) {
     std::vector<Property> out;
     const std::string t = objectType(o);
+    if (t == dxbutton::localizationType && !dxProject) return out;
     if (t == "cc.Node") {
         for (auto j : ordered_json::array({
             {{"name", "position"}, {"key", "@position"}, {"label", "Position"}},
@@ -1464,7 +1524,8 @@ Property propertyFor(const ordered_json& o, const std::string& key, bool dxProje
                  (dxbutton::hasHoverAnimation(type) && dxbutton::hoverAnimationField(key)))) ||
                  (isInternalField(key) && key != "_name" && key != "_enabled") ||
                  (!dxProject && key == kBackgroundBlurKey && type == kSpriteExtType) ||
-                 (!dxProject && type == kLabelExtType && isLabelSchemeField(key));
+                 (!dxProject && type == kLabelExtType && isLabelSchemeField(key)) ||
+                 (!dxProject && type == dxbutton::localizationType && (key == "tablePath" || key == "key"));
     applyExtraTooltip(objectType(o), p);
     return p;
 }
@@ -1593,13 +1654,15 @@ std::vector<Property> EditDocument::listProperties(int id, PropertyList list) co
     if (!validObject(id)) return {};
     const auto& object = doc.arr[id];
     const auto type = objectType(object);
-    return properties(object, list, (type == kSpriteExtType || type == kLabelExtType || dxbutton::hasHoverAnimation(type)) && isDxProject());
+    return properties(object, list, (type == kSpriteExtType || type == kLabelExtType ||
+        type == dxbutton::localizationType || dxbutton::hasHoverAnimation(type)) && isDxProject());
 }
 Property EditDocument::describeProperty(int id, const std::string& key) const {
     if (!validObject(id)) return {};
     const auto& object = doc.arr[id];
     const auto type = objectType(object);
-    return propertyFor(object, key, (type == kSpriteExtType || type == kLabelExtType || dxbutton::hasHoverAnimation(type)) && isDxProject());
+    return propertyFor(object, key, (type == kSpriteExtType || type == kLabelExtType ||
+        type == dxbutton::localizationType || dxbutton::hasHoverAnimation(type)) && isDxProject());
 }
 void EditDocument::setUntitledPrefabDirectory(const fs::path& dir) {
     untitledPrefabDirectory_ = dir;
@@ -1788,18 +1851,36 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
             if (!ancestor) return "Widget Target 必须是当前节点的祖先";
         }
     }
-    if (objectType(o) == "cc.Button" && isDxProject()) {
+    const auto type = objectType(o);
+    const bool localization = type == dxbutton::localizationType;
+    const bool tips = type == "cc.Button" || type == "cc.Toggle";
+    if ((localization || tips) && (property.name == "_enabled" ||
+        (localization && (property.name == "tablePath" || property.name == "key")) ||
+        (tips && (property.name == "buttonTipsEnabled" || property.name == "buttonTipsTable" ||
+                  property.name == "buttonTipsKey"))) && isDxProject()) {
+        auto proposed = o;
+        proposed[property.name] = v;
+        if ((localization && property.name == "tablePath") || (tips && property.name == "buttonTipsTable")) {
+            const auto value = pr::strOr(v, "");
+            const auto table = localization ? value : dxbutton::trim(value);
+            if (!table.empty() && !pr::isDxStringTable(table)) return "无效的 DX 字符串表";
+        }
+        const auto table = dxbutton::activeStringTable(proposed);
+        if (!table.empty()) {
+            if (localization && !dxbutton::hasTextComponent(doc.arr, nodeOfComponent(doc.arr, id)))
+                return "需要同节点的 Label 或 RichText";
+            if (table != dxbutton::activeStringTable(o)) {
+                const auto message = dxbutton::tableLimit(doc.arr, id, table);
+                if (!message.empty()) return message;
+            }
+        }
+    }
+    if (type == "cc.Button" && isDxProject()) {
         if (property.name == "buttonHitPolygon" && !v.get_ref<const std::string&>().empty()) {
             try {
                 const auto normalized = polygon::storage(polygon::read(v.get_ref<const std::string&>()));
                 if (normalized != v) return setProperty(id,property,normalized);
             } catch (const std::exception& ex) { return ex.what(); }
-        }
-        if ((property.name == "buttonTipsEnabled" && v == true) ||
-            (property.name == "buttonTipsTable" && o.value("buttonTipsEnabled",false))) {
-            const auto table = property.name == "buttonTipsTable" ? v.get<std::string>() : o.value("buttonTipsTable","");
-            const auto message = dxbutton::tableLimit(doc.arr,id,table);
-            if (!message.empty()) return message;
         }
         if ((dxbutton::effectField(property.name) && !v.is_null()) || (property.name == "buttonSFXEnabled" && v == true)) {
             for (const auto& s : dxbutton::states) {
@@ -1923,6 +2004,31 @@ std::string EditDocument::setTextDuringEdit(int id, const std::string& pointer, 
     HistoryTransaction transaction(*this, session);
     return set(id, pointer, value);
 }
+std::string EditDocument::setDxStringBinding(int id, const std::string& table, const std::string& key) {
+    if (!isDxProject() || !validObject(id)) return "需要有效的 DX 多语言绑定组件";
+    const auto type = objectType(doc.arr[id]);
+    if (!dxbutton::usesStringBinding(type)) return "组件不支持多语言词条";
+    if (table.empty() != key.empty()) return "需要同时选择字符串表和词条";
+    if (!table.empty() && !pr::isDxStringTable(table)) return "无效的 DX 字符串表";
+
+    const bool localization = type == dxbutton::localizationType;
+    if (localization && !table.empty()) {
+        const int node = nodeOfComponent(doc.arr, id);
+        if (!dxbutton::hasTextComponent(doc.arr, node)) return "需要同节点的 Label 或 RichText";
+        if (dxbutton::component(doc.arr, node, "cc.ClearFlag") >= 0) return "ClearFlag 节点无法绑定词条";
+    }
+
+    const auto* tableProperty = localization ? "/tablePath" : "/buttonTipsTable";
+    const auto* keyProperty = localization ? "/key" : "/buttonTipsKey";
+    if (value(id, tableProperty) == table && value(id, keyProperty) == key) return {};
+    return applyAtomic([&](EditDocument& next) {
+        auto message = next.set(id, keyProperty, "");
+        if (message.empty()) message = next.set(id, tableProperty, table);
+        if (message.empty() && !key.empty()) message = next.set(id, keyProperty, key);
+        return message;
+    });
+}
+
 std::string EditDocument::set(int id, const std::string& pointer, const ordered_json& v) {
     if (!validObject(id)) return "属性对象不存在";
     if (!finite(v)) return "数值必须是有限数";

@@ -26,12 +26,6 @@ bool endsWith(const std::string& s, const std::string& suffix) {
         && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
-// renderer._first_non_none(data, "_N$string", "_string", default="") or ""
-std::string stringOf(const ordered_json& data) {
-    const ordered_json& v = firstNonNull(data, "_N$string", "_string");
-    return v.is_null() ? std::string() : strOr(v, "");
-}
-
 // renderer.prepare_text_layout 的字体缺失提示：只看本节点自己的组件（树遍历由调用方递归提供）
 void reportMissingFonts(Node* node, const AssetIndex& index, TextRefresh& refresh) {
     Comp* comps[2] = {node->label(), node->richText()};
@@ -71,7 +65,7 @@ bool measureLabelSize(Node* node, const AssetIndex& index, TextRefresh& refresh,
                                      static_cast<const void*>(outline != nullptr ? outline->data : nullptr),
                                      static_cast<const void*>(shadow != nullptr ? shadow->data : nullptr),
                                      static_cast<const void*>(node->labelFontScheme.get()),
-                                     node->width, node->height);
+                                     node->localizedTextFor(*label), node->width, node->height);
     auto cached = refresh.labelMeasureCache.find(key);
     if (cached != refresh.labelMeasureCache.end()) {
         out = cached->second.first;
@@ -79,7 +73,8 @@ bool measureLabelSize(Node* node, const AssetIndex& index, TextRefresh& refresh,
         return out.measured;
     }
     const std::string fontFile = node->previewFontFile.empty()
-        ? textComponentFontFile(label->json(), index, /*labelMode=*/true) : node->previewFontFile;
+        ? textComponentFontFile(label->json(), index, true, node->localizedTextFor(*label))
+        : node->previewFontFile;
     const FontHandle& handle = acquireFont(fontFile);
     if (handle.tables == nullptr) {
         Diagnostic d("warning", "font-unavailable", "text-measure",
@@ -95,7 +90,7 @@ bool measureLabelSize(Node* node, const AssetIndex& index, TextRefresh& refresh,
     out = measureLabel(label->json(), outline != nullptr ? outline->json() : ordered_json(),
                        outline != nullptr, shadow != nullptr ? shadow->json() : ordered_json(),
                        shadow != nullptr, node->width, node->height, handle.tables,
-                       node->labelFontScheme.get());
+                       node->labelFontScheme.get(), node->localizedTextFor(*label));
     if (out.measured) {
         refresh.labelMeasureCache.emplace(key, std::make_pair(out, handle.file));
     }
@@ -108,8 +103,8 @@ bool measureRichTextLayout(Node* node, const AssetIndex& index, TextRefresh& ref
     Comp* rich = node->richText();
     if (rich == nullptr) return false;
     // 命中缓存：组件数据对象与节点颜色都不变 → 度量结果相同（成功路径无诊断）。
-    const auto key = std::make_tuple(static_cast<const void*>(rich->data), node->colorR,
-                                     node->colorG, node->colorB, node->colorA);
+    const auto key = std::make_tuple(static_cast<const void*>(rich->data), node->localizedTextFor(*rich),
+                                     node->colorR, node->colorG, node->colorB, node->colorA);
     auto cached = refresh.richMeasureCache.find(key);
     if (cached != refresh.richMeasureCache.end()) {
         out = cached->second;
@@ -117,7 +112,8 @@ bool measureRichTextLayout(Node* node, const AssetIndex& index, TextRefresh& ref
     }
     const ordered_json& data = rich->json();
     const std::string fontFile = node->previewFontFile.empty()
-        ? textComponentFontFile(data, index, /*labelMode=*/false) : node->previewFontFile;
+        ? textComponentFontFile(data, index, false, node->localizedTextFor(*rich))
+        : node->previewFontFile;
     const FontHandle& handle = acquireFont(fontFile);
     if (handle.tables == nullptr) {
         Diagnostic d("warning", "font-unavailable", "text-measure",
@@ -140,7 +136,7 @@ bool measureRichTextLayout(Node* node, const AssetIndex& index, TextRefresh& ref
     const int align = alignValue.is_null() ? 0 : static_cast<int>(numOr(alignValue, 0.0));
     const ordered_json& atlas = firstNonNull(data, "_N$imageAtlas", "_imageAtlas");
     const std::string atlasUuid = atlas.is_object() ? strOr(member(atlas, "__uuid__"), "") : "";
-    const std::string text = strOr(firstNonNull(data, "_N$string", "_string"), "");
+    const std::string text = node->effectiveText(*rich);
 
     RichStyle style;
     style.size = fontSize;
@@ -210,7 +206,7 @@ bool refreshBmFontSize(Node* node, const AssetIndex& index, TextRefresh& refresh
     if (!autoWidth && !autoHeight) return false;
 
     BmFontLayout layout;
-    if (!measureBmFontText(*font, stringOf(data), options, layout)) return false;
+    if (!measureBmFontText(*font, node->effectiveText(*label), options, layout)) return false;
     bool changed = false;
     const auto refreshAxis = [&](const char* axis, double& current, double measured) {
         const double nextValue = std::max(0.0, measured);
@@ -263,7 +259,7 @@ void prepareTextLayout(Node* root, const AssetIndex& index, TextRefresh& refresh
     Comp* label = root->label();
     if (label == nullptr) return;
 
-    const std::string text = stringOf(label->json());
+    const std::string text = root->effectiveText(*label);
     const int overflow = effectiveLabelOverflow(label->json());
     if (text.empty() && (overflow == 1 || overflow == 2)) return;
     if (endsWith(toLower(resolveLabelFontRefPath(*root, label->json(), index)), ".fnt")) {

@@ -63,13 +63,6 @@ int intField(const ordered_json& data, const char* key, int fallback) {
     return value.is_number() ? static_cast<int>(value.get<double>()) : fallback;
 }
 
-// renderer._first_non_none(data, keys..., default) 后取字符串
-std::string firstString(const ordered_json& data, const char* primary, const char* secondary,
-                        const std::string& fallback) {
-    const ordered_json& value = firstNonNull(data, primary, secondary);
-    return value.is_null() ? fallback : strOr(value, fallback);
-}
-
 int firstInt(const ordered_json& data, const char* primary, const char* secondary, int fallback) {
     const ordered_json& value = firstNonNull(data, primary, secondary);
     if (value.is_null()) return fallback;
@@ -810,8 +803,10 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
             // 复用已存 layout 时参考实现只调 _resolve_truetype_font_path（**不走**系统字体族
             // 回退）：系统字体的 Label 在这里会落到 _get_font 的默认链（本机是 msyh），
             // 于是"布局按 fontFamily 量、字形按默认链画"。这一点与重算分支不同，必须照抄。
-            fontFile = !node.previewFontFile.empty() ? node.previewFontFile : context.raster && context.raster->usesEngineCanvas()
-                ? node.labelFontFile : acquireFont(resolveTruetypeFontPath(data, *context.index)).file;
+            if (!node.previewFontFile.empty()) fontFile = node.previewFontFile;
+            else if (node.localizedTextFor(*labelComp) || (context.raster && context.raster->usesEngineCanvas()))
+                fontFile = node.labelFontFile;
+            else fontFile = acquireFont(resolveTruetypeFontPath(data, *context.index)).file;
         }
         // 探测扩展画布但不重排：同步平移像素笔位和绘制偏移，文档位置保持不变。
         LabelLayout expanded;
@@ -884,7 +879,7 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
     if (context.options.showText && labelComp != nullptr && !labelHandled &&
         ((verticalBmFont && sw > 0 && sh > 0) || (sw > 5 && sh > 5))) {
         const ordered_json& data = labelComp->json();
-        const std::string text = firstString(data, "_N$string", "_string", "");
+        const std::string text = node.effectiveText(*labelComp);
         if (!text.empty()) {
             const auto bmOptions = bmFontOptions(data, verticalBmFont ? node.width : sw,
                                                  verticalBmFont ? node.height : sh,
@@ -945,8 +940,13 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
             // 参考实现这里是 `loader = lambda size: _get_font(size, _resolve_font_path(data))`：
             // 解析不到文件时由 _get_font 落到默认字体链，所以必须过 acquireFont（直接用空路径
             // 会让 loadFontTables 失败并整图报错）
-            input.font.file =
-                acquireFont(node.previewFontFile.empty() ? resolveFontRefPath(richComp->json(), *context.index) : node.previewFontFile).file;
+            std::string fontFile = node.previewFontFile;
+            if (fontFile.empty()) {
+                if (const auto* localizedText = node.localizedTextFor(*richComp))
+                    fontFile = textComponentFontFile(richComp->json(), *context.index, false, localizedText);
+                else fontFile = resolveFontRefPath(richComp->json(), *context.index);
+            }
+            input.font.file = acquireFont(fontFile).file;
             input.font.systemFontFamily = node.previewFontFile.empty() ? paintSystemFontFamily(richComp->json(),true) : "";
             input.font.offsetY = node.previewFontOffsetY;
             input.textOpacity = 255.0;
@@ -1501,7 +1501,7 @@ void nodeScreenBounds(const Node& node, const Viewport& viewport, int& x0, int& 
     const auto options = bmFontOptions(label->json(), 0, 0, false);
     std::vector<BmFontDrawGlyph> glyphs;
     std::string error;
-    if (!layoutBmFontGlyphs(*font, firstString(label->json(), "_N$string", "_string", ""),
+    if (!layoutBmFontGlyphs(*font, node.effectiveText(*label),
                             0, 0, 0, 0, options, glyphs, error) || glyphs.empty()) return;
     int l = glyphs.front().x, r = l, t = glyphs.front().y, b = t;
     for (const auto& glyph : glyphs) {
@@ -1604,7 +1604,7 @@ bool probeNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
         if(endsWithLower(path,".fnt")) {
             const auto font=loadBmFont(path, &atlas);
             if(!font||font->chars.empty()||font->pages.empty()){out.reason="missing_resource";return false;}
-            const auto text=firstString(label->json(),"_N$string","_string","");
+            const auto text=node.effectiveText(*label);
             double maxAdvance=font->fontSize;
             for(const auto& ch:font->chars)maxAdvance=std::max(maxAdvance,double(std::abs(ch.second.xadvance)+ch.second.width+std::abs(ch.second.xoffset)));
             extent=std::max(extent,(text.size()+2)*maxAdvance*std::max(1.,firstNumber(label->json(),"_fontSize","_N$fontSize",26.)/std::max(1,font->fontSize)));
@@ -1771,7 +1771,7 @@ bool renderLocalText(Node& source, const AssetIndex& index, AtlasCache& atlas,
             const auto options = bmFontOptions(label->json(), vertical ? node.width : sw,
                                                vertical ? node.height : sh, context.options.probeUnclippedText);
             std::vector<BmFontDrawGlyph> glyphs;
-            if (!layoutBmFontGlyphs(*font, firstString(label->json(), "_N$string", "_string", ""),
+            if (!layoutBmFontGlyphs(*font, node.effectiveText(*label),
                                    sx, sy, sw, sh, options, glyphs, err)) return false;
             double l = 0, t = 0, r = original.imgW, b = original.imgH;
             const auto [padX, padY] = bmFontGlyphPadding(
