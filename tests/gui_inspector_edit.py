@@ -892,7 +892,44 @@ def run_panel_tests(args):
     print("All node panel scenarios passed; screenshots and reports:", OUT)
 
 
+def check_widget_scrollbar_layout(exe):
+    data = widget_fixture(9)
+    data[8]["_components"] = [ref(3)]
+    data[3]["_target"] = ref(6)
+    width = 1400
+    setup = [{"frame": 2, "op": "viewport-size", "width": width, "height": 1000}]
+    setup += click(6, "inspector-toggle") + [
+        {"frame": 10, "op": "inspector-panel", "width": 280},
+        {"frame": 10, "op": "inspect", "id": 8},
+    ]
+    name = "widget_scrollbar_baseline"
+    baseline, _, _ = run(exe, name, setup, inspect=None, data=data)
+    assert baseline["inspectorDocked"] and baseline["selected"] == 8
+    controls = baseline["controls"]
+    bottom = controls["component-add"][3]
+    viewport_bottom = controls["inspector-content"][3]
+    assert bottom < viewport_bottom
+    with Image.open(OUT / (name + ".png")) as shot:
+        fitting_height = round(shot.height - viewport_bottom + bottom)
+
+    # Leave a short overflow. The old layout shrank the Widget diagram by the
+    # scrollbar width on alternating frames, fitting it again and hiding the bar.
+    actions = setup + [
+        {"frame": 20, "op": "viewport-size", "width": width, "height": fitting_height - 6},
+        *[{"frame": frame, "op": "reference-checkpoint"} for frame in range(25, 31)],
+        {"frame": 32, "op": "scroll", "y": 100},
+    ]
+    result, before, after = run(exe, "widget_scrollbar_layout_stable", actions, inspect=None, data=data, frames=38)
+    samples = [event["controls"] for event in result["events"] if event["op"] == "reference-checkpoint"]
+    assert len(samples) == 6
+    for key in ("3:widget-diagram", "3:widget-panel", "component-add"):
+        assert all(sample[key] == samples[0][key] for sample in samples), (key, [sample[key] for sample in samples])
+    assert result["inspectorScroll"] > 0
+    assert before == after and not result["dirty"]
+
+
 def run_widget_tests(args):
+    check_widget_scrollbar_layout(args.exe)
     widget_scroll = [{"frame": 2, "op": "scroll", "y": 500}]
     idle, before, after = run(args.exe, "widget_idle", widget_scroll, inspect=8, data=widget_fixture())
     assert not idle["dirty"] and before == after

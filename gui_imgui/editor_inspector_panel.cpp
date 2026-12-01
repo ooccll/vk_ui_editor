@@ -135,7 +135,8 @@ void drawInspectorContents(Application& app, WorkspaceState& st) {
         ImGui::SetNextWindowScroll(ImVec2(0, st.panels.inspectorScrollY));
         st.panels.restoreInspectorScroll = false;
     }
-    ImGui::BeginChild("##inspector", ImVec2(0, 0));
+    // Reserve the scrollbar width so width-dependent controls keep a stable height at the overflow threshold.
+    ImGui::BeginChild("##inspector", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_AlwaysVerticalScrollbar);
     if (st.automation.inspectorScrollRequest >= 0) {
         ImGui::SetScrollY(st.automation.inspectorScrollRequest); st.automation.inspectorScrollRequest = -1;
     }
