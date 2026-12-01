@@ -6,6 +6,7 @@
 // context（none/ancestors/related）。无 select 时只返回计数摘要——但要全体节点时
 // 必须显式给出选择范围；工具不替调用方挑"重要"节点、不排序、不评分。
 #include "asset_index.h"
+#include "dx_widget.h"
 #include "font_resolve.h"
 #include "json_util.h"
 #include "layout_trace.h"
@@ -891,6 +892,7 @@ int cmdQuery(const Args& a) {
 
     std::map<int, ordered_json> declaredByIdx;
     if (traceNeeded) {
+        const bool dxProject = !pr::hdProjectRoot(prefabPath).empty();
         for (const auto& kv : tree.byIdx) {
             pr::Node* node = kv.second;
             ordered_json d = ordered_json::object();
@@ -922,6 +924,13 @@ int cmdQuery(const Args& a) {
                     margins[key] = it != wd.end() ? *it : ordered_json();
                 }
                 d["widgetMargins"] = margins;
+                if (dxProject) {
+                    for (const char* key : {pr::dxwidget::target, pr::dxwidget::width, pr::dxwidget::height,
+                                            pr::dxwidget::widthOffset, pr::dxwidget::heightOffset}) {
+                        const auto field = wd.find(key);
+                        if (field != wd.end()) d[key] = *field;
+                    }
+                }
             }
             declaredByIdx[node->idx] = std::move(d);
         }

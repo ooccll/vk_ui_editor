@@ -1,6 +1,7 @@
 #pragma once
 // layout_world.h — 世界变换与 Widget 对齐（对应参考实现的 layout_engine.py）
 #include "prefab_tree.h"
+#include "diagnostics.h"
 
 namespace pr {
 
@@ -41,7 +42,6 @@ double resolveWidgetOffset(double rawValue, bool isAbs, double targetSpan);
 
 // 单个节点的 Widget 对齐；无 cc.Widget 或无法对齐时返回 false
 bool applyWidgetToNode(Node* node, const Bounds& target);
-bool alignWidgetInParentSpace(Node* node, Node* target);
 
 void layoutChildren(Node* parent, bool applyWidgets);
 
@@ -64,12 +64,16 @@ void translateTree(Node* root, double dx, double dy);
 // 不能在第 2 条改用「根节点自身包围盒」居中：根节点若带 cc.Widget 的 left/right/top/bottom，
 // applyWidgetToNode 会把它贴到画布边上，把居中结果覆盖掉。
 // （列为参考口径的 CLI / 对拍路径保持 false，仅 GUI 预览打开。）
-void computeLayout(Node* root, double canvasW, double canvasH, bool cocosCanvas,
-                   const std::function<void(Node*)>& textMeasure, bool centerContentByBounds = false,
-                   const PreviewPlacement* placement = nullptr);
+Bounds computeLayout(Node* root, double canvasW, double canvasH, bool cocosCanvas,
+                     const std::function<void(Node*)>& textMeasure, bool centerContentByBounds = false,
+                     const PreviewPlacement* placement = nullptr, bool dxProject = false,
+                     std::vector<Diagnostic>* diagnostics = nullptr,
+                     const std::function<void()>& finishGeometry = {});
 void refreshWorldBounds(Node* root);
+void refreshDxWidgetSizeAnchors(Node* root, const Bounds& canvas);
 
 // 对应 layout_engine.layout_dynamic_root：把注入的动态子控件根挂到宿主节点下并布局
-void layoutDynamicRoot(Node* root, Node* parent, const std::function<void(Node*)>& textMeasure);
+void layoutDynamicRoot(Node* root, Node* parent, const std::function<void(Node*)>& textMeasure,
+                       bool dxProject = false, const std::function<void()>& finishGeometry = {});
 
 } // namespace pr

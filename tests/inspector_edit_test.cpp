@@ -162,6 +162,54 @@ void backgroundBlurChecks(const fs::path& folder) {
             "only newly added DX SpriteExt instances serialize the default");
     }
 }
+void widgetSizeFollowChecks(const fs::path& folder) {
+    constexpr const char* target = "/sizeAnchorTarget";
+    constexpr const char* height = "/sizeAnchorHeight";
+    constexpr const char* offset = "/sizeAnchorHeightOffset";
+    const auto dx = folder / "project_hd";
+    const auto vk = folder / "project";
+    const auto dxFile = dx / "WidgetSize.prefab";
+    const auto vkFile = vk / "WidgetSize.prefab";
+    const auto data = fixture();
+    constexpr int widget = 3;
+    std::string error;
+    EditDocument doc;
+    check(writeFileBin(dxFile, dumpPrefab(data), error) && doc.load(dxFile).empty(), "load DX Widget with omitted size fields");
+    check(doc.describeProperty(widget, "sizeAnchorTarget").type == "cc.Node" &&
+          doc.describeProperty(widget, "sizeAnchorHeight").fallback == false &&
+          doc.describeProperty(widget, "sizeAnchorHeightOffset").fallback == 0,
+          "legacy Widget exposes Creator's typed size-follow defaults");
+    auto detached = nodeTemplate("Detached", -1, 0);
+    detached["_parent"] = nullptr;
+    const int detachedId = int(doc.doc.arr.size());
+    doc.doc.arr.push_back(detached);
+    const auto before = doc.doc.arr;
+    const auto revision = doc.revision;
+    check(!doc.set(widget, target, mkRef(1)).empty() && !doc.set(widget, target, mkRef(2)).empty() &&
+          !doc.set(widget, target, mkRef(detachedId)).empty() && !doc.set(widget, height, 1).empty() &&
+          !doc.set(widget, offset, "20").empty() && doc.doc.arr == before && doc.revision == revision,
+          "reject own node, component, disconnected node and invalid field types without editing the document");
+    doc.doc.arr.erase(detachedId);
+    check(doc.set(widget, target, mkRef(6)).empty() && doc.set(widget, height, true).empty() &&
+          doc.set(widget, offset, -12.5).empty() && doc.undo() && doc.value(widget, offset).is_null() &&
+          doc.redo() && doc.save().empty() && doc.load(dxFile).empty() &&
+          doc.value(widget, target) == mkRef(6) && doc.value(widget, height) == true && doc.value(widget, offset) == -12.5,
+          "negative fractional increment and valid child target survive editing, undo, redo and reload");
+    auto saved = doc.doc.arr;
+    check(writeFileBin(vkFile, dumpPrefab(saved), error) && doc.load(vkFile).empty() &&
+          doc.describeProperty(widget, "sizeAnchorTarget").readOnly && !doc.set(widget, target, nullptr).empty() &&
+          !doc.set(widget, height, false).empty() && doc.doc.arr == saved,
+          "VK protects DX size fields while preserving serialized values");
+    for (const auto& project : {dx, vk}) {
+        doc.createEmpty(project);
+        int id = -1;
+        check(doc.addComponent(1, "cc.Widget", &id).empty() &&
+              (project == dx ? doc.value(id, height) == false && doc.value(id, offset) == 0
+                             : !doc.doc.arr[id].contains("sizeAnchorHeight")),
+              "Widget creation adds size defaults in DX only");
+    }
+}
+
 void buttonTargetDragChecks(const fs::path& folder) {
     constexpr const char* dragType = "cc.ButtonTargetDrag";
     EditDocument d;
@@ -661,6 +709,7 @@ int main() {
         const fs::path folder = u8path("tests/out/inspector_model");
         fs::create_directories(folder);
         backgroundBlurChecks(folder);
+        widgetSizeFollowChecks(folder);
         buttonTargetDragChecks(folder);
         editorPrefabNoteChecks(folder);
         canvasCreationChecks(folder);

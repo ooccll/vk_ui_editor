@@ -4,6 +4,7 @@
 #include "dx_button_tips.h"
 #include "dx_button_polygon.h"
 #include "dx_editor_components.h"
+#include "dx_widget.h"
 #include "inspector_schema_data.h"
 #include "inspector_order_data.h"
 #include "cocos_clipboard.h"
@@ -149,6 +150,17 @@ Property fromJson(const ordered_json& j) {
     if (j.contains("max")) p.max = j["max"].get<double>();
     if (!p.integer && p.min == 0 && p.max == 1) p.wheelStep = 0.1;
     return p;
+}
+const std::vector<Property>& widgetSizeProperties() {
+    using namespace pr::dxwidget;
+    static const std::vector<Property> fields = {
+        fromJson({{"name", target}, {"label", "尺寸目标"}, {"type", "cc.Node"}, {"default", nullptr}}),
+        fromJson({{"name", width}, {"label", "跟随宽度"}, {"type", "Boolean"}, {"default", false}}),
+        fromJson({{"name", height}, {"label", "跟随高度"}, {"type", "Boolean"}, {"default", false}}),
+        fromJson({{"name", widthOffset}, {"label", "宽度增量"}, {"type", "Number"}, {"default", 0}}),
+        fromJson({{"name", heightOffset}, {"label", "高度增量"}, {"type", "Number"}, {"default", 0}})
+    };
+    return fields;
 }
 void applyExtraTooltip(std::string type, Property& p) {
     if (!p.tooltip.empty()) return;
@@ -355,6 +367,10 @@ const std::vector<ComponentChoice>& componentCatalog(bool dxProject) {
     if (!dxProject) return choices;
     static const auto dxChoices = [] {
         auto out = choices;
+        for (auto& choice : out) if (choice.type == "cc.Widget") {
+            for (const auto& field : widgetSizeProperties()) choice.defaults[field.key] = field.fallback;
+            break;
+        }
         const auto position = std::find_if(out.begin(), out.end(), [](const ComponentChoice& choice) {
             return choice.type == "cc.LuaBind";
         });
@@ -786,6 +802,11 @@ ComponentPasteResult prepareComponentPaste(const EditDocument& document, int nod
                     if (identity.contains(key)) copied[key] = identity[key]; else copied.erase(key);
                 }
                 if (copied.contains("_node")) copied["_node"] = mkRef(nodeId);
+                // A valid source target can become the owner when the Widget is pasted onto that node.
+                if (document.isDxProject() && item.type == "cc.Widget" && refId(pr::member(copied, pr::dxwidget::target)) == nodeId) {
+                    copied[pr::dxwidget::target] = nullptr;
+                    ++item.clearedReferences;
+                }
             }
             next[localIds.at(object.first)] = std::move(copied);
         }
@@ -1531,12 +1552,16 @@ ComponentRemoval EditDocument::removeComponent(int nodeId, int componentId) {
 }
 std::string storageKey(const ordered_json& object, const Property& p) {
     if (!p.key.empty() && p.key[0] == '@') return p.key;
+    if (pr::dxwidget::isSizeAnchorField(p.name) && objectType(object) == "cc.Widget") return p.key;
     for (const auto& k : std::vector<std::string>{p.key, "_" + p.name, "_N$" + p.name, p.name})
         if (object.contains(k)) return k;
     for (const auto& k : p.aliases) if (object.contains(k)) return k;
     return p.key;
 }
 ordered_json propertyValue(const ordered_json& o, const Property& p) {
+    if ((p.name == pr::dxwidget::width || p.name == pr::dxwidget::height) &&
+        p.type == "Boolean" && objectType(o) == "cc.Widget")
+        return pr::dxwidget::enabled(o, p.name.c_str());
     if (p.name == kAutoEtc && objectType(o) == kLabelType) return labelAutoEllipsisEnabled(o);
     if (p.name == kAutoTip && objectType(o) == kLabelType)
         return pr::firstNonNull(o, "_autoTip", "_N$autoTip", kAutoTip) == true;
@@ -1620,6 +1645,7 @@ std::vector<Property> properties(const ordered_json& o, PropertyList list, bool 
     if (t == "cc.Widget") used.insert("_alignFlags");
     for (auto it = o.begin(); it != o.end(); ++it) {
         if (used.count(it.key()) || isInternalField(it.key())) continue;
+        if (t == "cc.Widget" && pr::dxwidget::isSizeAnchorField(it.key())) continue;
         if (t == kSpriteExtType && it.key() == kBackgroundBlurKey) continue;
         if (t == kLabelExtType && isLabelSchemeField(it.key())) continue;
         if ((t == kLabelType || t == kLabelExtType) && isLabelOverflowOption(it.key())) continue;
@@ -1637,6 +1663,10 @@ std::vector<Property> properties(const ordered_json& o, PropertyList list, bool 
         out.push_back(std::move(p));
     }
     applyDisplayOrder(t, out, list);
+    if (dxProject && t == "cc.Widget") {
+        const auto& sizeFields = widgetSizeProperties();
+        out.insert(out.end(), sizeFields.begin(), sizeFields.end());
+    }
     if (dxProject && t == kLabelType && labelAutoEllipsisEnabled(o)) {
         const auto overflow = std::find_if(out.begin(), out.end(), [](const Property& field) {
             return field.name == "overflow";
@@ -1685,6 +1715,7 @@ Property propertyFor(const ordered_json& o, const std::string& key, bool dxProje
     if (o.contains(key)) p.fallback = o[key];
     const auto type = objectType(o);
     p.readOnly = (!dxProject && (dxcomponent::displayName(type) || (type == "cc.Button" && dxbutton::ownsField(key)) ||
+                 (type == "cc.Widget" && pr::dxwidget::isSizeAnchorField(key)) ||
                  (dxbutton::hasHoverAnimation(type) && dxbutton::hoverAnimationField(key)))) ||
                  (isInternalField(key) && key != "_name" && key != "_enabled") ||
                  (!dxProject && key == kBackgroundBlurKey && type == kSpriteExtType) ||
@@ -1694,6 +1725,13 @@ Property propertyFor(const ordered_json& o, const std::string& key, bool dxProje
                  (!dxProject && type == dxbutton::localizationType && (key == "tablePath" || key == "key"));
     applyExtraTooltip(objectType(o), p);
     return p;
+}
+std::string widgetSizeTargetError(const ordered_json& objects, int widget, int target) {
+    const int owner = nodeOfComponent(objects, widget);
+    if (owner == target) return "尺寸目标不能是当前节点";
+    if (!nodeBelongsToPrefab(objects, owner) || !nodeBelongsToPrefab(objects, target))
+        return "尺寸目标必须是同一预制内的节点";
+    return {};
 }
 bool labelAutoEllipsisEnabled(const ordered_json& label) {
     return pr::firstNonNull(label, "_autoEtc", "_N$autoEtc", kAutoEtc) == true;
@@ -1949,6 +1987,11 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
     }
     const auto validation = validatePropertyValue(doc.arr[id], property, value);
     if (!validation.empty()) return validation;
+    const bool widgetSizeTarget = property.name == pr::dxwidget::target && objectType(doc.arr[id]) == "cc.Widget";
+    if (widgetSizeTarget && !value.is_null()) {
+        const auto message = widgetSizeTargetError(doc.arr, id, refId(value));
+        if (!message.empty()) return message;
+    }
     // Migrate the legacy text alongside the label edit, as Creator does on load.
     if (property.name == "placeholder" && objectType(doc.arr[id]) == "cc.EditBox" && value.is_string() &&
         doc.arr[id].contains("_N$placeholder") && doc.arr[id]["_N$placeholder"].is_string() &&
@@ -2009,9 +2052,11 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
         (!o.contains("_string") || o["_string"] != v || !o.contains("_N$string") || o["_N$string"] != v);
     if (before == v && !completeLabelString && dragPeer < 0) return "";
     const std::string k = storageKey(o, property);
-    if (before.is_boolean() && !v.is_boolean()) return "需要布尔值";
-    if (before.is_string() && !v.is_string()) return "需要字符串";
-    if (before.is_number() && !v.is_number()) return "需要数值";
+    if (!widgetSizeTarget) {
+        if (before.is_boolean() && !v.is_boolean()) return "需要布尔值";
+        if (before.is_string() && !v.is_string()) return "需要字符串";
+        if (before.is_number() && !v.is_number()) return "需要数值";
+    }
     if (!property.array && !property.type.empty() && property.enums.is_null() && !v.is_null()) {
         if (isAssetType(property.type) && (!v.is_object() || !v.contains("__uuid__") || !v["__uuid__"].is_string() || v["__uuid__"].get<std::string>().empty()))
             return "需要资源引用";

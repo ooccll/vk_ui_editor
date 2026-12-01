@@ -1,5 +1,6 @@
 #include "animation_clip.h"
 
+#include "dx_widget.h"
 #include "json_util.h"
 #include "layout_world.h"
 #include "prefab_tree.h"
@@ -486,7 +487,8 @@ bool applyAnimationClip(ordered_json& prefab, const ordered_json& clip,
 }
 
 bool applyAnimationOverrides(PrefabTree& tree, const AnimationApplyReport& report,
-                             std::string& err) {
+                             std::string& err, const Bounds* dxWidgetCanvas) {
+    bool widgetSizesChanged = false;
     for (const AnimationApplyReport::Override& override : report.overrides) {
         auto nodeIt = tree.byIdx.find(override.nodeId);
         if (nodeIt == tree.byIdx.end() || nodeIt->second == nullptr) {
@@ -512,11 +514,23 @@ bool applyAnimationOverrides(PrefabTree& tree, const AnimationApplyReport& repor
                 err = "动画后置应用不支持组件属性: " + override.property;
                 return false;
             }
+            widgetSizesChanged |= component->type == "cc.Widget" &&
+                dxwidget::isSizeAnchorField(override.property);
         } else {
             applyNodeOverride(*node, override.property, override.value);
+            widgetSizesChanged |= override.property == "contentSize";
         }
     }
     if (!report.overrides.empty() && tree.root != nullptr) {
+        if (dxWidgetCanvas && widgetSizesChanged) {
+            refreshDxWidgetSizeAnchors(tree.root, *dxWidgetCanvas);
+            // Widget 重新定位后仍保留动画显式驱动的位置、缩放和锚点等属性。
+            for (const auto& override : report.overrides) {
+                if (override.componentId < 0 && override.property != "contentSize") {
+                    applyNodeOverride(*tree.byIdx.at(override.nodeId), override.property, override.value);
+                }
+            }
+        }
         refreshWorldBounds(tree.root);
     }
     return true;

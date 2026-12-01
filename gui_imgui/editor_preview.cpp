@@ -459,6 +459,7 @@ struct PreviewRenderFrame {
     uint64_t keepPendingToken = 0;
     int keepTreeVisibleFrames = 0;
     pr::PipelineOptions po;
+    pr::Bounds widgetCanvas;
     std::vector<pr::Diagnostic> layoutDiagnostics;
     std::vector<pr::DxLocalizationDependency> dxLocalizationDependencies;
     std::shared_ptr<const pr::AssetIndex> indexRef;
@@ -595,6 +596,7 @@ bool preparePreviewLayout(Application& app, WorkspaceState& st, PreviewRenderFra
     frame.po.dxLocale = st.preview.dxLocale;
     frame.po.dxLocalizationDependencies = &frame.dxLocalizationDependencies;
     if (st.hdProject) frame.po.diagnostics = &frame.layoutDiagnostics;
+    if (st.hdProject && frame.animationOverridesReady) frame.po.widgetCanvas = &frame.widgetCanvas;
     frame.po.hiddenPreviewNodes = st.selection.hiddenNodes;
     frame.po.forcedVisiblePreviewNodes = st.selection.forcedVisibleNodes;
     if (!resolveGameFont(app.gameFont, frame.abs, frame.po.previewFont, frame.err)) {
@@ -642,6 +644,8 @@ bool preparePreviewLayout(Application& app, WorkspaceState& st, PreviewRenderFra
             st.canvas.movePlacement.x = frame.moveRootX - frame.tree->root->worldAnchorX;
             st.canvas.movePlacement.y = frame.moveRootY - frame.tree->root->worldAnchorY;
             pr::translateTree(frame.tree->root, st.canvas.movePlacement.x, st.canvas.movePlacement.y);
+            frame.widgetCanvas.left += st.canvas.movePlacement.x;
+            frame.widgetCanvas.bottom += st.canvas.movePlacement.y;
             st.canvas.movePlacementReady = true;
             st.canvas.movePlacementPath = frame.abs;
         } else {
@@ -654,7 +658,8 @@ bool preparePreviewLayout(Application& app, WorkspaceState& st, PreviewRenderFra
             {"kind","animation"},{"tracked",false},{"nodeId",o.nodeId},{"componentId",o.componentId},
             {"property",o.property},{"clip",st.playback.animationRef},{"time",st.playback.animationNodeTimes[st.playback.animationNode]}});
         std::string animationError;
-        if (!pr::applyAnimationOverrides((*frame.tree), frame.animationReport, animationError)) {
+        if (!pr::applyAnimationOverrides((*frame.tree), frame.animationReport, animationError,
+                                         frame.po.widgetCanvas)) {
             st.playback.animationError = animationError;
             logLine(st, "[AnimationClip] " + animationError);
             return false;

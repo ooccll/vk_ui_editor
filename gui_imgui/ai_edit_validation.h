@@ -1,6 +1,7 @@
 #pragma once
 #include "prefab_edit.h"
 #include "ai_property_info.h"
+#include "dx_widget.h"
 #include <algorithm>
 #include <map>
 #include <set>
@@ -25,8 +26,8 @@ inline int component(const inspector::EditDocument& d, int node, const char* typ
         return enabled(d.doc.arr[id]) ? id : -1;
     return -1;
 }
-inline ordered_json parameter(const ordered_json& o, const char* name) {
-    const auto p = inspector::propertyFor(o, name);
+inline ordered_json parameter(const ordered_json& o, const char* name, bool dxProject = false) {
+    const auto p = inspector::propertyFor(o, name, dxProject);
     return {{"path", "/" + inspector::storageKey(o,p)}, {"value", inspector::propertyValue(o,p)}};
 }
 inline int layoutType(const ordered_json& o) {
@@ -49,8 +50,10 @@ inline ordered_json positionControl(const inspector::EditDocument& d, int object
         {"note","描述配置中的局部坐标约束；隐藏后重新激活仍会生效。祖先整体移动不等于接管本节点局部坐标；动画/Lua 运行时影响需另外查证。"}};
     auto add = [&](const char* axis, ordered_json control) { out[axis]["directEditable"] = false; out[axis]["controllers"].push_back(std::move(control)); };
     const int widget = component(d,node,"cc.Widget");
+    const bool dxProject = widget >= 0 && d.isDxProject();
+    const int alignFlags = widget >= 0 ? pr::widgetPositionAlignFlags(d.doc.arr[widget], dxProject) : 0;
     if (widget >= 0) {
-        const auto& o = d.doc.arr[widget]; const int flags = o.value("_alignFlags",0);
+        const auto& o = d.doc.arr[widget];
         const char* keys[] = {"left","right","horizontalCenter","bottom","top","verticalCenter"};
         const char* units[] = {"isAbsLeft","isAbsRight","isAbsHorizontalCenter","isAbsBottom","isAbsTop","isAbsVerticalCenter"};
         const int masks[] = {8,32,16,4,1,2};
@@ -58,7 +61,7 @@ inline ordered_json positionControl(const inspector::EditDocument& d, int object
             auto c = ordered_json{{"kind","Widget"},{"object",ref(d,widget)},{"node",ref(d,node)},
                 {"parameters",ordered_json::array()},{"target",parameter(o,"target")},
                 {"hint","修改启用的边距/居中偏移，保留原对齐方式和 px/百分比单位"}};
-            for (int i=axis*3; i<axis*3+3; ++i) if (flags & masks[i]) {
+            for (int i=axis*3; i<axis*3+3; ++i) if (alignFlags & masks[i]) {
                 auto p=parameter(o,keys[i]); const auto unit=parameter(o,units[i]);
                 p["unit"] = unit["value"] == false ? "percentRatio" : "px"; p["unitProperty"]=unit;
                 c["parameters"].push_back(std::move(p));
@@ -80,19 +83,35 @@ inline ordered_json positionControl(const inspector::EditDocument& d, int object
     auto sizeController=[&](int id,const char* kind,std::initializer_list<const char*> keys,const char* hint) {
         const int sourceNode=owner(d,id);
         ordered_json c={{"kind",kind},{"object",ref(d,id)},{"node",sourceNode>=0?ref(d,sourceNode):ordered_json()},{"parameters",ordered_json::array()},{"hint",hint}};
-        for(const char* key:keys)c["parameters"].push_back(parameter(d.doc.arr[id],key));
+        for(const char* key:keys)c["parameters"].push_back(parameter(d.doc.arr[id],key,dxProject));
         return c;
     };
     if(widget>=0) {
-        const auto& o=d.doc.arr[widget];const int flags=o.value("_alignFlags",0);
-        for(int axis=0;axis<2;++axis)if((flags&(axis?5:40))==(axis?5:40)) {
+        const auto& o = d.doc.arr[widget];
+        const auto& sizeTarget = pr::member(o, pr::dxwidget::target);
+        const int targetId = refId(sizeTarget);
+        const bool validSizeTarget = dxProject && targetId >= 0 &&
+                                     inspector::widgetSizeTargetError(d.doc.arr,widget,targetId).empty();
+        for(int axis=0;axis<2;++axis) {
+            const char* dimension = axis ? "height" : "width";
+            const char* follow = axis ? pr::dxwidget::height : pr::dxwidget::width;
+            if (validSizeTarget && pr::dxwidget::enabled(o,follow)) {
+                const char* offset = axis ? pr::dxwidget::heightOffset : pr::dxwidget::widthOffset;
+                auto c = sizeController(widget,"Widget",{pr::dxwidget::target,follow,offset},
+                    "尺寸取目标节点的内容尺寸加本轴增量，下限为 0");
+                c["target"] = ref(d,targetId);
+                add(dimension,std::move(c));
+                continue;
+            }
+            const int bothEdges = axis ? 5 : 40;
+            if ((alignFlags & bothEdges) != bothEdges) continue;
             auto c=sizeController(widget,"Widget",{"_alignFlags","target"},"尺寸由双边挂靠计算，调整两边边距及目标，保留 px/百分比单位");
             const char* sides[][2]={{"left","right"},{"top","bottom"}};
             for(const char* key:sides[axis]) {
                 auto p=parameter(o,key);const auto unit=parameter(o,(std::string("isAbs")+(key[0]=='l'?"Left":key[0]=='r'?"Right":key[0]=='t'?"Top":"Bottom")).c_str());
                 p["unit"]=unit["value"]==false?"percentRatio":"px";p["unitProperty"]=unit;c["parameters"].push_back(std::move(p));
             }
-            add(axis?"height":"width",std::move(c));
+            add(dimension,std::move(c));
         }
     }
     for(const auto site:{std::pair<int,bool>{layout,false},std::pair<int,bool>{component(d,node,"cc.Layout"),true}})if(site.first>=0) {

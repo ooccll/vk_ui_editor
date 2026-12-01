@@ -11,6 +11,7 @@ namespace pr {
 
 class AtlasCache;
 struct PreviewPlacement;
+struct Bounds;
 
 struct PipelineOptions {
     double canvasW = 1600.0;
@@ -27,6 +28,8 @@ struct PipelineOptions {
     std::set<int> hiddenPreviewNodes;
     std::set<int> forcedVisiblePreviewNodes;
     const PreviewPlacement* previewPlacement = nullptr;
+    // 预览摆放后的画布，供动画叠加后的 Widget 尺寸刷新使用。
+    Bounds* widgetCanvas = nullptr;
     // 结构化诊断（字体无法解析/无法度量等），不进入对拍状态 JSON
     std::vector<Diagnostic>* diagnostics = nullptr;
     PreviewFontOverride previewFont;

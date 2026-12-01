@@ -180,10 +180,10 @@ void injectOne(Node* scope, InjectContext& ctx, const std::vector<LuaScriptCall>
             std::function<void(Node*)> textMeasure = [&](Node* node) {
                 prepareTextLayout(node, index, refresh);
             };
-            layoutDynamicRoot(childTree->root, parentNode, textMeasure);
-            // 注入子树里的 cc.ProgressBar 同样要按进度改 barSprite 几何
-            applyProgressBarLayout(childTree->root);
-            refreshWorldBounds(childTree->root);
+            layoutDynamicRoot(childTree->root, parentNode, textMeasure, index.paths().isHd, [&] {
+                applyProgressBarLayout(childTree->root);
+                refreshWorldBounds(childTree->root);
+            });
 
             DynamicChild dc;
             dc.name = dw.prefabName;

@@ -184,7 +184,7 @@ double pyRound2(double value) {
     return std::strtod(buffer, nullptr);
 }
 
-void applyLayoutComponent(Node* node) {
+void applyLayoutComponent(Node* node, bool writebackWidgets) {
     Comp* component = node->getEnabledComponent("cc.Layout");
     std::vector<Node*> children;
     for (Node* child : node->children) {
@@ -286,7 +286,7 @@ void applyLayoutComponent(Node* node) {
                              "layoutType", node->anchorY, newAnchorY);
             node->anchorY = newAnchorY;
         }
-        writebackWidgetResize(node, oldWidth, oldHeight);
+        if (writebackWidgets) writebackWidgetResize(node, oldWidth, oldHeight);
         return;
     }
     if (kind == 1 && resize == 1) {
@@ -366,7 +366,9 @@ void applyLayoutComponent(Node* node) {
     const double yBottom = -node->anchorY * node->height + bottom;
 
     std::map<Node*, std::pair<double, double>> oldPositions;
-    for (Node* child : children) oldPositions[child] = {child->posX, child->posY};
+    if (writebackWidgets) {
+        for (Node* child : children) oldPositions[child] = {child->posX, child->posY};
+    }
 
     double cross = 0.0;
     for (size_t lineIndex = 0; lineIndex < lines.size(); lineIndex++) {
@@ -410,19 +412,21 @@ void applyLayoutComponent(Node* node) {
             }
             // 引擎用 setPosition(v2) 排列子节点，z 一并归零
             child->posZ = 0.0;
-            const auto old = oldPositions.find(child);
-            const double oldX = old != oldPositions.end() ? old->second.first : child->posX;
-            const double oldY = old != oldPositions.end() ? old->second.second : child->posY;
-            writebackWidgetOffsets(child, oldX, oldY);
+            if (writebackWidgets) {
+                const auto [oldX, oldY] = oldPositions.at(child);
+                writebackWidgetOffsets(child, oldX, oldY);
+            }
         }
         cross += crossSize + (horizontal ? gapY : gapX);
     }
 }
 
-void refreshLayoutComponents(Node* root) {
+void refreshLayoutComponents(Node* root, const std::set<int>* scheduledLayouts) {
     if (!root->active) return;
-    for (Node* child : root->children) refreshLayoutComponents(child);
-    applyLayoutComponent(root);
+    for (Node* child : root->children) refreshLayoutComponents(child, scheduledLayouts);
+    if (scheduledLayouts == nullptr || scheduledLayouts->count(root->idx) == 0) {
+        applyLayoutComponent(root);
+    }
 }
 
 } // namespace pr

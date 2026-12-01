@@ -25,6 +25,7 @@ std::vector<Property> properties(const ordered_json& object, PropertyList list =
 std::string storageKey(const ordered_json& object, const Property& property);
 ordered_json propertyValue(const ordered_json& object, const Property& property);
 Property propertyFor(const ordered_json& object, const std::string& key, bool dxProject = false);
+std::string widgetSizeTargetError(const ordered_json& objects, int widget, int target);
 ordered_json labelOverflowForWritingMode(const ordered_json& label, const ordered_json& overflow);
 bool labelAutoEllipsisEnabled(const ordered_json& label);
 bool isInternalField(const std::string& key);

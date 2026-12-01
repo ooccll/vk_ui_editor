@@ -4,6 +4,7 @@
 #include "dx_button.h"
 #include "dx_button_tips.h"
 #include "dx_editor_components.h"
+#include "dx_widget.h"
 #include "dx_text_catalog.h"
 #include "file_open_dialog.h"
 #include "inspector_visibility.h"
@@ -1994,6 +1995,10 @@ std::vector<int> Inspector::nodeReferenceCandidates(int id, const Property& p, i
         reason = "节点或引用字段已失效"; return {};
     }
     if (p.type.empty() || p.type == "Object" || p.type == "cc.Node") {
+        if (isDx_ && objectType(document_->doc.arr[id]) == "cc.Widget" && p.name == pr::dxwidget::target) {
+            reason = widgetSizeTargetError(document_->doc.arr, id, node);
+            if (!reason.empty()) return {};
+        }
         if (objectType(document_->doc.arr[id]) == "cc.Widget" && p.name == "target") {
             std::set<int> visited;
             for (int parent = parentNodeId(document_->doc.arr, nodeOfComponent(document_->doc.arr, id));
@@ -2705,6 +2710,115 @@ void Inspector::drawAnimation(int id) {
     }
 }
 
+namespace {
+void widgetGuide(ImVec2 a, ImVec2 b, float scale) {
+    auto* draw = ImGui::GetWindowDrawList();
+    const float length = std::max(std::fabs(b.x - a.x), std::fabs(b.y - a.y));
+    for (float distance = 0; distance < length; distance += 6 * scale) {
+        const float start = distance / length, end = std::min(distance + 3 * scale, length) / length;
+        draw->AddLine(ImVec2(a.x + (b.x - a.x) * start, a.y + (b.y - a.y) * start),
+                      ImVec2(a.x + (b.x - a.x) * end, a.y + (b.y - a.y) * end), IM_COL32(160, 160, 160, 255));
+    }
+}
+
+void drawWidgetSizeDiagram(bool followWidth, bool followHeight, float scale) {
+    const float width = std::min(146 * scale, ImGui::GetContentRegionAvail().x);
+    const auto start = ImGui::GetCursorScreenPos();
+    const float x = start.x + (ImGui::GetContentRegionAvail().x - width) * 0.5f;
+    const float font = ImGui::GetTextLineHeight();
+    const ImVec2 a(x + 3 * scale, start.y + font + 9 * scale);
+    const ImVec2 b(x + width - font - 15 * scale, a.y + 42 * scale);
+    ImGui::Dummy(ImVec2(width, b.y - start.y + 6 * scale));
+    if (b.x - a.x < 24 * scale || !ImGui::IsItemVisible()) return;
+
+    auto* draw = ImGui::GetWindowDrawList();
+    const ImU32 neutral = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+    const ImU32 on = IM_COL32(246, 163, 77, 255);
+    const ImU32 horizontal = followWidth ? on : neutral, vertical = followHeight ? on : neutral;
+    widgetGuide(a, ImVec2(b.x, a.y), scale); widgetGuide(ImVec2(b.x, a.y), b, scale);
+    widgetGuide(b, ImVec2(a.x, b.y), scale); widgetGuide(ImVec2(a.x, b.y), a, scale);
+    const ImVec2 inner(a.x + 8 * scale, a.y + 6 * scale), end(b.x - 8 * scale, b.y - 6 * scale);
+    draw->AddRectFilled(inner, end, ImGui::GetColorU32(ImGuiCol_FrameBg));
+    draw->AddRect(inner, end, neutral);
+    const float lineY = a.y - 6 * scale, lineX = b.x + 7 * scale;
+    draw->AddLine(ImVec2(a.x, lineY), ImVec2(b.x, lineY), horizontal);
+    draw->AddLine(ImVec2(lineX, a.y), ImVec2(lineX, b.y), vertical);
+    const ImVec2 head(3 * scale, 3 * scale);
+    ImGui::RenderArrowPointingAt(draw, ImVec2(a.x, lineY), head, ImGuiDir_Left, horizontal);
+    ImGui::RenderArrowPointingAt(draw, ImVec2(b.x, lineY), head, ImGuiDir_Right, horizontal);
+    ImGui::RenderArrowPointingAt(draw, ImVec2(lineX, a.y), head, ImGuiDir_Up, vertical);
+    ImGui::RenderArrowPointingAt(draw, ImVec2(lineX, b.y), head, ImGuiDir_Down, vertical);
+    draw->AddText(ImVec2((a.x + b.x - ImGui::CalcTextSize("宽").x) * 0.5f, start.y), horizontal, "宽");
+    draw->AddText(ImVec2(lineX + 5 * scale, (a.y + b.y - font) * 0.5f), vertical, "高");
+}
+} // namespace
+
+void Inspector::drawWidgetSizeFollow(int id) {
+    namespace dx = pr::dxwidget;
+    const auto& widget = document_->doc.arr[id];
+    const auto target = pr::member(widget, dx::target);
+    const bool followWidth = dx::enabled(widget, dx::width);
+    const bool followHeight = dx::enabled(widget, dx::height);
+    ImGui::SetNextItemOpen(!target.is_null() || followWidth || followHeight, ImGuiCond_Once);
+    const bool open = ImGui::CollapsingHeader("尺寸跟随");
+    record(std::to_string(id) + ":widget-size-follow");
+    if (!open) return;
+    drawWidgetSizeDiagram(followWidth, followHeight, scale_);
+
+    auto label = [&](const Property& prop) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextWrapped("%s", prop.label.c_str());
+        const auto key = fieldId(id, "/" + prop.key) + ":label";
+        record(key); propertyLabels[key] = prop.label;
+    };
+    const auto targetError = target.is_null() ? std::string() :
+        widgetSizeTargetError(document_->doc.arr, id, refId(target));
+    if (ImGui::BeginTable("##size-target", 2, ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("尺寸目标").x);
+        ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+        const auto prop = document_->describeProperty(id, dx::target);
+        label(prop);
+        ImGui::TableSetColumnIndex(1);
+        const auto path = "/" + prop.key;
+        ImGui::PushID(prop.key.c_str());
+        const auto display = target.is_null() ? inspectorEnumLabel("Reference", "None", language_) :
+            targetError.empty() ? displayPath(referenceName(target)) : "无法解析的引用";
+        const float width = ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() - ImGui::GetStyle().ItemSpacing.x;
+        drawNodeReference(id, path, prop, target, display, targetError.empty(), std::max(1.0f, width));
+        ImGui::SameLine();
+        ImGui::BeginDisabled(target.is_null());
+        if (deleteIconButton("##clear", "清除尺寸目标")) queue(id, path, nullptr);
+        record(fieldId(id, path) + ":clear");
+        ImGui::EndDisabled();
+        ImGui::PopID();
+        ImGui::EndTable();
+    }
+    const bool twoAxes = ImGui::GetContentRegionAvail().x > 240 * scale_;
+    if (ImGui::BeginTable("##size-axes", twoAxes ? 4 : 2, ImGuiTableFlags_SizingStretchSame)) {
+        auto field = [&](const char* name, int column) {
+            const auto prop = document_->describeProperty(id, name);
+            ImGui::TableSetColumnIndex(column);
+            label(prop);
+            ImGui::TableSetColumnIndex(column + 1);
+            drawScalar(id, "/" + prop.key, prop, propertyValue(widget, prop));
+        };
+        ImGui::TableNextRow(); field(dx::width, 0);
+        if (!twoAxes) ImGui::TableNextRow();
+        field(dx::height, twoAxes ? 2 : 0);
+        if (followWidth) { ImGui::TableNextRow(); field(dx::widthOffset, 0); }
+        if (followHeight) {
+            if (!twoAxes || !followWidth) ImGui::TableNextRow();
+            field(dx::heightOffset, twoAxes ? 2 : 0);
+        }
+        ImGui::EndTable();
+    }
+    if (!targetError.empty() || (target.is_null() && (followWidth || followHeight))) {
+        ImGui::TextWrapped("%s", targetError.empty() ? "请选择尺寸目标节点。" : targetError.c_str());
+        record(fieldId(id, "/sizeAnchorTarget") + ":warning");
+    }
+}
+
 void Inspector::drawWidget(int id) {
     const auto& o = document_->doc.arr[id];
     const int flags = o.value("_alignFlags", 0);
@@ -2781,14 +2895,7 @@ void Inspector::drawWidget(int id) {
         draw->AddTriangleFilled(b, ImVec2(b.x - ux * head - uy * head, b.y - uy * head + ux * head),
                                 ImVec2(b.x - ux * head + uy * head, b.y - uy * head - ux * head), color);
     };
-    auto guide = [&](ImVec2 a, ImVec2 b) {
-        const float length = std::max(std::fabs(b.x - a.x), std::fabs(b.y - a.y));
-        for (float distance = 0; distance < length; distance += 6 * scale_) {
-            const float start = distance / length, end = std::min(distance + 3 * scale_, length) / length;
-            draw->AddLine(ImVec2(a.x + (b.x - a.x) * start, a.y + (b.y - a.y) * start),
-                          ImVec2(a.x + (b.x - a.x) * end, a.y + (b.y - a.y) * end), IM_COL32(160, 160, 160, 255));
-        }
-    };
+    auto guide = [&](ImVec2 a, ImVec2 b) { widgetGuide(a, b, scale_); };
     const float cx = (outer.x + outerEnd.x) * 0.5f, cy = (outer.y + outerEnd.y) * 0.5f;
     if (flags & 1) arrow(ImVec2(cx, outer.y), ImVec2(cx, inner.y));
     if (flags & 4) arrow(ImVec2(cx, innerEnd.y), ImVec2(cx, outerEnd.y));
@@ -2881,6 +2988,11 @@ void Inspector::drawWidget(int id) {
         ImGui::EndTable();
     }
     controlRects[std::to_string(id) + ":widget-panel"] = ImVec4(origin.x, origin.y, origin.x + width, ImGui::GetCursorScreenPos().y);
+    if (isDx_) {
+        ImGui::PushID(static_cast<int>(document_->objectToken(id)));
+        drawWidgetSizeFollow(id);
+        ImGui::PopID();
+    }
 }
 
 void Inspector::drawSkew(int id, int depth) {
@@ -3851,6 +3963,8 @@ void Inspector::legacyReferencePicker() {
                  n = parentNodeId(document_->doc.arr, n)) allowedTargets.insert(n);
         }
         auto canSelectNode = [&](int id) {
+            if (picker_.property.name == pr::dxwidget::target && objectType(document_->doc.arr[picker_.id]) == "cc.Widget" &&
+                !widgetSizeTargetError(document_->doc.arr, picker_.id, id).empty()) return false;
             if (isDx_ && objectType(document_->doc.arr[picker_.id]) == "cc.Button" &&
                 !dxbutton::referenceError(document_->doc.arr, picker_.id, picker_.property.name, id).empty()) return false;
             return (expected.empty() || expected == "cc.Node") &&

@@ -12,6 +12,7 @@
 #include "index_binary.h"
 #include "json_util.h"
 #include "layout_world.h"
+#include "prefab_cli.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1384,8 +1385,9 @@ std::string mostCommonZone(const std::vector<std::string>& insertionOrder,
     return best;
 }
 
-ordered_json makeStructureFingerprint(Node* root) {
-    computeLayout(root, orDefault(root->width, 1600.0), orDefault(root->height, 900.0), false, nullptr);
+ordered_json makeStructureFingerprint(Node* root, bool dxProject) {
+    computeLayout(root, orDefault(root->width, 1600.0), orDefault(root->height, 900.0),
+                  false, nullptr, false, nullptr, dxProject);
     const Frame frame = chooseMainFrame(root);
 
     std::vector<NodeMeta> nodeMetas;
@@ -1695,7 +1697,7 @@ ordered_json analyzePrefab(PrefabTree& tree,
     Node* root = tree.root;
     if (root == nullptr) throw std::runtime_error("prefab 根节点为空");
 
-    const ordered_json fingerprint = makeStructureFingerprint(root);
+    const ordered_json fingerprint = makeStructureFingerprint(root, !hdProjectRoot(prefabPath.u8string()).empty());
 
     std::map<std::string, int> compCounts;
     std::vector<std::string> nodeNames;

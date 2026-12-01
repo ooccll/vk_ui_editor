@@ -79,7 +79,7 @@ ordered_json describeLayoutSources(const StaticLayoutSources& capture,const insp
                 descriptors[c]=out["sources"].size();out["sources"].push_back(std::move(descriptor));
             }
             auto& descriptor=out["sources"][descriptors[c]];
-            if(!descriptor["triggerProperties"].contains(w.field))descriptor["triggerProperties"][w.field]=propertyInfo(doc.doc.arr[c],inspector::propertyFor(doc.doc.arr[c],w.field));
+            if(!descriptor["triggerProperties"].contains(w.field))descriptor["triggerProperties"][w.field]=propertyInfo(doc.doc.arr[c],doc.describeProperty(c,w.field));
             entry["sourceIndex"]=descriptors[c];entry["triggerPath"]=descriptor["triggerProperties"][w.field]["path"];
         } else entry["sourceUnavailable"]=true;
         out["writes"].push_back(entry);

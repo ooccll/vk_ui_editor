@@ -1,4 +1,5 @@
 #include "move_gizmo.h"
+#include "dx_widget.h"
 #include "json_util.h"
 #include <cmath>
 
@@ -45,7 +46,7 @@ std::string MovePlan::prepare(const inspector::EditDocument& document, pr::Node&
     targetWidth = canvasWidth;
     targetHeight = canvasHeight;
     const auto& data = document.doc.arr[widgetId];
-    flags = pr::intOr(pr::member(data, "_alignFlags"), 0);
+    flags = pr::widgetPositionAlignFlags(data, document.isDxProject());
     if (flags & 56) baseX = node.posX - (node.parent ? 0 : placement.x);
     if (flags & 7) baseY = node.posY - (node.parent ? 0 : placement.y);
     if (!std::isfinite(baseX) || !std::isfinite(baseY)) return "节点布局位置无效";

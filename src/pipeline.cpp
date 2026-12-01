@@ -292,24 +292,27 @@ void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
     if (const char* env = std::getenv("PIPELINE_CENTER_BOUNDS")) {
         if (env[0] == '1') centerByBounds = true;
     }
+    const auto finishGeometry = [&] {
+        if (opt.cocosCanvas) {
+            ProfScope _p("layout.post(cocosCanvas)");
+            // 参考导出器在 Widget/Layout 之后重新应用 SpriteFrame 与自动尺寸。
+            prepareSpriteSizesForTree(root, index);
+            refreshAutoLabelSizes(root, index, refresh);
+            refreshWorldBounds(root);
+        }
+
+        // cc.ProgressBar 在反序列化与进度变化时就地修改 barSprite 的尺寸和位置。
+        applyProgressBarLayout(root);
+        refreshWorldBounds(root);
+    };
     {
         ProfScope _p("layout.computeLayout");
-        computeLayout(root, opt.canvasW, opt.canvasH, opt.cocosCanvas, textMeasure, centerByBounds,
-                      opt.previewPlacement);
+        const auto canvas = computeLayout(root, opt.canvasW, opt.canvasH, opt.cocosCanvas, textMeasure,
+                                          centerByBounds, opt.previewPlacement, index.paths().isHd,
+                                          opt.diagnostics, finishGeometry);
+        if (opt.widgetCanvas) *opt.widgetCanvas = canvas;
     }
 
-    if (opt.cocosCanvas) {
-        ProfScope _p("layout.post(cocosCanvas)");
-        // 参考导出器在 Widget/Layout 之后重新应用 SpriteFrame 与自动尺寸
-        prepareSpriteSizesForTree(root, index);
-        refreshAutoLabelSizes(root, index, refresh);
-        refreshWorldBounds(root);
-    }
-
-    // cc.ProgressBar 的进度几何：Creator 在反序列化与改 progress 时就地把 barSprite 的
-    // 尺寸/锚点/位置改掉，因此必须晚于 SpriteFrame 尺寸与 Layout/Widget 才和 Creator 观感一致。
-    applyProgressBarLayout(root);
-    refreshWorldBounds(root);
     refreshDxLabelEllipsis(root, index, refresh);
 }
 

@@ -12,7 +12,7 @@ namespace pr {
 struct LayoutWrite {
     int nodeIndex = -1;          // 源数组节点索引（本次输入快照内有效）
     std::string axis;            // width | height | x | y | anchorX | anchorY | widgetMargin
-    std::string stage;           // sprite-size | text-measure | auto-label | widget |
+    std::string stage;           // sprite-size | text-measure | auto-label | widget | widget-size-anchor |
                                  // layout | widget-writeback
     std::string componentType;   // 来源组件类型；无则空
     int sourceComponentIndex = -1;
