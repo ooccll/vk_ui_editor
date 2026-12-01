@@ -162,6 +162,109 @@ void backgroundBlurChecks(const fs::path& folder) {
             "only newly added DX SpriteExt instances serialize the default");
     }
 }
+void buttonTargetDragChecks(const fs::path& folder) {
+    constexpr const char* dragType = "cc.ButtonTargetDrag";
+    EditDocument d;
+    d.createEmpty(folder / "project_hd");
+    const int root = rootId(d.doc.arr);
+    const int handle = d.createNode(root).nodeId;
+    const int target = d.createNode(root).nodeId;
+    const int toggle = d.createNode(root).nodeId;
+    check(!d.canAddComponent(handle, dragType).empty(), "target drag requires an existing ordinary Button");
+    check(d.addComponent(toggle, "cc.Toggle").empty() && !d.canAddComponent(toggle, dragType).empty(),
+          "Toggle is ineligible for target drag");
+    int button = -1, extension = -1, drag = -1;
+    check(d.addComponent(handle, "cc.Button", &button).empty() &&
+          d.addComponent(handle, "cc.ButtonExt", &extension).empty(), "add ordinary Button with its extension");
+    check(d.describeProperty(extension, "freedrag").key == "_freedrag" && d.value(extension, "/_freedrag") == false,
+          "new DX ButtonExt uses the engine's private free-drag key");
+    check(d.set(extension, "/freedrag", true).empty(), "enable free drag");
+    const auto beforeDrag = d.doc.arr;
+    check(d.addComponent(handle, dragType, &drag).empty() && d.value(drag, "/_enabled") == true &&
+          d.value(drag, "/dragTarget").is_null() && d.value(extension, "/_freedrag") == false,
+          "adding target drag defaults to the Prefab root and turns off free drag");
+    check(!d.canAddComponent(handle, dragType).empty(), "cannot attach target drag twice");
+    const auto afterDrag = d.doc.arr;
+    check(d.undo() && d.doc.arr == beforeDrag && d.redo() && d.doc.arr == afterDrag,
+          "undo and redo attaching target drag atomically restores the other mode");
+    check(d.describeProperty(drag, "dragTarget").type == "cc.Node", "drag target uses the node picker");
+    check(d.set(drag, "/dragTarget", mkRef(target)).empty() && d.value(drag, "/dragTarget") == mkRef(target) &&
+          !d.set(drag, "/dragTarget", mkRef(button)).empty(), "drag target accepts only node references");
+    const int detached = int(d.doc.arr.size());
+    d.doc.arr.push_back(nodeTemplate("Detached", -1, 0));
+    check(!d.set(drag, "/dragTarget", mkRef(detached)).empty(), "drag target must belong to the current Prefab");
+    d.doc.arr.erase(detached);
+    check(d.set(extension, "/_freedrag", true).empty() && d.value(drag, "/_enabled") == false,
+          "enabling free drag disables target drag");
+    d.doc.arr[extension].erase("_freedrag");
+    d.doc.arr[extension]["freedrag"] = true;
+    check(d.set(drag, "/_enabled", true).empty() && d.value(extension, "/freedrag") == false,
+          "enabling target drag disables legacy free drag storage");
+    check(d.addComponent(target, "cc.Button").empty(), "add Button on the paste destination");
+    inspector::ComponentSnapshot snapshot;
+    check(d.copyComponent(handle, drag, snapshot).empty(), "copy target drag with its node reference");
+    const auto pasted = d.pasteComponents(target, {snapshot});
+    check(pasted.error.empty() && pasted.items.size() == 1 && pasted.items.front().error.empty() &&
+          d.value(pasted.items.front().targetId, "/dragTarget") == mkRef(target),
+          "component paste retains the same-Prefab node reference");
+    const int emptyHost = d.createNode(root).nodeId;
+    for (const int ineligible : {emptyHost, toggle}) {
+        const auto before = d.doc.arr;
+        const auto rejected = d.pasteComponents(ineligible, {snapshot});
+        check(rejected.items.size() == 1 && !rejected.items.front().error.empty() && d.doc.arr == before,
+              "pasting drag alone does not create a Button on an ineligible node");
+    }
+    inspector::ComponentSnapshot copiedButton;
+    check(d.copyComponent(handle, button, copiedButton).empty(), "copy the Button for a batch paste");
+    const std::vector<inspector::ComponentSnapshot> selections[] = {{snapshot, copiedButton}, {copiedButton, snapshot}};
+    for (const auto& selection : selections) {
+        const int destination = d.createNode(root).nodeId;
+        const auto batch = d.pasteComponents(destination, selection);
+        const auto components = compIds(d.doc.arr, destination);
+        check(batch.error.empty() && batch.items.size() == 2 && batch.items[0].error.empty() && batch.items[1].error.empty() &&
+              batch.items[0].type == selection[0].type && batch.items[1].type == selection[1].type &&
+              components.size() == 2 && inspector::objectType(d.doc.arr[components[0]]) == "cc.Button" &&
+              inspector::objectType(d.doc.arr[components[1]]) == dragType &&
+              d.value(components[1], "/dragTarget") == mkRef(target),
+              "batch paste supports both selection orders and assigns Button before drag");
+    }
+    check(d.set(drag, "/dragTarget", nullptr).empty() && d.value(drag, "/dragTarget").is_null(),
+          "clearing the target restores default root dragging");
+
+    d.createEmpty(folder / "project");
+    check(d.addComponent(1, "cc.Button").empty() && !d.addComponent(1, dragType).empty(),
+          "VK cannot add target drag");
+}
+void editorPrefabNoteChecks(const fs::path& folder) {
+    constexpr auto noteType = "cc.NodeLoadPrefab-EditorOnly";
+    EditDocument doc;
+    doc.createEmpty(folder / "project_hd");
+    const int root = rootId(doc.doc.arr);
+    const int child = doc.createNode(root).nodeId;
+    int note = -1, sprite = -1, alpha = -1, childNote = -1;
+    check(doc.addComponent(root, noteType, &note).empty() && doc.doc.arr[note].at("_objFlags") == 16 &&
+          doc.value(note, "/prefabPath") == "", "DX creates an empty editor-only prefab annotation");
+    check(doc.addComponent(root, "cc.Sprite", &sprite).empty(), "add Sprite after the editor-only note");
+    const auto renderers = compIds(doc.doc.arr, root);
+    check(renderers.size() == 3 && inspector::objectType(doc.doc.arr[renderers[0]]) == "cc.SpriteExt" &&
+          renderers[1] == sprite && renderers[2] == note, "adding a renderer preserves dependency order and keeps the note last");
+    check(doc.addComponent(root, "cc.FollowGlobalUIAlpha", &alpha).empty() &&
+          doc.value(alpha, "/_enabled") == true && !doc.canAddComponent(root, "cc.FollowGlobalUIAlpha").empty() &&
+          !doc.canAddComponent(root, noteType).empty(), "DX marker components are unique and alpha starts enabled");
+    inspector::ComponentSnapshot spriteCopy, noteCopy;
+    check(doc.copyComponent(root, sprite, spriteCopy).empty() && doc.copyComponent(root, note, noteCopy).empty() &&
+          doc.addComponent(child, noteType, &childNote).empty(), "prepare editor-only note paste destination");
+    const auto paste = doc.pasteComponents(child, {spriteCopy});
+    const auto pasted = compIds(doc.doc.arr, child);
+    check(paste.error.empty() && paste.items.at(0).error.empty() && pasted.size() == 3 &&
+          pasted[1] == paste.items.at(0).targetId && pasted[2] == childNote,
+          "pasting a renderer after the note preserves nested Creator export order");
+    EditDocument vk;
+    vk.createEmpty(folder / "project");
+    const auto rejected = vk.pasteComponents(rootId(vk.doc.arr), {noteCopy});
+    check(!rejected.items.at(0).error.empty() && compIds(vk.doc.arr, rootId(vk.doc.arr)).empty(),
+          "a copied DX note cannot be inserted into VK");
+}
 void canvasCreationChecks(const fs::path& folder) {
     const auto project = folder / "canvas-project";
     const auto assets = project / "assets" / "Views";
@@ -558,6 +661,8 @@ int main() {
         const fs::path folder = u8path("tests/out/inspector_model");
         fs::create_directories(folder);
         backgroundBlurChecks(folder);
+        buttonTargetDragChecks(folder);
+        editorPrefabNoteChecks(folder);
         canvasCreationChecks(folder);
         labelSerializationChecks(folder);
         materialInitializationChecks(folder);

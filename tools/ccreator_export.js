@@ -38,6 +38,7 @@ function projectFor(prefab) {
 
 function createOfflineDb(project, resources, defaults) {
   const assets = path.join(project, 'assets'), records = new Map(), byPath = new Map(), locations = new Map();
+  const isDx = path.basename(fs.realpathSync(project)) === 'project_hd';
   const virtualFiles = new Map(), normalized = new Map(), loadedSources = new Map();
   const conflicts = new Map(), usedConflicts = new Map();
   const defaultMap = new Map(defaults.map(c => [c.type, c.defaults]));
@@ -171,7 +172,15 @@ function createOfflineDb(project, resources, defaults) {
       for (const object of objects) rewrite(object);
     }
     for (let i = 0; i < objects.length; ++i) {
-      const o = objects[i], defs = defaultMap.get(o.__type__);
+      const o = objects[i];
+      if (isDx && o.__type__ === 'cc.NodeLoadPrefab-EditorOnly') {
+        // Creator filters these references on the entry prefab. Nested sources bypass
+        // that filter and may use the first component of a render target directly.
+        const owner = objects[o.node?.__id__];
+        if (Array.isArray(owner?._components)) owner._components = owner._components.filter(ref => ref?.__id__ !== i);
+        continue;
+      }
+      const defs = defaultMap.get(o.__type__);
       if (defs) for (const [key, value] of Object.entries(defs)) if (!Object.hasOwn(o, key)) o[key] = copy(value);
       const owner = o.node && objects[o.node.__id__], node = owner ? owner._name : o._name;
       function refs(v, property) {

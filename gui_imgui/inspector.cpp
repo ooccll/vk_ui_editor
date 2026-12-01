@@ -3,7 +3,9 @@
 #include "component_materials.h"
 #include "dx_button.h"
 #include "dx_button_tips.h"
+#include "dx_editor_components.h"
 #include "dx_text_catalog.h"
+#include "file_open_dialog.h"
 #include "inspector_visibility.h"
 #include "ui_widgets.h"
 #include "imgui_internal.h"
@@ -414,6 +416,22 @@ std::string nativePath(const std::string& file) {
     path.make_preferred();
     return path.u8string();
 }
+
+// Creator saves the path as spelled under assets, including paths through junctions.
+fs::path relativePrefabNotePath(fs::path selected, fs::path assets) {
+    selected = selected.lexically_normal().make_preferred();
+    assets = assets.lexically_normal().make_preferred();
+    const auto samePart = [](const fs::path& a, const fs::path& b) {
+        return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
+    };
+    if (!samePart(selected.root_path(), assets.root_path())) return {};
+    auto [filePart, assetPart] = std::mismatch(selected.begin(), selected.end(), assets.begin(), assets.end(), samePart);
+    fs::path relative;
+    for (; assetPart != assets.end(); ++assetPart) relative /= "..";
+    for (; filePart != selected.end(); ++filePart) relative /= *filePart;
+    return relative;
+}
+
 // 打开目录并选中其中的文件；传入目录时直接打开该目录；两者都不存在时打开其父目录。
 void revealInExplorer(const std::string& file) {
     const fs::path path = u8path(nativePath(file));
@@ -1798,9 +1816,11 @@ void Inspector::drawScalar(int id, const std::string& path, const Property& p, c
     const std::string key = controlKey.empty() ? fieldId(id, labelString ? "/_string" : path) : controlKey;
     ImGui::PushID(key.c_str());
     const bool fontPresets = !p.readOnly && v.is_number() && p.name == "fontSize" && textComponentType(type);
+    const bool prefabNote = isDx_ && !p.readOnly && type == dxcomponent::loadPrefab && p.name == "prefabPath";
     const float presetButtonWidth = ImGui::GetFrameHeight();
-    ImGui::SetNextItemWidth(fontPresets
-        ? std::max(1.0f, ImGui::GetContentRegionAvail().x - presetButtonWidth - ImGui::GetStyle().ItemSpacing.x)
+    const float buttonWidth = prefabNote ? ImGui::CalcTextSize("浏览").x + 2 * ImGui::GetStyle().FramePadding.x : presetButtonWidth;
+    ImGui::SetNextItemWidth(fontPresets || prefabNote
+        ? std::max(1.0f, ImGui::GetContentRegionAvail().x - buttonWidth - ImGui::GetStyle().ItemSpacing.x)
         : -1);
     std::string clippedCaption;
     if (v.is_boolean()) {
@@ -1866,6 +1886,25 @@ void Inspector::drawScalar(int id, const std::string& path, const Property& p, c
         record("draft-restore:" + key);
         if (labelString) record("draft-restore:" + fieldId(id, "/_N$string"));
         ImGui::EndPopup();
+    }
+    if (prefabNote) {
+        ImGui::SameLine();
+        if (ImGui::Button("浏览##prefab-note")) {
+            const COMDLG_FILTERSPEC filter{L"预制文件 (*.prefab)", L"*.prefab"};
+            const auto assets = u8path(groupProject_) / "assets";
+            const auto owner = static_cast<HWND>(ImGui::GetMainViewport()->PlatformHandleRaw);
+            const auto selected = editor::pickOpenFileDialog(owner, L"选择预制", assets / "Prefab", &filter, 1);
+            if (!selected.empty()) {
+                const auto relative = relativePrefabNotePath(selected, assets);
+                if (lower(selected.extension().u8string()) != ".prefab") error = "请选择 .prefab 文件";
+                else if (relative.empty()) error = "无法保存相对于 DX 工程 assets 的预制路径";
+                else {
+                    drafts_.erase(key);
+                    queue(id, path, relative.generic_u8string());
+                }
+            }
+        }
+        record(key + ":browse");
     }
     if (fontPresets) {
         ImGui::SameLine();
@@ -2381,10 +2420,14 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
     ImGui::TableSetColumnIndex(1);
     const bool spriteFrameReference = reference && p.type == "cc.SpriteFrame";
     ImGui::BeginDisabled(p.readOnly && !nodeReference && !spriteFrameReference);
-    if (spriteFrameReference) {
+    if (isDx_ && ownerType == dxcomponent::loadPrefab && p.name == "prefabPath") {
+        drawScalar(id, path, p, v.is_string() ? v : ordered_json(""), "##value", controlKey);
+    } else if (spriteFrameReference) {
         drawSpriteFrameReference(id, path, p, v);
     } else if (nodeReference) {
-        drawNodeReference(id, path, p, v, displayPath(referenceName(v)));
+        const auto display = isDx_ && ownerType == dxcomponent::buttonDrag && p.name == "dragTarget" && v.is_null()
+            ? "默认拖动界面根" : displayPath(referenceName(v));
+        drawNodeReference(id, path, p, v, display);
     } else if (reference) {
         const std::string animationRef = v.is_object() ? v.value("__uuid__", "") : std::string();
         const AnimationClipRow* animationRow = nullptr;
@@ -4797,12 +4840,15 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
             }
             record(std::to_string(id) + ":component-delete");
             ImGui::SameLine();
-            const Property enabled = propertyFor(document.doc.arr[id], "_enabled");
+            const Property enabled = document.describeProperty(id, "_enabled");
             drawScalar(id, "/_enabled", enabled, document.doc.arr[id].value("_enabled", true), "##enabled");
             itemTooltip(enabled.tooltip, scale_);
             ImGui::SetCursorScreenPos(pos);
         }
-        if (open && !paths.isHd && objectType(document.doc.arr[id]) == "cc.SFX") drawSfx(id);
+        if (open && paths.isHd && objectType(document.doc.arr[id]) == dxcomponent::followAlpha) {
+            ImGui::TextWrapped("启用后，当前节点的透明度会在运行时跟随全局界面透明度变化。子节点沿用原有的透明度级联设置。");
+            itemTooltip("同步嵌套 Prefab 的跟随设置请在源 Prefab 中修改。", scale_);
+        } else if (open && !paths.isHd && objectType(document.doc.arr[id]) == "cc.SFX") drawSfx(id);
         else if (open && !paths.isHd && (objectType(document.doc.arr[id]) == "cc.Animation" ||
                           objectType(document.doc.arr[id]) == "cc.SkeletonAnimation")) drawAnimation(id);
         else if (open && objectType(document.doc.arr[id]) == "cc.Widget") drawWidget(id);
@@ -4835,7 +4881,10 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
     }
     for (int id : components) {
         auto type = objectType(document.doc.arr[id]);
-        if (type.rfind("cc.", 0) == 0) type.erase(0, 3);
+        if (const auto title = dxcomponent::displayName(type)) {
+            if (!isDx_) continue;
+            type = title;
+        } else if (type.rfind("cc.", 0) == 0) type.erase(0, 3);
         section(id, type.empty() ? "Component" : type, true);
     }
     if (copyComponent >= 0 && commitAll(document)) {

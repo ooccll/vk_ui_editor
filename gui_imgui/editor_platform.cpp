@@ -1,6 +1,7 @@
 #include "ai_attachment_files.h"
 #include "editor_context.h"
 #include "editor_platform.h"
+#include "file_open_dialog.h"
 #include "atlas_tools.h"
 #include "editor_ai_panel.h"
 #include "editor_log.h"
@@ -218,6 +219,40 @@ std::string pickFolderDialog(HWND owner, const std::string& initial) {
     }
     if (needUninit) CoUninitialize();
     return picked;
+}
+
+std::filesystem::path pickOpenFileDialog(HWND owner, const wchar_t* title, std::filesystem::path initialDir,
+                                        const COMDLG_FILTERSPEC* filters, UINT filterCount) {
+    const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    struct FinishCom { HRESULT result; ~FinishCom() { if (SUCCEEDED(result)) CoUninitialize(); } } cleanup{initialized};
+    IFileOpenDialog* dialog = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))))
+        return {};
+    DWORD options = 0;
+    dialog->GetOptions(&options);
+    dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR);
+    dialog->SetFileTypes(filterCount, filters);
+    dialog->SetTitle(title);
+    if (!initialDir.empty()) {
+        initialDir.make_preferred();
+        IShellItem* folder = nullptr;
+        if (SUCCEEDED(SHCreateItemFromParsingName(initialDir.c_str(), nullptr, IID_PPV_ARGS(&folder)))) {
+            dialog->SetFolder(folder); folder->Release();
+        }
+    }
+    std::filesystem::path result;
+    if (SUCCEEDED(dialog->Show(owner))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dialog->GetResult(&item))) {
+            PWSTR path = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+                result = path; CoTaskMemFree(path);
+            }
+            item->Release();
+        }
+    }
+    dialog->Release();
+    return result;
 }
 
 std::vector<std::string> pickAiAttachmentFiles(HWND owner, const std::string& initial) {

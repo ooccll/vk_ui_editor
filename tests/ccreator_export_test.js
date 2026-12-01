@@ -200,6 +200,77 @@ function dxExportRegression() {
     return read(path.join(decoded, name + '.prefab.json'));
   }
 
+  if (fs.existsSync(path.join(dxProject, core, 'parser/DragBindings.js'))) {
+    const dragFile = path.join(assets, 'Samples', 'TargetDrag.prefab');
+    const dragData = fixture([{__type__: 'cc.LuaBind', scriptPath: 'Lua/Test.lua', variables: [], variablesTable: [], constVariables: []}]);
+    dragData[1]._children = [ref(4), ref(5)];
+    dragData.push(
+      {...fixture()[1], _name: 'Handle', _parent: ref(1), _components: [ref(6), ref(7)]},
+      {...fixture()[1], _name: 'Target', _parent: ref(1)},
+      {__type__: 'cc.Button', node: ref(4), transition: 0},
+      {__type__: 'cc.ButtonTargetDrag', node: ref(4), _enabled: true, dragTarget: null}
+    );
+    for (const explicit of [false, true]) {
+      dragData[7].dragTarget = explicit ? ref(5) : null;
+      write(dragFile, dragData);
+      const exported = result({prefab: dragFile});
+      for (const output of [read(exported.json_path), readBinary(exported, 'TargetDrag')]) {
+        const bind = find(output, 'luaBind');
+        const paths = Object.fromEntries(bind.variables.map(v => [v.nodeName, v.nodePath]));
+        check(paths._dragHandle_1 === 'Handle' && paths._dragTarget_1 === (explicit ? 'Target' : undefined) &&
+          bind.constVariables.some(v => v.name === '_dragCount' && v.value === '1'), 'DX binds the drag handle and optional target');
+      }
+    }
+    dragData[3].scriptPath = ' ';
+    write(dragFile, dragData);
+    fails(() => result({prefab: dragFile}), 'LuaBind');
+    dragData[7]._enabled = false;
+    write(dragFile, dragData);
+    check(!JSON.stringify(readBinary(result({prefab: dragFile}), 'TargetDrag')).includes('_dragHandle_'),
+      'disabled drag has no generated bindings and does not require a configured LuaBind');
+  }
+
+  const parserSource = fs.readFileSync(path.join(project, core, 'parser', 'ConvertFireToJson.js'), 'utf8');
+  if (parserSource.includes('cc.NodeLoadPrefab-EditorOnly')) {
+    const prefab = path.join(assets, 'Samples', 'EditorPrefabNote.prefab');
+    const sprite = {__type__: 'cc.Sprite', _spriteFrame: {__uuid__: ids.sprite}};
+    write(prefab, fixture([sprite]));
+    const expected = result({prefab}, {stage_only: true});
+    for (const prefabPath of ['Samples/仅编辑器使用.prefab', {__uuid__: 'missing-editor-only-prefab'}]) {
+      write(prefab, fixture([{__type__: 'cc.NodeLoadPrefab-EditorOnly', _objFlags: 16, prefabPath}, sprite]));
+      const annotated = result({prefab}, {stage_only: true});
+      check(annotated.json === expected.json && annotated.binary_base64 === expected.binary_base64,
+        'DX editor-only prefab note leaves JSON and ccreator unchanged');
+      const converted = worker.convert(project, prefab, defaults, '');
+      check(converted.loadedSources.size === 1 && converted.loadedSources.has(prefab),
+        'DX editor-only prefab note does not load an export dependency');
+    }
+
+    const source = path.join(assets, 'Samples', 'EditorPrefabNoteSource.prefab');
+    const uuid = '40000000-0000-4000-8000-000000000001';
+    const toggle = fixture([{__type__: 'cc.Toggle', _N$target: ref(4)}]);
+    toggle[1]._children = [ref(4)];
+    toggle.push({...fixture()[1], _name: 'ToggleBackground', _parent: ref(1), _components: [ref(5)], _prefab: ref(6)},
+      {...sprite, node: ref(4)}, {__type__: 'cc.PrefabInfo', root: ref(1), asset: ref(0), fileId: 'background'});
+    write(source, toggle);
+    write(source + '.meta', {uuid, importer: 'prefab'});
+    const instance = path.join(assets, 'Samples', 'EditorPrefabNoteInstance.prefab');
+    const parent = fixture();
+    parent[1]._children = [ref(3)];
+    const child = {...fixture()[1], _name: 'NestedToggle', _parent: ref(1), _prefab: ref(4)};
+    delete child._components;
+    parent.push(child, {__type__: 'cc.PrefabInfo', root: ref(3), asset: {__uuid__: uuid}, fileId: 'nested-note'});
+    write(instance, parent);
+    const baseline = result({prefab: instance}, {stage_only: true});
+    check(find(JSON.parse(baseline.json), 'backgroundSpritePath') === 'Fonts/图片.png', 'DX nested Toggle exports its background');
+    toggle[4]._components.unshift(ref(toggle.length));
+    toggle.push({__type__: 'cc.NodeLoadPrefab-EditorOnly', _objFlags: 16, node: ref(4), prefabPath: 'Samples/仅编辑器使用.prefab'});
+    write(source, toggle);
+    const annotated = result({prefab: instance}, {stage_only: true});
+    check(annotated.json === baseline.json && annotated.binary_base64 === baseline.binary_base64,
+      'DX editor-only prefab note preserves a nested Toggle background even when listed first');
+  }
+
   // A direct font reference exercises the DX parser's resource lookup.
   const prefab = path.join(assets, 'Samples', 'TtfLabel.prefab');
   const originalText = '需要保留的完整中文文案';
@@ -225,6 +296,35 @@ function dxExportRegression() {
     check(field === enabled || (enabled === undefined && field === false), 'DX export preserves the configured blur boolean');
     const value = find(readBinary(exported, name), 'bBackgroundBlur');
     check(enabled === true ? value === true : value === false || value === 0, 'DX binary blur flag follows the schema default');
+  }
+
+  if (fs.readFileSync(schema, 'utf8').includes('followGlobalUIAlpha:bool')) {
+    const marker = enabled => ({__type__: 'cc.FollowGlobalUIAlpha', _enabled: enabled});
+    const source = path.join(assets, 'Samples', 'AlphaSource.prefab');
+    const sourceUuid = '10000000-0000-4000-8000-000000000011';
+    const instance = path.join(assets, 'Samples', 'AlphaInstance.prefab');
+    const parent = fixture();
+    const nested = {...fixture()[1], _name: '同步实例', _parent: ref(1), _prefab: ref(4)};
+    delete nested._components;
+    parent[1]._children = [ref(3)];
+    parent.push(nested, {__type__: 'cc.PrefabInfo', root: ref(3), asset: {__uuid__: sourceUuid}, fileId: 'alpha-source', sync: true});
+    write(source + '.meta', {uuid: sourceUuid, importer: 'prefab'});
+    write(instance, parent);
+    for (const enabled of [true, false]) {
+      write(source, fixture([marker(enabled)]));
+      const exported = result({prefab: source});
+      check(read(exported.json_path).root.object.followGlobalUIAlpha === enabled, 'DX node uses the component enabled state');
+      const nodeAlpha = readBinary(exported, 'AlphaSource').root.object.followGlobalUIAlpha;
+      check(nodeAlpha === enabled || nodeAlpha === Number(enabled),
+        'DX binary preserves the node alpha flag');
+      const nestedExport = result({prefab: instance});
+      const instanceRoot = read(nestedExport.json_path).root;
+      check(instanceRoot.object.followGlobalUIAlpha === false &&
+        instanceRoot.children[0].object.followGlobalUIAlpha === enabled, 'DX synchronized instance inherits the source alpha flag');
+      const nestedAlpha = readBinary(nestedExport, 'AlphaInstance').root.children[0].object.followGlobalUIAlpha;
+      check(nestedAlpha === enabled || nestedAlpha === Number(enabled),
+        'DX binary preserves the inherited alpha flag');
+    }
   }
 }
 function conflictRegression() {

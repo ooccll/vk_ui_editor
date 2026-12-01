@@ -4,6 +4,7 @@
 #include "editor_log.h"
 #include "editor_reference.h"
 #include "editor_ai_controller.h"
+#include "file_open_dialog.h"
 
 namespace editor {
 
@@ -28,43 +29,13 @@ uint64_t nodeSelectionToken(const WorkspaceState& st, int id) {
 }
 
 std::string pickImageFile(HWND owner, const std::string& initial, bool pngMask) {
-    const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    struct FinishCom { HRESULT result; ~FinishCom() { if (SUCCEEDED(result)) CoUninitialize(); } } cleanup{initialized};
-    IFileOpenDialog* dialog = nullptr;
-    HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
-                                  IID_PPV_ARGS(&dialog));
-    if (FAILED(hr)) return {};
-    DWORD options = 0;
-    dialog->GetOptions(&options);
-    dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST |
-                       FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR);
     const COMDLG_FILTERSPEC filters[] = {
         {L"图片文件", L"*.png;*.jpg;*.jpeg;*.tga;*.dds"},
         {L"所有文件", L"*.*"}
     };
     const COMDLG_FILTERSPEC mask{L"PNG 遮罩", L"*.png"};
-    dialog->SetFileTypes(pngMask ? 1 : 2, pngMask ? &mask : filters);
-    dialog->SetTitle(pngMask ? L"选择按钮轮廓遮罩" : L"选择参考图");
-    if (!initial.empty()) {
-        IShellItem* folder = nullptr;
-        if (SUCCEEDED(SHCreateItemFromParsingName(u8path(initial).parent_path().c_str(), nullptr,
-                                                   IID_PPV_ARGS(&folder)))) {
-            dialog->SetFolder(folder); folder->Release();
-        }
-    }
-    std::string result;
-    if (SUCCEEDED(dialog->Show(owner))) {
-        IShellItem* item = nullptr;
-        if (SUCCEEDED(dialog->GetResult(&item))) {
-            PWSTR path = nullptr;
-            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
-                result = fs::path(path).u8string(); CoTaskMemFree(path);
-            }
-            item->Release();
-        }
-    }
-    dialog->Release();
-    return result;
+    return pickOpenFileDialog(owner, pngMask ? L"选择按钮轮廓遮罩" : L"选择参考图", u8path(initial).parent_path(),
+                              pngMask ? &mask : filters, pngMask ? 1 : 2).u8string();
 }
 
 bool createTempReferenceFromFile(WorkspaceState& st, int parentId, const std::string& path) {
