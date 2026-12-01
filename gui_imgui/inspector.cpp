@@ -2747,7 +2747,10 @@ void Inspector::drawWidget(int id) {
             drawWidgetOffset(id, offset, offsetWidth);
         }
     };
-    const float square = std::min(128.0f * scale_, std::max(36.0f * scale_, width - 2 * 88.0f * scale_ - 2 * gap));
+    // 用出现滚动条时的宽度给示意图定尺寸，避免滚动条显隐反过来改变内容高度。
+    const float widthWithScrollbar = width + ImGui::GetCurrentWindowRead()->ScrollbarSizes.x - ImGui::GetStyle().ScrollbarSize;
+    const float minSideWidth = 56.0f * scale_;
+    const float square = std::clamp(widthWithScrollbar - 2 * (minSideWidth + gap), 36.0f * scale_, 88.0f * scale_);
     const float sideWidth = std::max(1.0f, (width - square - 2 * gap) * 0.5f);
     const bool compact = sideWidth < std::max(checkboxWidth(left.c_str()), checkboxWidth(right.c_str()));
     const auto sideHeight = [&](bool enabled) { return frame + (compact ? ImGui::GetTextLineHeight() + vgap : 0) + (enabled ? frame + vgap : 0); };
