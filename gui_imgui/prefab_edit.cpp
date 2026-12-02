@@ -367,9 +367,12 @@ const std::vector<ComponentChoice>& componentCatalog(bool dxProject) {
     if (!dxProject) return choices;
     static const auto dxChoices = [] {
         auto out = choices;
-        for (auto& choice : out) if (choice.type == "cc.Widget") {
-            for (const auto& field : widgetSizeProperties()) choice.defaults[field.key] = field.fallback;
-            break;
+        for (auto& choice : out) {
+            if (choice.type == "cc.Widget") {
+                for (const auto& field : widgetSizeProperties()) choice.defaults[field.key] = field.fallback;
+            } else if (choice.type == kLabelExtType) {
+                choice.defaults[kLabelFontScheme] = 0;
+            }
         }
         const auto position = std::find_if(out.begin(), out.end(), [](const ComponentChoice& choice) {
             return choice.type == "cc.LuaBind";
@@ -504,6 +507,8 @@ std::string prepareComponents(const EditDocument& document, const ordered_json& 
         }
         object["_id"] = "";
         added.push_back(std::move(object)); types.push_back(type); visiting.erase(type);
+        if (type == kLabelType && document.isDxProject() && (!copied || requested != type) && !has(kLabelExtType))
+            return append(kLabelExtType);
         return "";
     };
     return append(requested);
@@ -574,7 +579,10 @@ std::string EditDocument::addComponent(int nodeId, const std::string& type, int*
     std::vector<ordered_json> added;
     const auto error = prepareComponents(*this, doc.arr, nodeId, type, added);
     if (!error.empty()) return error;
-    const int requestedId = int(doc.arr.size() + added.size() - 1);
+    const auto requested = std::find_if(added.begin(), added.end(), [&](const auto& object) {
+        return objectType(object) == type;
+    });
+    const int requestedId = int(doc.arr.size() + std::distance(added.begin(), requested));
     int widgetId = -1;
     if (type == "cc.Canvas") {
         readCanvasPreferences(added.back(), isUntitled() ? untitledPrefabDirectory_ : doc.path.parent_path() / ".");

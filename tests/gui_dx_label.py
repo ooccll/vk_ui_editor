@@ -10,7 +10,7 @@ from PIL import Image
 
 import gui_inspector_edit as ui
 from gui_dx_button import act, export_binary
-from gui_add_component import choose as choose_component
+from gui_add_component import choose as choose_component, fixture as empty_node
 from gui_list_view import hover_click
 
 
@@ -40,7 +40,8 @@ def setup(root, creator_project):
     elem = resources / "Scheme/Elem"
     elem.mkdir(parents=True)
     (elem / "Font.ini").write_bytes(
-        ("[7]\nName=标题\nFontID=0\nSize=0\nColor=red\nBorderColor=green\nBorderSize=2\n"
+        ("[0]\nName=正文\nFontID=0\nSize=0\nColor=white\n"
+         "[7]\nName=标题\nFontID=0\nSize=0\nColor=red\nBorderColor=green\nBorderSize=2\n"
          "ProjectionColor=blue\nProjectionSize=5\n").encode("gb18030")
     )
     (elem / "fontlist.ini").write_text(
@@ -127,6 +128,30 @@ def count_color(name, red=False, green=False, blue=False):
             a >= 128 and all(c >= 160 if high else c <= 80 for c, high in zip((r, g, b), channels))
             for r, g, b, a in pixels
         )
+
+
+def test_creation(exe, creator_project):
+    actions = choose_component("cc.Label") + [act(22, "tree-checkpoint"), act(25, "undo"),
+        act(29, "tree-checkpoint"), act(33, "redo"), act(38, "save")]
+    report, _, after = run(exe, "new_label_with_extension", actions, data=empty_node())
+    added, undone = [e["document"] for e in report["events"] if e["op"] == "tree-checkpoint"]
+    assert [c["__type__"] for c in added[3:]] == ["cc.Label", "cc.LabelExt"]
+    assert added[4]["fontSchemeId"] == 0 and added[4]["node"] == ui.ref(1)
+    assert undone == empty_node()
+    assert not report["dirty"] and json.loads(after)[4]["fontSchemeId"] == 0
+    if creator_project:
+        assert export_binary(json.loads(after), "fontScheme")["schemeId"] == 0
+
+    previous = empty_node()
+    previous[1]["_components"] = [ui.ref(3)]
+    previous.append({"__type__": "cc.LabelExt", "node": ui.ref(1), "_enabled": True})
+    reused, _, _ = run(exe, "new_label_reuses_legacy_extension", choose_component("cc.Label"), data=previous)
+    assert [c["__type__"] for c in reused["document"][3:]] == ["cc.LabelExt", "cc.Label"]
+    assert reused["document"][3] == previous[3]
+
+    indirect, _, _ = run(exe, "new_outline_creates_label_extension",
+                         choose_component("cc.LabelOutline"), data=empty_node())
+    assert [c["__type__"] for c in indirect["document"][3:]] == ["cc.Label", "cc.LabelExt", "cc.LabelOutline"]
 
 
 def test_schemes(exe, creator_project):
@@ -361,11 +386,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
     parser.add_argument("--creator-project", type=Path)
-    parser.add_argument("--stage", choices=("appearance", "localization", "overflow"))
+    parser.add_argument("--stage", choices=("creation", "appearance", "localization", "overflow"))
     args = parser.parse_args()
     with TemporaryDirectory(prefix="dx-label-") as directory:
         setup(Path(directory), args.creator_project)
         exe = args.exe.resolve()
+        if args.stage in (None, "creation"):
+            test_creation(exe, args.creator_project)
         if args.stage in (None, "appearance"):
             test_schemes(exe, args.creator_project)
         if args.stage in (None, "localization"):
