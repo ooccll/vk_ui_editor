@@ -3,6 +3,7 @@
 #include <functional>
 #include "editor_workspace_load.h"
 #include "editor_game_font.h"
+#include "editor_resource_audit.h"
 #include "editor_svn.h"
 #include "app_update.h"
 
@@ -60,6 +61,7 @@ struct Application {
     bool sessionReady = false;
     AiUiState ai;
     BackgroundJobs jobs;
+    ResourceAuditState resourceAudit;
     std::shared_ptr<PrefabRefreshService> prefabRefresh;
     // The restored preview may use last session's index until the first
     // background resource inventory has checked the current project.

@@ -12,6 +12,7 @@
 #include "editor_update.h"
 #include "app_version.h"
 #include "editor_localization.h"
+#include "editor_resource_audit.h"
 
 namespace editor {
 static void drawUpdateHistoryPopup(Application& app, WorkspaceState& st, bool requested) {
@@ -273,6 +274,8 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
             if (toolsOpen) {
                 if (ImGui::MenuItem("多语言字符串表")) requestDxLocalization(st);
                 recordUiControl(st, "dx-string-tables");
+                if (ImGui::MenuItem("UI 资源审计")) requestDxResourceAudit(app, st);
+                recordUiControl(st, "dx-ui-resource-audit");
                 ImGui::EndMenu();
             }
         } else atlas::menu([&](const char* name) { recordUiControl(st, name); }, atlasProjectRoot(st));

@@ -999,6 +999,8 @@ void writeInspectorTestReport(Application& app, const WorkspaceState& fallback, 
         {"exitRequested",app.session.exitRequested},{"status",app.updater.status}};
     report["labelFullTextTip"] = st.automation.labelFullTextTip;
     report["buttonHoverTip"] = st.automation.buttonHoverTip;
+    report["dxResourceAudit"] = {{"status", app.resourceAudit.status},
+        {"running", app.resourceAudit.process != nullptr}, {"report", app.resourceAudit.report.u8string()}};
     report["inspectorLanguage"] = inspector::inspectorLanguageCode(app.session.inspectorLanguage);
     report["nodeTree"] = nodeTreeTestState(app, st);
     ordered_json temporaryReferences = ordered_json::array();

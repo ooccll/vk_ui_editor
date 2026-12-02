@@ -258,6 +258,10 @@ Creator 的 `library`。XML 形式的字体和 TiledMap 通过 Windows PowerShel
 规范化后的原转换器/原编译器基准逐字节一致。55 个预制存在无法解析的资源 UUID 或空 Content 引用，
 按预期失败处理。原转换器会静默丢弃部分缺失资源，新入口明确报告这些问题。详见 `tests/out/ccreator_parity/report.json`。
 
+## DX UI 资源审计
+
+从「工具 → UI 资源审计」生成或打开当前 DX 工程的报告。工具调用工程中的 `Tools/UIResourceAudit` 扫描规则，需要本机 Python 3。报告按工程保存在本工具的本地数据目录，同一工程再次扫描时会与上次结果比较。
+
 ## 刷新所有 Atlas、图集打包与PNG转KTX
 
 “图集 → 刷新所有 Atlas”先打开窗口，点击“开始刷新”后才执行任务；执行时按钮变为“取消刷新”。
