@@ -486,7 +486,8 @@ void drawAiAttachmentPreview(Application& app, WorkspaceState& st) {
         invalid = ai.attachmentPreviewWorkspace != st.workspaceId || !st.panels.aiPanelSelected ||
             &aiConversation(app, st) != ai.attachmentPreviewConversation;
         for (const auto& request : app.session.requests)
-            if (request.kind == "activate" || ((request.kind == "new" || request.kind == "new-prefab") && request.activate) ||
+            if (request.kind == "activate" || request.kind == "activate-directory" ||
+                ((request.kind == "new" || request.kind == "new-prefab" || request.kind == "new-directory") && request.activate) ||
                 (request.kind == "close" && request.id == ai.attachmentPreviewWorkspace)) invalid = true;
     }
     const auto popupId = ImGui::GetID("附件预览###ai-attachment-preview");

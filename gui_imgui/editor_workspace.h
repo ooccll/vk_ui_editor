@@ -8,6 +8,7 @@ void finishMoveDrag(WorkspaceState& st);
 bool samePrefabPath(const std::string& a, const std::string& b);
 void openDirPicked(Application& app, WorkspaceState& st);
 void openRecentDirectory(Application& app, WorkspaceState& st, const std::string& path);
+void saveOpenedDirectory(Application& app, const WorkspaceState& st);
 bool drawOpenDirectoryMenu(Application& app, WorkspaceState& st, std::string& selected);
 void loadRecentOpenDirectories(Application& app, const ordered_json& config);
 void setWorkspacePrefabRoot(WorkspaceState& st, const std::string& dir);

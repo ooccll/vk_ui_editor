@@ -111,7 +111,7 @@ static bool removeRecentDirectory(Application& app, const fs::path& path) {
     return true;
 }
 
-static void saveOpenedDirectory(Application& app, const WorkspaceState& st) {
+void saveOpenedDirectory(Application& app, const WorkspaceState& st) {
     const auto path = recentDirectoryPath(st.prefabRoot);
     if (app.sessionReady && !path.empty()) {
         auto& entries = app.session.recentOpenDirectories;
@@ -255,20 +255,38 @@ void loadRecentOpenDirectories(Application& app, const ordered_json& config) {
     if (!app.sessionReady) return;
     auto& entries = app.session.recentOpenDirectories;
     entries.clear();
-    const auto& saved = pr::member(config, "recent_open_directories");
-    if (!saved.is_array()) return;
-    for (const auto& entry : saved) {
-        if (!entry.is_string()) continue;
+    auto append = [&](const ordered_json& entry) {
+        if (entries.size() == kRecentOpenDirectoryLimit || !entry.is_string()) return;
         try {
             const auto& text = entry.get_ref<const std::string&>();
-            if (!u8path(text).is_absolute()) continue;
+            if (!u8path(text).is_absolute()) return;
             auto path = recentDirectoryPath(text);
             if (path.empty() || std::any_of(entries.begin(), entries.end(), [&](const auto& previous) {
                 return sameDirectoryPath(previous, path);
-            })) continue;
+            })) return;
             entries.push_back(std::move(path));
-            if (entries.size() == kRecentOpenDirectoryLimit) break;
         } catch (const std::exception&) { /* 损坏的历史条目不影响工作区恢复。 */ }
+    };
+    const auto& saved = pr::member(config, "recent_open_directories");
+    if (saved.is_array()) for (const auto& entry : saved) {
+        append(entry);
+        if (entries.size() == kRecentOpenDirectoryLimit) break;
+    }
+    if (entries.size() == kRecentOpenDirectoryLimit || pr::member(config, "recent_open_directories_migrated") == true) return;
+
+    // 旧版可能只有分页目录。迁移一次，避免失效历史删除后又从分页加回来。
+    const auto& workspaces = pr::member(config, "workspaces");
+    const auto& activeId = pr::member(config, "active_workspace");
+    if (workspaces.is_array() && activeId.is_number_integer()) {
+        const auto active = std::find_if(workspaces.begin(), workspaces.end(), [&](const auto& workspace) {
+            return pr::member(workspace, "id") == activeId;
+        });
+        if (active != workspaces.end()) append(pr::member(*active, "prefab_root"));
+    }
+    append(pr::member(config, "prefab_root"));
+    if (workspaces.is_array()) for (const auto& workspace : workspaces) {
+        append(pr::member(workspace, "prefab_root"));
+        if (entries.size() == kRecentOpenDirectoryLimit) break;
     }
 }
 
@@ -621,6 +639,7 @@ ordered_json sessionStateJson(Application& app, const WorkspaceState& fallback) 
         ? app.session.inspectorLanguage : inspector::InspectorLanguage::English);
     result["recent_modified"] = recentModifiedJson(app);
     result["recent_open_directories"] = ordered_json::array();
+    result["recent_open_directories_migrated"] = true;
     if (app.sessionReady) for (const auto& directory : app.session.recentOpenDirectories)
         result["recent_open_directories"].push_back(directory.u8string());
     result["prefab_guides"] = ordered_json::object();

@@ -9,6 +9,7 @@ from gui_recent_modified import hover_click
 
 ROOT = Path(__file__).resolve().parents[1]
 HISTORY_KEY = "recent_open_directories"
+MIGRATED_KEY = "recent_open_directories_migrated"
 
 
 def menu(frame=8, index=None):
@@ -41,12 +42,16 @@ def active_root(report):
     return Path(active["prefab_root"])
 
 
+def read_state(state):
+    return json.loads(state.read_text(encoding="utf-8"))
+
+
 def persisted_history(state):
-    return [Path(path) for path in json.loads(state.read_text(encoding="utf-8"))[HISTORY_KEY]]
+    return [Path(path) for path in read_state(state)[HISTORY_KEY]]
 
 
-def save_history(state, entries):
-    state.write_text(json.dumps({HISTORY_KEY: entries}, ensure_ascii=False), encoding="utf-8")
+def save_history(state, entries, **fields):
+    state.write_text(json.dumps({HISTORY_KEY: entries, **fields}, ensure_ascii=False), encoding="utf-8")
 
 
 def main():
@@ -63,6 +68,38 @@ def main():
 
         empty = run(exe, state, "empty", menu(), root=first)
         assert {"menu-pick-directory", "recent-open-directory-empty"} <= empty["controls"].keys()
+
+        legacy_root = folder / "旧版目录"
+        legacy_root.mkdir()
+        state.write_text(json.dumps({"prefab_root": str(legacy_root)}, ensure_ascii=False), encoding="utf-8")
+        save_session = [{"frame": 20, "op": "save-session"}]
+        legacy = run(exe, state, "migrate_legacy_directory", menu() + save_session)
+        assert "recent-open-directory:0" in legacy["controls"]
+        assert persisted_history(state) == [legacy_root] and read_state(state)[MIGRATED_KEY] is True
+
+        legacy_root.rmdir()
+        cleared = run(exe, state, "discard_last_migrated_directory", menu(index=0), root=first)
+        assert "directory-open-error-ok" in cleared["controls"]
+        assert persisted_history(state) == [] and read_state(state)[MIGRATED_KEY] is True
+        reopened = run(exe, state, "keep_removed_history_empty", menu() + save_session)
+        assert active_root(reopened) == first and "recent-open-directory-empty" in reopened["controls"]
+        assert persisted_history(state) == []
+
+        offline = folder / "暂不可用"
+        saved_workspaces = [
+            {"id": 1, "prefab_root": str(first)},
+            {"id": 2, "prefab_root": str(second)},
+            {"id": 3, "prefab_root": str(offline)},
+        ]
+        for name, history, expected in (
+            ("migrate_empty_history", [], [second, first, offline]),
+            ("complete_existing_history", [offline, first], [offline, first, second]),
+        ):
+            save_history(state, list(map(str, history)), version=2, prefab_root=str(second),
+                         active_workspace=2, workspaces=saved_workspaces)
+            migrated = run(exe, state, name, menu() + save_session)
+            assert active_root(migrated) == second and "recent-open-directory:2" in migrated["controls"]
+            assert persisted_history(state) == expected and read_state(state)[MIGRATED_KEY] is True
 
         alias = str(second).upper().replace("\\", "/") + "/."
         save_history(state, [str(first), str(second), alias, str(third), None, "relative/预制"])
@@ -89,7 +126,7 @@ def main():
 
         paths = [folder / f"历史{i:02}" for i in range(25)]
         save_history(state, [str(first), *map(str, paths)])
-        run(exe, state, "history_limit", menu() + [{"frame": 20, "op": "save-session"}], root=first)
+        run(exe, state, "history_limit", menu() + save_session, root=first)
         assert persisted_history(state) == [first, *paths[:19]]
 
         hd_project = folder / "HD" / "CocosCreator" / "project_hd"
@@ -100,6 +137,29 @@ def main():
         cross_project = run(exe, state, "cross_project", menu(index=1), root=first)
         assert len(cross_project["workspaces"]) == 2 and active_root(cross_project) == hd
         assert persisted_history(state) == [hd, first]
+
+        vk = folder / "VK" / "CocosCreator" / "project" / "assets" / "Prefab"
+        vk_subdirectory = vk / "子目录"
+        vk_subdirectory.mkdir(parents=True)
+        command_state = folder / "command_state.json"
+        actions = [
+            {"frame": 2, "op": "ai-prompt", "text": f'切换到 "{vk_subdirectory}"，然后打开 "{hd}"'},
+            {"frame": 3, "op": "ai-test-begin"},
+        ]
+        for frame, directory in ((6, vk_subdirectory), (12, hd)):
+            actions.append({"frame": frame, "op": "ai-test-call", "tool": "prefab_execute_command",
+                            "args": {"command": "workspace.directory", "parameters": {"path": str(directory)}},
+                            "recordAs": "opened_directory"})
+        actions += [
+            {"frame": 15, "op": "wait-workspace-ready", "tab": 2},
+            {"frame": 19, "op": "ai-test-call", "tool": "prefab_wait_job", "jobFrom": "opened_directory"},
+        ]
+        command_run = run(exe, command_state, "workspace_directory_history", actions, root=vk)
+        local, cross, job = [event["result"] for event in command_run["events"] if event["op"] == "ai-test-call"]
+        assert local["ok"] and "jobId" not in local
+        assert cross["ok"] and cross["jobId"] == job["jobId"] and job["status"] == "succeeded"
+        assert job["result"]["workspaceId"] == command_run["activeWorkspace"] and active_root(command_run) == hd
+        assert persisted_history(command_state) == [hd, vk_subdirectory]
 
     print("recent open directories: all scenarios passed", flush=True)
 

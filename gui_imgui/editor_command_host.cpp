@@ -117,7 +117,8 @@ ordered_json jobStarted(const std::shared_ptr<HostJob>& job) {return {{"ok",true
 ordered_json openWorkspaceJob(Application& app, WorkspaceState& source, const std::string& kind,
                               const std::string& root, bool activate) {
     uint64_t id = app.session.nextId;
-    for (const auto& queued : app.session.requests) if (queued.kind == "new" || queued.kind == "new-prefab") ++id;
+    for (const auto& queued : app.session.requests)
+        if (queued.kind == "new" || queued.kind == "new-prefab" || queued.kind == "new-directory") ++id;
     requestWorkspace(app, kind, source.workspaceId, "", root, activate, true, app.ai.turnId);
     return jobStarted(newJob(app, "workspace", id));
 }
@@ -309,9 +310,9 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
     } else if(command=="workspace.directory") {
         const auto root=pr::resolvePrefabDirectory(p.at("path").get<std::string>());
         requireHost(fs::is_directory(u8path(root)),"目录不存在");
-        if(!otherProjectPrefabRoot(view,root).empty()) return openWorkspaceJob(app, view, "new", root, true);
+        if(!otherProjectPrefabRoot(view,root).empty()) return openWorkspaceJob(app, view, "new-directory", root, true);
         setWorkspacePrefabRoot(view, root); ++view.search.directoryGeneration;
-        view.search.indexPath.clear();view.search.indexExplicit=false;view.search.indexLoaded=false;configureWorkspaceIndex(view);refreshList(view);saveGuiState(app,view);
+        view.search.indexPath.clear();view.search.indexExplicit=false;view.search.indexLoaded=false;configureWorkspaceIndex(view);refreshList(view);saveOpenedDirectory(app,view);
     } else if(command=="search.query"||command=="search.similar") {
         if(command=="search.query"){std::snprintf(view.search.searchBuf,sizeof(view.search.searchBuf),"%s",p.at("query").get<std::string>().c_str());view.search.selStructure=p.value("structure","");view.search.selFunction=p.value("function","");}
         requireHost(prepareCommandSearch(view,command=="search.similar"),view.logging.log.empty()?"搜索失败，请检查索引":view.logging.log.back(),"search_failed");
