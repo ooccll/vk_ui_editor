@@ -782,6 +782,7 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
         details["renderedRevision"]=st.preview.renderedRevision;
         details["frameSerial"]=st.preview.frameSerial;
         details["labelFullTextTip"]=st.automation.labelFullTextTip;
+        details["buttonHoverTip"]=st.automation.buttonHoverTip;
         details["synchronousRenders"]=st.loading.synchronousRenders;
         details["previewInvalidated"]=st.preview.previewInvalidated;
         details["layoutSourcesCaptured"]=st.preview.layoutSources.captured;
@@ -997,6 +998,7 @@ void writeInspectorTestReport(Application& app, const WorkspaceState& fallback, 
         {"historyNotes",app.updater.latest ? app.updater.latest->allNotes() : std::string()},
         {"exitRequested",app.session.exitRequested},{"status",app.updater.status}};
     report["labelFullTextTip"] = st.automation.labelFullTextTip;
+    report["buttonHoverTip"] = st.automation.buttonHoverTip;
     report["inspectorLanguage"] = inspector::inspectorLanguageCode(app.session.inspectorLanguage);
     report["nodeTree"] = nodeTreeTestState(app, st);
     ordered_json temporaryReferences = ordered_json::array();

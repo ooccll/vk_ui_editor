@@ -107,6 +107,8 @@ public:
     // 主窗口校验工作区、文档、对象身份与拖动批次。
     std::function<bool(const NodeDragPayload&)> nodeDragValid;
     std::function<std::string(EditDocument&, int, const std::string&, const ordered_json&)> retargetDxWidget;
+    std::function<int(int)> dxTogglePreviewOption;
+    std::function<void(int, int)> setDxTogglePreviewOption;
     // 仅请求宿主定位，不改变 Inspector 当前节点或引用值。
     std::function<void(EditDocument&, int, uint64_t)> revealNodeReference;
     void restoreNodeReferenceFocus() { restoreReferenceFocus_ = !referenceFocusKey_.empty(); }
@@ -314,6 +316,7 @@ private:
     void drawDxLabelScheme(int id, int depth, Property field);
     bool dxButtonGroup(int id, const Property& property);
     void drawDxHoverAnimation(int id, int depth, const std::vector<Property>& fields);
+    void drawDxTogglePreview(int id);
     std::weak_ptr<const pr::AssetIndex> hoverAnimationIndex_;
     std::string hoverAnimationAtlas_;
     std::vector<pr::AtlasAnimationGroup> hoverAnimationGroups_;
@@ -334,7 +337,7 @@ private:
     void drawPolygonField(int id, const Property& property);
     void polygonEditor();
     void drawDxStringBinding(int id, bool localization);
-    void drawDxTargetLabel(int id, int depth, const Property& property);
+    void drawDxTargetLabel(int id, int depth, const Property& property, bool toggle);
     ordered_json groups_;
     int drawnNode_ = -1;
     float scale_ = 1;

@@ -784,15 +784,22 @@ void reportCanvasHoverBatch(WorkspaceState& st, CanvasFrame& frame) {
     }
 }
 
-bool drawLabelFullTextTip(Application& app, WorkspaceState& st, const CanvasFrame& frame) {
+bool drawCanvasContentTip(Application& app, WorkspaceState& st, const CanvasFrame& frame) {
     if (!st.hdProject || !frame.hovered || frame.inTopRuler || frame.inLeftRuler || frame.inRulerCorner ||
         frame.moveInteraction || frame.guideInteraction || st.canvas.moveDrag || st.canvas.guideDragAxis ||
         ImGui::IsMouseDragging(ImGuiMouseButton_Middle) || ImGui::IsMouseDragging(ImGuiMouseButton_Right) ||
         st.selection.hoverCands.empty()) return false;
 
     const auto& hit = st.selection.hits[st.selection.hoverCands[st.selection.hoverIdx]];
-    const auto* fullText = labelFullTextTipAt(st, hit.itemIndex, st.automation.lastHoverDocX, st.automation.lastHoverDocY);
+    const auto hoverTip = dxButtonHoverTipAt(st, hit.itemIndex, st.automation.lastHoverDocX, st.automation.lastHoverDocY);
+    const auto* fullText = hoverTip ? &hoverTip->text :
+        labelFullTextTipAt(st, hit.itemIndex, st.automation.lastHoverDocX, st.automation.lastHoverDocY);
     if (!fullText) return false;
+    if (hoverTip && hoverTip->anchor) {
+        const auto& p = *hoverTip->anchor;
+        ImGui::SetNextWindowPos(ImVec2(frame.imgOrg.x + p.x * st.canvas.zoom, frame.imgOrg.y + p.y * st.canvas.zoom),
+                                ImGuiCond_Always, hoverTip->pivot);
+    }
 
     if (ImGui::BeginTooltip()) {
         ImGui::PushTextWrapPos(360.0f * app.theme.scale);
@@ -800,7 +807,8 @@ bool drawLabelFullTextTip(Application& app, WorkspaceState& st, const CanvasFram
         ImGui::PopTextWrapPos();
         ImGui::EndTooltip();
 #ifdef EDITOR_ENABLE_GUI_TESTS
-        st.automation.labelFullTextTip = *fullText;
+        if (hoverTip) st.automation.buttonHoverTip = *fullText;
+        else st.automation.labelFullTextTip = *fullText;
 #endif
     }
     return true;
@@ -850,7 +858,7 @@ void drawCanvasOverlays(Application& app, WorkspaceState& st, CanvasFrame& frame
     // 同时画会完全叠住）；节点/动态控件的悬停框照旧，只是不再写字。
     const bool guideLabelActive =
         st.canvas.showRuler && (st.canvas.guideHoverAxis != 0 || st.canvas.guideDragAxis != 0);
-    const bool fullTextTip = drawLabelFullTextTip(app, st, frame);
+    const bool fullTextTip = drawCanvasContentTip(app, st, frame);
     if (!st.canvas.dynHoverCands.empty()) {
         // 动态控件悬停/选中（对应 _draw_dynamic_widget_hover_overlay / _draw_selected_dynamic_widget）
         const DynGeom& hg = st.canvas.dynGeom[st.canvas.dynHoverCands[st.canvas.dynHoverIdx]];
@@ -1192,6 +1200,7 @@ void drawPreviewLoadProgress(WorkspaceState& st) {
 void drawCanvasPanel(Application& app, WorkspaceState& st, float availH, bool flushX, CanvasOverlayState& overlay) {
 #ifdef EDITOR_ENABLE_GUI_TESTS
     st.automation.labelFullTextTip.clear();
+    st.automation.buttonHoverTip.clear();
 #endif
     const auto& style = ImGui::GetStyle();
     // 中：画布 + 工具条（宽度 0 = 吃满左列剩余宽度；节点树及属性栏已在左列宽度里扣除）

@@ -40,6 +40,10 @@ struct HoverFramePlayback {
 
 struct PreviewState {
     HoverFramePlayback hoverFrames;
+    std::weak_ptr<inspector::EditDocument> togglePreviewDocument;
+    uint64_t togglePreviewToken = 0;
+    int togglePreviewComponent = -1;
+    int togglePreviewOption = -1;
     // 仅明确打开操作重新请求摘要；普通重绘共享缺失告警基准。
     bool openSummaryPending = true;
     std::string loggedDocumentId;

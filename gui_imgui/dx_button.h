@@ -2,6 +2,7 @@
 #include "prefab_edit.h"
 #include <algorithm>
 #include <sstream>
+#include <string_view>
 
 namespace inspector::dxbutton {
 
@@ -26,6 +27,13 @@ inline bool schemeField(const std::string& name) {
 
 inline bool effectField(const std::string& key) {
     return std::any_of(std::begin(states), std::end(states), [&](const State& s){ return key == s.effect; });
+}
+
+inline Property schemeProperty(const char* key, const char* label) {
+    auto property = field(key, label, "Integer", -1);
+    property.min = -1;
+    property.max = INT32_MAX;
+    return property;
 }
 
 inline constexpr char hoverAnimationEnabled[] = "hoverFrameAnimEnabled";
@@ -67,33 +75,29 @@ inline void addHoverAnimationProperties(std::vector<Property>& fields, bool dx) 
         field(hoverAnimationAtlas, "图集", "cc.SpriteAtlas", nullptr), group, count, speed});
 }
 
-inline bool ownsField(const std::string& name) {
-    static const std::set<std::string> fields{
-        "labelTransTarget", "buttonSFXEnabled", "buttonHitPolygonEnabled", "buttonHitPolygon",
+inline bool tipField(std::string_view name) {
+    static const std::set<std::string_view> fields{
         "buttonTipsEnabled", "buttonTipsTable", "buttonTipsKey", "buttonTipsText",
         "buttonTipsPosition", "buttonTipsAlignment", "buttonTipsOffsetX", "buttonTipsOffsetY"
     };
-    if (fields.count(name) || schemeField(name) || effectField(name)) return true;
+    return fields.count(name) != 0;
+}
+
+inline bool ownsField(const std::string& name) {
+    if (name == "labelTransTarget" || name == "buttonSFXEnabled" || name == "buttonHitPolygonEnabled" ||
+        name == "buttonHitPolygon" || tipField(name) || schemeField(name) || effectField(name)) return true;
     return std::any_of(std::begin(states), std::end(states), [&](const State& state) { return name == state.color; });
 }
 
-inline void addProperties(std::vector<Property>& fields, bool dx) {
-    // Remove raw fallback rows even on older files. Their editor depends on the project.
-    fields.erase(std::remove_if(fields.begin(), fields.end(), [](const Property& p) {
-        return ownsField(p.name);
-    }), fields.end());
-    if (!dx) return;
+inline void orderTransitionProperties(std::vector<Property>& fields) {
     for (const auto* kind : {"Color", "Sprite"}) {
         const auto pressed = std::find_if(fields.begin(), fields.end(), [&](const Property& p){ return p.name == std::string("pressed") + kind; });
         const auto hover = std::find_if(fields.begin(), fields.end(), [&](const Property& p){ return p.name == std::string("hover") + kind; });
         if (pressed != fields.end() && hover != fields.end() && pressed < hover) std::iter_swap(pressed, hover);
     }
-    auto click = std::find_if(fields.begin(), fields.end(), [](const Property& p){ return p.name == "clickEvents"; });
-    std::vector<Property> text{field("labelTransTarget", "TargetLabel", "cc.Node", nullptr)};
-    for (const auto& s : states) text.push_back(field(s.scheme, s.name, "Integer", -1));
-    fields.insert(click, text.begin(), text.end());
-    fields.push_back(field("buttonSFXEnabled", "SFX", "Boolean", false));
-    for (const auto& s : states) fields.push_back(field(s.effect, s.name, "cc.Node", nullptr));
+}
+
+inline void addTipProperties(std::vector<Property>& fields) {
     fields.push_back(field("buttonTipsEnabled","HoverTips","Boolean",false));
     for (const auto& k : {"buttonTipsTable","buttonTipsKey"}) fields.push_back(field(k,"多语言","String",""));
     auto content = field("buttonTipsText","内容","String",""); content.multiline = true;
@@ -111,6 +115,22 @@ inline void addProperties(std::vector<Property>& fields, bool dx) {
         offset.max = std::numeric_limits<float>::max();
         fields.push_back(std::move(offset));
     }
+}
+
+inline void addProperties(std::vector<Property>& fields, bool dx) {
+    // Remove raw fallback rows even on older files. Their editor depends on the project.
+    fields.erase(std::remove_if(fields.begin(), fields.end(), [](const Property& p) {
+        return ownsField(p.name);
+    }), fields.end());
+    if (!dx) return;
+    orderTransitionProperties(fields);
+    auto click = std::find_if(fields.begin(), fields.end(), [](const Property& p){ return p.name == "clickEvents"; });
+    std::vector<Property> text{field("labelTransTarget", "TargetLabel", "cc.Node", nullptr)};
+    for (const auto& s : states) text.push_back(schemeProperty(s.scheme, s.name));
+    fields.insert(click, text.begin(), text.end());
+    fields.push_back(field("buttonSFXEnabled", "SFX", "Boolean", false));
+    for (const auto& s : states) fields.push_back(field(s.effect, s.name, "cc.Node", nullptr));
+    addTipProperties(fields);
     fields.push_back(field("buttonHitPolygonEnabled","Polygon Area","Boolean",false));
     fields.push_back(field("buttonHitPolygon","轮廓","String",""));
 }
@@ -122,10 +142,7 @@ inline int component(const ordered_json& objects, int node, const char* type) {
     return -1;
 }
 
-inline std::string referenceError(const ordered_json& objects, int button, const std::string& key, int target) {
-    if (key == "labelTransTarget" && component(objects, target, "cc.Label") < 0)
-        return "TargetLabel 请选择挂有 Label 的节点";
-    if (!effectField(key)) return {};
+inline std::string effectReferenceError(const ordered_json& objects, int button, int target) {
     const int owner = nodeOfComponent(objects, button);
     const int sfx = component(objects, target, "cc.SFX");
     if (target == owner || sfx < 0 || !objects[sfx].value("_enabled", true))
@@ -170,6 +187,12 @@ inline std::string referenceError(const ordered_json& objects, int button, const
         }
     }
     return {};
+}
+
+inline std::string referenceError(const ordered_json& objects, int button, const std::string& key, int target) {
+    if (key == "labelTransTarget" && component(objects, target, "cc.Label") < 0)
+        return "TargetLabel 请选择挂有 Label 的节点";
+    return effectField(key) ? effectReferenceError(objects, button, target) : std::string{};
 }
 
 inline std::string schemeTargetError(const ordered_json& objects, int button, int target) {

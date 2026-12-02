@@ -37,6 +37,107 @@ ScopedPreviewLayoutVisibility::~ScopedPreviewLayoutVisibility() {
 
 namespace {
 
+bool activeInPreviewTree(const Node* root, const Node* node) {
+    while (node && node != root && node->active) node = node->parent;
+    return node == root && node->active;
+}
+
+Node* referencedNode(PrefabTree& tree, const ordered_json& reference) {
+    const auto found = tree.byIdx.find(refId(reference));
+    return found == tree.byIdx.end() ? nullptr : found->second;
+}
+
+bool isChildOf(const Node* node, const Node* owner) {
+    for (auto* parent = node->parent; parent; parent = parent->parent) {
+        if (parent == owner) return true;
+    }
+    return false;
+}
+
+struct DxToggleVisual {
+    Node* owner;
+    const Comp* toggle;
+    DxTogglePreview state;
+};
+
+std::vector<DxToggleVisual> dxToggleStates(PrefabTree& tree, const DxTogglePreview* preview) {
+    std::vector<DxToggleVisual> states;
+    for (const auto& node : tree.storage) {
+        const auto* toggle = node->getEnabledComponent("cc.Toggle");
+        if (toggle && activeInPreviewTree(tree.root, node.get()))
+            states.push_back({node.get(), toggle, effectiveDxToggleState(toggle->json(), node->idx, preview)});
+    }
+    return states;
+}
+
+// Use the serialized alias first, including explicit null for a cleared slot.
+const ordered_json& toggleProperty(const ordered_json& object, const char* field) {
+    const auto key = std::string("_N$") + field;
+    const auto found = object.find(key);
+    return found == object.end() ? member(object, field) : *found;
+}
+
+void applyDxToggleVisibility(PrefabTree& tree, const DxToggleVisual& visual) {
+    const auto& data = visual.toggle->json();
+    const auto mark = tree.componentObjects.find(refId(firstNonNull(data, "checkMark", "_N$checkMark")));
+    if (mark != tree.componentObjects.end() && typeOf(mark->second) == "cc.Sprite") {
+        auto* node = referencedNode(tree, member(mark->second, "node"));
+        if (node && node != visual.owner) node->active = visual.state.checked;
+    }
+
+    const auto* extension = visual.owner->getComponent("cc.ButtonExt");
+    const auto& effectData = extension && truthy(member(extension->json(), "stateSFXEnabled")) ? extension->json() : data;
+    if (!truthy(member(effectData, "stateSFXEnabled"))) return;
+    const char* const fields[2][5] = {
+        {"uncheckedNormalSFX", "uncheckedHoverSFX", "uncheckedPressedSFX", "uncheckedDisabledSFX", "uncheckedDisabledHoverSFX"},
+        {"checkedNormalSFX", "checkedHoverSFX", "checkedPressedSFX", "checkedDisabledSFX", "checkedDisabledHoverSFX"},
+    };
+    const auto findEffect = [&](const char* field) -> Node* {
+        auto* target = referencedNode(tree, member(effectData, field));
+        return target && isChildOf(target, visual.owner) && target->getEnabledComponent("cc.SFX") ? target : nullptr;
+    };
+    auto* selected = findEffect(fields[visual.state.checked][static_cast<size_t>(visual.state.interaction)]);
+    for (const auto& group : fields) {
+        for (const auto* field : group) {
+            if (auto* target = findEffect(field)) target->active = target == selected;
+        }
+    }
+}
+
+void applyDxToggleTransition(PrefabTree& tree, const DxToggleVisual& visual) {
+    const auto& data = visual.toggle->json();
+    const auto& targetRef = firstNonNull(data, "_N$target", "target");
+    auto* target = targetRef.is_null() ? visual.owner : referencedNode(tree, targetRef);
+    if (!target) return;
+    const auto phase = static_cast<size_t>(visual.state.interaction);
+    const auto& transition = firstNonNull(data, "_N$transition", "transition");
+    if (transition == 2) {
+        auto* sprite = target->sprite();
+        if (!sprite) return;
+        const char* const fields[2][4] = {
+            {"normalSprite", "hoverSprite", "pressedSprite", "disabledSprite"},
+            {"checkedNormalSprite", "checkedHoverSprite", "checkedPressedSprite", "checkedDisabledSprite"},
+        };
+        const bool checked = visual.state.checked && truthy(toggleProperty(data, "enableCheckedSprites"));
+        const auto& frame = toggleProperty(data, fields[checked][phase]);
+        if (!strOr(member(frame, "__uuid__"), "").empty()) (*sprite->data)["_spriteFrame"] = frame;
+    } else if (transition == 1) {
+        const char* const fields[] = {"normalColor", "hoverColor", "pressedColor", "disabledColor"};
+        const auto& color = toggleProperty(data, fields[phase]);
+        if (color.is_object()) {
+            target->colorR = intOr(member(color, "r"), target->colorR);
+            target->colorG = intOr(member(color, "g"), target->colorG);
+            target->colorB = intOr(member(color, "b"), target->colorB);
+            target->colorA = 255;
+            target->opacity = numOr(member(color, "a"), target->opacity);
+        }
+    } else if (transition == 3 && visual.state.interaction == DxToggleInteraction::Pressed) {
+        const double zoom = numOr(member(data, "zoomScale"), 0.9);
+        target->scaleX *= zoom;
+        target->scaleY *= zoom;
+    }
+}
+
 struct DxTextPreview {
     const AssetIndex& index;
     const PipelineOptions& options;
@@ -74,6 +175,8 @@ struct DxTextPreview {
 
     void apply(Node* node);
     void applyLabelScheme(Node& node);
+    bool applyFontScheme(Node& node, const Comp& owner, int schemeId, const DxTextCatalog& catalog);
+    void applyToggleScheme(PrefabTree& tree, const DxToggleVisual& visual);
     void applyLocalization(Node& node);
 };
 
@@ -112,13 +215,18 @@ void DxTextPreview::applyLabelScheme(Node& node) {
     else if (!colorName.empty()) reportSchemeError("颜色方案不存在：" + colorName);
     if (schemeId < 0) return;
 
+    if (applyFontScheme(node, *ext, schemeId, *colors) && !namedColor && !truthy(member(data, "fontSchemeUseNodeColor")))
+        node.labelSchemeColor = node.labelFontScheme->color;
+}
+
+bool DxTextPreview::applyFontScheme(Node& node, const Comp& owner, int schemeId, const DxTextCatalog& catalog) {
     std::string error;
     DxFontSchemeOptions fontOptions;
     fontOptions.locale = options.dxLocale;
-    auto style = colors->resolveScheme(schemeId, fontOptions, error);
+    auto style = catalog.resolveScheme(schemeId, fontOptions, error);
     if (!style) {
-        reportSchemeError(error);
-        return;
+        report(node, owner, "label-font-scheme", error);
+        return false;
     }
 
     double offsetY = 0;
@@ -132,14 +240,41 @@ void DxTextPreview::applyLabelScheme(Node& node) {
         fontFile = (u8path(index.paths().assetsRoot) / u8path(style->asset)).u8string();
     }
     if (fontFile.empty() || !loadFontTables(fontFile)) {
-        reportSchemeError("字体方案资源无法读取：" + style->asset);
-        return;
+        report(node, owner, "label-font-scheme", "字体方案资源无法读取：" + style->asset);
+        return false;
     }
 
     node.previewFontFile = std::move(fontFile);
     node.previewFontOffsetY = offsetY;
-    if (!namedColor && !truthy(member(data, "fontSchemeUseNodeColor"))) node.labelSchemeColor = style->color;
     node.labelFontScheme = std::make_shared<DxFontSchemeStyle>(std::move(*style));
+    return true;
+}
+
+void DxTextPreview::applyToggleScheme(PrefabTree& tree, const DxToggleVisual& visual) {
+    const auto* owner = visual.toggle;
+    if (member(owner->json(), "labelTransTarget").is_null()) {
+        if (const auto* legacy = visual.owner->getComponent("cc.ButtonExt")) owner = legacy;
+    }
+    const auto& data = owner->json();
+    auto* label = referencedNode(tree, member(data, "labelTransTarget"));
+    if (!label || !label->label()) return;
+    const char* const fields[] = {"normalFontSchemeId", "hoverFontSchemeId", "pressedFontSchemeId", "disabledFontSchemeId"};
+    const auto phase = static_cast<size_t>(visual.state.interaction);
+    const auto* field = visual.state.checked && visual.state.interaction != DxToggleInteraction::Disabled
+        ? "checkedNormalFontSchemeId" : fields[phase];
+    const auto readScheme = [&](const char* name) {
+        const auto& id = member(data, name);
+        return id.is_number_integer() && id >= 0 && id <= std::numeric_limits<int>::max() ? id.get<int>() : -1;
+    };
+    int schemeId = readScheme(field);
+    if (schemeId < 0) schemeId = readScheme(fields[0]);
+    if (schemeId < 0) return;
+    const auto* catalog = getCatalog();
+    if (!catalog) {
+        report(*label, *owner, "label-font-scheme", catalogError);
+    } else if (applyFontScheme(*label, *owner, schemeId, *catalog)) {
+        label->labelSchemeColor = label->labelFontScheme->color;
+    }
 }
 
 void DxTextPreview::applyLocalization(Node& node) {
@@ -253,9 +388,7 @@ void prepareSpriteLayout(PrefabTree& tree, const AssetIndex& index) {
             const auto& data = button->json();
             if (firstNonNull(data, "_N$transition", "transition") != 2 ||
                 firstNonNull(data, "_N$interactable", "interactable") == false) continue;
-            const Node* ancestor = node.get();
-            while (ancestor && ancestor != tree.root && ancestor->active) ancestor = ancestor->parent;
-            if (ancestor != tree.root || !ancestor->active) continue;
+            if (!activeInPreviewTree(tree.root, node.get())) continue;
             const auto target = tree.byIdx.find(refId(firstNonNull(data, "_N$target", "target")));
             if (target == tree.byIdx.end()) continue;
             auto* sprite = target->second->sprite();
@@ -276,20 +409,29 @@ void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
     Node* root = tree.root;
     if (root == nullptr) return;
 
-    // 复现 cc.ToggleObject 的显隐语义（脚本运行时行为），必须在任何尺寸/布局计算
-    // 之前，覆盖后的 active 才能参与 SpriteFrame 尺寸、Layout 子项过滤与渲染可见性。
-    if (opt.runtimeVisibility) applyRuntimeVisibilityOverrides(tree);
-    const ScopedPreviewLayoutVisibility previewVisibility(tree, opt.hiddenPreviewNodes, opt.forcedVisiblePreviewNodes);
-
     const std::shared_ptr<const AssetIndex> indexRef = AssetIndex::forPrefab(prefabPath);
     const AssetIndex& index = *indexRef;
+    const bool dxProject = index.paths().isHd;
+    const auto* togglePreview = opt.dxTogglePreview ? &*opt.dxTogglePreview : nullptr;
+
+    // 复现 cc.ToggleObject 的显隐语义（脚本运行时行为），必须在任何尺寸/布局计算
+    // 之前，覆盖后的 active 才能参与 SpriteFrame 尺寸、Layout 子项过滤与渲染可见性。
+    if (opt.runtimeVisibility) applyRuntimeVisibilityOverrides(tree, dxProject, togglePreview);
+    const auto toggles = dxProject ? dxToggleStates(tree, togglePreview) : std::vector<DxToggleVisual>{};
+    for (const auto& toggle : toggles) {
+        applyDxToggleVisibility(tree, toggle);
+        applyDxToggleTransition(tree, toggle);
+    }
+    const ScopedPreviewLayoutVisibility previewVisibility(tree, opt.hiddenPreviewNodes, opt.forcedVisiblePreviewNodes);
+
     applyPreviewFontOverride(root, index, opt.previewFont);
     TextRefresh refresh;
     refresh.diagnostics = opt.diagnostics;
     refresh.atlas = opt.textureDependencies;
-    if (index.paths().isHd) {
+    if (dxProject) {
         DxTextPreview preview{index, opt, refresh, u8path(index.paths().productUiRoot)};
         preview.apply(root);
+        for (const auto& toggle : toggles) preview.applyToggleScheme(tree, toggle);
     }
 
     {

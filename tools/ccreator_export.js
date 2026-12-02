@@ -180,6 +180,17 @@ function createOfflineDb(project, resources, defaults) {
         if (Array.isArray(owner?._components)) owner._components = owner._components.filter(ref => ref?.__id__ !== i);
         continue;
       }
+      if (isDx && o.__type__ === 'cc.Toggle') {
+        // The native parser prefers the serialized fields when both forms exist.
+        // Apply aliases before the default table fills missing fields with null.
+        for (const key of ['transition', 'target', 'interactable', 'isChecked', 'enableCheckedSprites',
+          'normalSprite', 'hoverSprite', 'pressedSprite', 'disabledSprite',
+          'checkedNormalSprite', 'checkedHoverSprite', 'checkedPressedSprite', 'checkedDisabledSprite']) {
+          const stored = '_N$' + key;
+          if (Object.hasOwn(o, stored)) o[key] = o[stored];
+          else if (Object.hasOwn(o, key)) o[stored] = o[key];
+        }
+      }
       const defs = defaultMap.get(o.__type__);
       if (defs) for (const [key, value] of Object.entries(defs)) if (!Object.hasOwn(o, key)) o[key] = copy(value);
       const owner = o.node && objects[o.node.__id__], node = owner ? owner._name : o._name;

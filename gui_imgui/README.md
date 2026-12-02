@@ -671,6 +671,7 @@ gui_imgui\build\vk_ui_editor.exe --no-auto-index
   数值和单位一起校验、提交；Target 通过节点树选择，None 表示直接父节点。DX 的 Target 支持同一预制中的兄弟和子孙节点，换到跨节点目标时会回算边距以保留当前预览位置。Align Mode 下拉保留 Creator 枚举。
   Widget 组件标题、方向文字、Target、Align Mode 和边距输入均支持 Cocos 中文悬停 TIP；输入错误直接在属性面板中显示。
 - **DX Widget 尺寸跟随**。在「尺寸跟随」中选择同一预制里的另一个节点，分别勾选宽度或高度并填写增量。预览按目标节点的内容尺寸加增量计算，结果最低为 0。若跟随轴同时勾选了双边对齐，该轴优先使用跟随尺寸，位置保留左边距或下边距。
+- **DX Toggle 状态**。在「Checked Transition」中配置选中组贴图，在「TargetLabel」中配置五态字体方案。状态特效可指定各状态的子节点。切换「状态预览」可检查八种状态的贴图、文字和节点显隐，预览选择不会写入预制。
 - **属性中文 TIP**：鼠标移到属性标题上立即显示本机 Cocos Creator 2.4.9 的原文说明；长说明自动换行，
   随界面 DPI 缩放，移开后消失。覆盖 Node、内置组件及有声明说明的 Lua/定制组件；没有原文的字段保持原有提示。
   文案编入 exe，正常运行无需安装 Creator。Size、SpriteFrame、事件子字段等专用属性也使用 Creator 的对应说明。

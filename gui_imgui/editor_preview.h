@@ -16,6 +16,12 @@ GpuPreview::View displayedPreviewRect(const PreviewState& preview);
 bool displaysFullCanvas(const PreviewState& preview);
 bool setPreviewView(Application& app, WorkspaceState& st, const GpuPreview::View& view, std::string& error);
 const std::string* labelFullTextTipAt(const WorkspaceState& st, int nodeId, float docX, float docY);
+struct DxButtonHoverTip {
+    std::string text;
+    std::optional<ImVec2> anchor;
+    ImVec2 pivot;
+};
+std::optional<DxButtonHoverTip> dxButtonHoverTipAt(const WorkspaceState& st, int nodeId, float docX, float docY);
 void updateHoverFrameAnimation(Application& app, WorkspaceState& st, const ImVec2* mouse,
                                const GpuPreview::View& view);
 // 提交待处理的播放时间，并确保画布和导出像素都对应最新的预览状态。

@@ -3,6 +3,7 @@
 #include "asset_index.h"
 #include "diagnostics.h"
 #include "dx_localization.h"
+#include "dx_toggle.h"
 #include "prefab_tree.h"
 #include "font_resolve.h"
 #include <set>
@@ -38,6 +39,8 @@ struct PipelineOptions {
     // Static-builtins exports isolate custom script components, including
     // ToggleObject. Interactive/game previews keep their existing behavior.
     bool runtimeVisibility = true;
+    // Preview one Toggle state without modifying its serialized configuration.
+    std::optional<DxTogglePreview> dxTogglePreview;
     // 仅布局期间覆盖预览显隐；不修改文档或布局结束后的 Node::active。
     std::set<int> hiddenPreviewNodes;
     std::set<int> forcedVisiblePreviewNodes;

@@ -18,6 +18,16 @@ static bool forceFullPreview();
 static NodeScreenRect subtreeScreenBounds(const pr::Node& node, const pr::Viewport& vp, const pr::AssetIndex& index);
 static bool subtreeHasInvertedMask(pr::Node& node);
 
+static std::optional<pr::DxTogglePreview> activeDxTogglePreview(const WorkspaceState& st) {
+    const auto& preview = st.preview;
+    const int id = preview.togglePreviewComponent;
+    if (!st.hdProject || preview.togglePreviewOption < 0 || preview.togglePreviewOption > 7 ||
+        preview.togglePreviewDocument.lock() != st.editDocument || !st.editDocument->validObject(id) ||
+        preview.togglePreviewToken != st.editDocument->objectToken(id)) return std::nullopt;
+    return pr::DxTogglePreview{nodeOfComponent(st.editDocument->doc.arr, id), preview.togglePreviewOption >= 4,
+        static_cast<pr::DxToggleInteraction>(preview.togglePreviewOption % 4)};
+}
+
 void invalidateViewResourcePreview(WorkspaceState& view, bool keepPicker) {
     if (!keepPicker) view.panels.inspectorUi.invalidateAssets(true);
     view.preview.previewTextRaster.reset();
@@ -593,6 +603,7 @@ bool preparePreviewLayout(Application& app, WorkspaceState& st, PreviewRenderFra
     }
     frame.po = pr::PipelineOptions{};
     frame.po.dxLocale = st.preview.dxLocale;
+    if (frame.next == st.editDocument) frame.po.dxTogglePreview = activeDxTogglePreview(st);
     frame.po.dxLocalizationDependencies = &frame.dxLocalizationDependencies;
     if (st.hdProject) frame.po.diagnostics = &frame.layoutDiagnostics;
     if (st.hdProject && frame.animationOverridesReady) frame.po.widgetCanvas = &frame.widgetCanvas;
@@ -1196,18 +1207,8 @@ static bool hitsHoverFrameControl(const pr::Node& node, const pr::RenderOptions&
     return inside;
 }
 
-const std::string* labelFullTextTipAt(const WorkspaceState& st, int nodeId, float docX, float docY) {
-    const auto& preview = st.preview;
-    if (!preview.previewTree || preview.previewInvalidated || preview.renderedRevision != st.editDocument->revision ||
-        !preview.previewRenderOptions.showText || preview.previewRenderOptions.scale <= 0) return nullptr;
-    const auto node = preview.previewTree->byIdx.find(nodeId);
-    if (node == preview.previewTree->byIdx.end() || node->second->colorA <= 0) return nullptr;
-    const auto* text = pr::dxLabelFullTextTip(*node->second);
-    if (!text) return nullptr;
-    const double scale = preview.previewRenderOptions.scale;
-    const double x = docX / scale, y = (preview.imgH - docY) / scale;
-    if (!hitsHoverFrameControl(*node->second, preview.previewRenderOptions, {}, x, y)) return nullptr;
-    for (auto* ancestor = node->second; ancestor; ancestor = ancestor->parent) {
+static bool insideTipMasks(const PreviewState& preview, pr::Node& node, double x, double y) {
+    for (auto* ancestor = &node; ancestor; ancestor = ancestor->parent) {
         const auto* mask = ancestor->getEnabledComponent("cc.Mask");
         if (!mask) continue;
         const auto& data = mask->json();
@@ -1229,9 +1230,65 @@ const std::string* labelFullTextTipAt(const WorkspaceState& st, int nodeId, floa
                 inside = image.at(px, py)[3] >= threshold * 255.0;
             }
         }
-        if (inside == pr::truthy(pr::firstNonNull(data, "_N$inverted", "_inverted"))) return nullptr;
+        if (inside == pr::truthy(pr::firstNonNull(data, "_N$inverted", "_inverted"))) return false;
     }
+    return true;
+}
+
+const std::string* labelFullTextTipAt(const WorkspaceState& st, int nodeId, float docX, float docY) {
+    const auto& preview = st.preview;
+    if (!preview.previewTree || preview.previewInvalidated || preview.renderedRevision != st.editDocument->revision ||
+        !preview.previewRenderOptions.showText || preview.previewRenderOptions.scale <= 0) return nullptr;
+    const auto node = preview.previewTree->byIdx.find(nodeId);
+    if (node == preview.previewTree->byIdx.end() || node->second->colorA <= 0) return nullptr;
+    const auto* text = pr::dxLabelFullTextTip(*node->second);
+    if (!text) return nullptr;
+    const double scale = preview.previewRenderOptions.scale;
+    const double x = docX / scale, y = (preview.imgH - docY) / scale;
+    if (!hitsHoverFrameControl(*node->second, preview.previewRenderOptions, {}, x, y) ||
+        !insideTipMasks(preview, *node->second, x, y)) return nullptr;
     return text;
+}
+
+std::optional<DxButtonHoverTip> dxButtonHoverTipAt(const WorkspaceState& st, int nodeId, float docX, float docY) {
+    const auto& preview = st.preview;
+    const double scale = preview.previewRenderOptions.scale;
+    if (!st.hdProject || !preview.previewTree || preview.previewInvalidated ||
+        preview.renderedRevision != st.editDocument->revision || !preview.visualProbeIndex || scale <= 0) return std::nullopt;
+    const auto hit = preview.previewTree->byIdx.find(nodeId);
+    if (hit == preview.previewTree->byIdx.end()) return std::nullopt;
+    const double x = docX / scale, y = (preview.imgH - docY) / scale;
+    if (!insideTipMasks(preview, *hit->second, x, y)) return std::nullopt;
+    for (auto* node = hit->second; node; node = node->parent) {
+        const auto* component = node->getEnabledComponent("cc.Toggle");
+        if (!component) component = node->getEnabledComponent("cc.Button");
+        if (!component) continue;
+        const auto& data = component->json();
+        if (pr::member(data, "buttonTipsEnabled") != true ||
+            pr::firstNonNull(data, "_N$interactable", "interactable") == false ||
+            !hitsHoverFrameControl(*node, preview.previewRenderOptions, {}, x, y)) continue;
+        DxButtonHoverTip tip;
+        tip.text = pr::strOr(pr::member(data, "buttonTipsText"), "");
+        const auto table = pr::strOr(pr::member(data, "buttonTipsTable"), "");
+        const auto key = pr::strOr(pr::member(data, "buttonTipsKey"), "");
+        if (!table.empty() && !key.empty()) {
+            std::string error;
+            const auto root = u8path(preview.visualProbeIndex->paths().productUiRoot);
+            if (auto text = pr::resolveDxString(root, table, key, preview.dxLocale, error)) tip.text = std::move(*text);
+        }
+        if (tip.text.empty()) continue;
+        if (pr::intOr(pr::member(data, "buttonTipsPosition"), 1) == 0) {
+            static constexpr float points[][2] = {{.5f,0},{.5f,1},{0,.5f},{1,.5f},{1,0},{1,1},{0,1},{0,0}};
+            const auto& point = points[std::clamp(pr::intOr(pr::member(data, "buttonTipsAlignment"), 0), 0, 7)];
+            const double dx = pr::numOr(pr::member(data, "buttonTipsOffsetX"), 0);
+            const double dy = pr::numOr(pr::member(data, "buttonTipsOffsetY"), 0);
+            tip.anchor = ImVec2(float((node->absLeft + point[0] * node->absWidth + dx) * scale),
+                float(preview.imgH - (node->absBottom + (1 - point[1]) * node->absHeight + dy) * scale));
+            tip.pivot = ImVec2(1 - point[0], 1 - point[1]);
+        }
+        return tip;
+    }
+    return std::nullopt;
 }
 
 void updateHoverFrameAnimation(Application& app, WorkspaceState& st, const ImVec2* mouse,
@@ -1254,8 +1311,10 @@ void updateHoverFrameAnimation(Application& app, WorkspaceState& st, const ImVec
             playback.revision = st.editDocument->revision;
             collectHoverFrameControls(playback, tree, *preview.visualProbeIndex);
         }
+        const auto forced = activeDxTogglePreview(st);
         for (int i = int(playback.controls.size()) - 1; i >= 0; --i) {
             const auto& control = playback.controls[i];
+            if (forced && control.owner == forced->nodeId) continue;
             const auto node = tree.byIdx.find(control.owner);
             if (node != tree.byIdx.end() && hitsHoverFrameControl(*node->second, options, control.hitPolygon,
                     mouse->x / options.scale, (preview.imgH - mouse->y) / options.scale)) {

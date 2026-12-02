@@ -3,6 +3,7 @@
 #include "component_materials.h"
 #include "dx_button.h"
 #include "dx_button_tips.h"
+#include "dx_toggle.h"
 #include "dx_editor_components.h"
 #include "dx_widget.h"
 #include "dx_text_catalog.h"
@@ -1417,14 +1418,24 @@ bool Inspector::flush(EditDocument& document) {
             if (!message.empty()) { error = message; ok = false; }
             continue;
         }
-        const bool dxButton = isDx_ && document.validObject(a.id) && objectType(document.doc.arr[a.id]) == "cc.Button";
-        const bool assigningFont = dxButton && a.path.size() > 1 && dxbutton::schemeField(a.path.substr(1)) && a.value != -1;
-        const bool movingStyledLabel = dxButton && a.path == "/labelTransTarget" && !a.value.is_null() &&
-            !document.value(a.id, a.path).is_null() && std::any_of(std::begin(dxbutton::states), std::end(dxbutton::states),
-                [&](const dxbutton::State& s) { return document.doc.arr[a.id].value(s.scheme, -1) >= 0; });
+        const auto& objects = document.doc.arr;
+        const auto type = isDx_ && document.validObject(a.id) ? objectType(objects[a.id]) : "";
+        const bool dxButton = type == "cc.Button";
+        const bool dxToggle = type == "cc.Toggle" || (type == "cc.ButtonExt" &&
+            dxbutton::component(objects, nodeOfComponent(objects, a.id), "cc.Toggle") >= 0);
+        const auto key = a.path.size() > 1 ? a.path.substr(1) : std::string{};
+        const bool assigningFont = ((dxButton && dxbutton::schemeField(key)) ||
+                                    (dxToggle && dxtoggle::fontField(key))) && a.value != -1;
+        const bool selectingLabel = (dxButton || dxToggle) && key == "labelTransTarget" && !a.value.is_null();
+        const auto hasScheme = [&](const char* field) { return pr::intOr(pr::member(objects[a.id], field), -1) >= 0; };
+        const bool movingStyledLabel = selectingLabel && (dxToggle ?
+            std::any_of(std::begin(dxtoggle::fonts), std::end(dxtoggle::fonts),
+                        [&](const auto& state) { return hasScheme(state.key); }) :
+            !document.value(a.id, a.path).is_null() &&
+            std::any_of(std::begin(dxbutton::states), std::end(dxbutton::states),
+                        [&](const auto& state) { return hasScheme(state.scheme); }));
         if (assigningFont || movingStyledLabel) {
             const int target = refId(movingStyledLabel ? a.value : document.value(a.id, "/labelTransTarget"));
-            const auto& objects = document.doc.arr;
             const int label = dxbutton::component(objects, target, "cc.Label");
             const int ext = dxbutton::component(objects, target, "cc.LabelExt");
             if (label >= 0 && (ext < 0 || !objects[ext].value("_enabled",true) || objects[ext].value("fontSchemeId",-1) < 0)) {
@@ -2013,8 +2024,13 @@ std::vector<int> Inspector::nodeReferenceCandidates(int id, const Property& p, i
             reason = widgetPositionTargetError(document_->doc.arr, id, node, isDx_);
             if (!reason.empty()) return {};
         }
-        if (isDx_ && objectType(document_->doc.arr[id]) == "cc.Button") {
-            reason = dxbutton::referenceError(document_->doc.arr, id, p.name, node);
+        if (isDx_) {
+            const auto& objects = document_->doc.arr;
+            const auto type = objectType(objects[id]);
+            if (type == "cc.Button") reason = dxbutton::referenceError(objects, id, p.name, node);
+            else if (type == "cc.Toggle" || (type == "cc.ButtonExt" &&
+                dxbutton::component(objects, nodeOfComponent(objects, id), "cc.Toggle") >= 0))
+                reason = dxtoggle::referenceError(objects, id, p.name, node);
             if (!reason.empty()) return {};
         }
         return {node};
@@ -3159,7 +3175,7 @@ void Inspector::drawDxRichTextSizeMode(int id, const std::string& widthPath, dou
 }
 
 bool Inspector::dxButtonGroup(int id, const Property& p) {
-    const auto path = "/" + p.key, key = fieldId(id, path);
+    const auto path = "/" + token(storageKey(document_->doc.arr[id], p)), key = fieldId(id, path);
     ImGui::PushID(key.c_str());
     ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
     ImGui::SetNextItemOpen(true, ImGuiCond_Once);
@@ -3337,7 +3353,7 @@ void Inspector::drawDxLabelScheme(int id, int depth, Property field) {
     drawValue(id, "/" + token(storageKey(object, field)), field, value, depth);
 }
 
-void Inspector::drawDxTargetLabel(int id, int depth, const Property& p) {
+void Inspector::drawDxTargetLabel(int id, int depth, const Property& p, bool toggle) {
     if (!dxButtonGroup(id, p)) return;
     const auto& owner = document_->doc.arr[id];
     const int target = refId(propertyValue(owner, p));
@@ -3354,11 +3370,14 @@ void Inspector::drawDxTargetLabel(int id, int depth, const Property& p) {
         nextSchemeCheck_ = ImGui::GetTime() + 1;
     }
     if (!schemeError_.empty()) { ImGui::TableNextRow(); ImGui::TableSetColumnIndex(1); ImGui::TextWrapped("%s", schemeError_.c_str()); }
-    for (const auto& state : dxbutton::states) {
-        auto scheme = dxbutton::field(state.scheme, state.name, "Integer", -1);
+    const auto drawScheme = [&](const char* key, const char* name) {
+        auto scheme = document_->describeProperty(id, key);
+        scheme.label = name;
         scheme.enums = schemeChoices_;
-        drawValue(id, "/" + scheme.key, scheme, propertyValue(owner, scheme), depth + 1);
-    }
+        drawValue(id, "/" + token(storageKey(owner, scheme)), scheme, propertyValue(owner, scheme), depth + 1);
+    };
+    if (toggle) for (const auto& state : dxtoggle::fonts) drawScheme(state.key, state.name);
+    else for (const auto& state : dxbutton::states) drawScheme(state.scheme, state.name);
 }
 
 void Inspector::drawDxHoverAnimation(int id, int depth, const std::vector<Property>& fields) {
@@ -3391,6 +3410,43 @@ void Inspector::drawDxHoverAnimation(int id, int depth, const std::vector<Proper
     }
 }
 
+void Inspector::drawDxTogglePreview(int id) {
+    if (!dxTogglePreviewOption || !setDxTogglePreviewOption) return;
+    struct Choice { const char* key; const char* chinese; const char* english; };
+    static constexpr Choice modes[] = {
+        {"automatic", "当前配置", "Current Settings"},
+        {"unchecked-normal", "未选中 · 常态", "Unchecked · Normal"},
+        {"unchecked-hover", "未选中 · 悬停", "Unchecked · Hover"},
+        {"unchecked-pressed", "未选中 · 按下", "Unchecked · Pressed"},
+        {"unchecked-disabled", "未选中 · 禁用", "Unchecked · Disabled"},
+        {"checked-normal", "选中 · 常态", "Checked · Normal"},
+        {"checked-hover", "选中 · 悬停", "Checked · Hover"},
+        {"checked-pressed", "选中 · 按下", "Checked · Pressed"},
+        {"checked-disabled", "选中 · 禁用", "Checked · Disabled"},
+    };
+    const bool chinese = language_ == InspectorLanguage::Chinese;
+    const auto caption = [&](const Choice& choice) { return chinese ? choice.chinese : choice.english; };
+    const int selected = std::clamp(dxTogglePreviewOption(id) + 1, 0, int(std::size(modes)) - 1);
+    const auto key = std::to_string(id) + ":toggle-preview-state";
+    ImGui::PushID(key.c_str());
+    ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+    ImGui::TextWrapped("%s", chinese ? "状态预览" : "State Preview");
+    itemTooltip("只切换画布中的显示状态", scale_);
+    ImGui::TableSetColumnIndex(1);
+    ImGui::SetNextItemWidth(-1);
+    fitPropertyComboOptions(ImGui::CalcTextSize(caption(modes[4])).x);
+    if (ImGui::BeginCombo("##value", caption(modes[selected]), ImGuiComboFlags_HeightLarge)) {
+        for (int i = 0; i < int(std::size(modes)); ++i) {
+            if (ImGui::Selectable(caption(modes[i]), i == selected) && i != selected)
+                setDxTogglePreviewOption(id, i - 1);
+            record(key + ":option:" + modes[i].key);
+        }
+        ImGui::EndCombo();
+    }
+    record(key); propertyLabels[key + ":value"] = caption(modes[selected]);
+    ImGui::PopID();
+}
+
 void Inspector::drawProperties(int id, int depth) {
     if (!document_->validObject(id)) return;
     const auto& o = document_->doc.arr[id];
@@ -3399,6 +3455,11 @@ void Inspector::drawProperties(int id, int depth) {
         if (isDx_) drawDxStringBinding(id, true);
         return;
     }
+    const bool dxToggle = isDx_ && type == "cc.Toggle";
+    const bool dxButton = isDx_ && type == "cc.Button";
+    const bool toggleExtension = isDx_ && type == "cc.ButtonExt" &&
+        dxbutton::component(document_->doc.arr, nodeOfComponent(document_->doc.arr, id), "cc.Toggle") >= 0;
+    if (dxToggle) drawDxTogglePreview(id);
     auto fields = properties(o, PropertyList::Inspector, isDx_);
     const bool labelFontLocked = isDx_ && type == "cc.Label" && dxLabelFontLocked(id);
     const bool bitmapFont = type == "cc.Label" && !labelFontLocked && labelUsesBitmapFont(o, fields);
@@ -3426,19 +3487,37 @@ void Inspector::drawProperties(int id, int depth) {
             if (p.name == "fontSchemeColorName") drawDxLabelOverflowOptions(id, depth);
             continue;
         }
-        if (isDx_ && type == "cc.Button") {
-            if (p.name == "labelTransTarget") { drawDxTargetLabel(id, depth, p); continue; }
-            if (p.name == "buttonSFXEnabled") {
-                if (dxButtonGroup(id, p) && propertyValue(o, p) == true) {
-                    for (const auto& s : dxbutton::states) {
-                        const auto slot = dxbutton::field(s.effect, s.name, "cc.Node", nullptr);
-                        drawValue(id, "/" + slot.key, slot, propertyValue(o, slot), depth + 1);
+        if (toggleExtension && dxtoggle::ownsField(p.name)) continue;
+        if (dxButton || dxToggle) {
+            if (p.name == "labelTransTarget") {
+                const int owner = dxToggle ? dxtoggle::labelOwner(document_->doc.arr, id) : id;
+                drawDxTargetLabel(owner, depth, document_->describeProperty(owner, p.name), dxToggle);
+                continue;
+            }
+            if (dxToggle && p.name == dxtoggle::checkedImagesEnabled) {
+                if (transition == 2 && dxButtonGroup(id, p) && propertyValue(o, p) == true) {
+                    for (const auto& state : dxtoggle::images) {
+                        const auto property = document_->describeProperty(id, state.key);
+                        drawValue(id, "/" + token(storageKey(o, property)), property, propertyValue(o, property), depth + 1);
                     }
                 }
                 continue;
             }
-            if (p.name == "buttonHitPolygonEnabled") { drawPolygonField(id,p); continue; }
-            if (p.name == "buttonHitPolygon") continue;
+            if (p.name == (dxToggle ? dxtoggle::effectsEnabled : "buttonSFXEnabled")) {
+                const int owner = dxToggle ? dxtoggle::effectOwner(document_->doc.arr, id) : id;
+                const auto& object = document_->doc.arr[owner];
+                const auto enabled = document_->describeProperty(owner, p.name);
+                if (dxButtonGroup(owner, enabled) && propertyValue(object, enabled) == true) {
+                    const auto drawSlot = [&](const char* key) {
+                        const auto slot = document_->describeProperty(owner, key);
+                        drawValue(owner, "/" + token(storageKey(object, slot)), slot, propertyValue(object, slot), depth + 1);
+                    };
+                    if (dxToggle) for (const auto& state : dxtoggle::effects) drawSlot(state.key);
+                    else for (const auto& state : dxbutton::states) drawSlot(state.effect);
+                }
+                continue;
+            }
+            if (dxButton && p.name == "buttonHitPolygonEnabled") { drawPolygonField(id,p); continue; }
             if (p.name == "buttonTipsEnabled") {
                 if (dxButtonGroup(id,p) && propertyValue(o,p) == true) {
                     drawDxStringBinding(id, false);
@@ -3453,7 +3532,7 @@ void Inspector::drawProperties(int id, int depth) {
                 }
                 continue;
             }
-            if (dxbutton::ownsField(p.name)) continue;
+            if (dxToggle ? dxtoggle::ownsField(p.name) : dxbutton::ownsField(p.name)) continue;
         }
         if (isDx_ && dxbutton::hasHoverAnimation(type) && dxbutton::hoverAnimationField(p.name)) {
             if (p.name == dxbutton::hoverAnimationEnabled && dxButtonGroup(id, p) && propertyValue(o, p) == true)
@@ -3999,15 +4078,10 @@ void Inspector::legacyReferencePicker() {
         const bool searchActive = pickerSearch("搜索节点名称、路径或类型");
         const auto query = lower(displayPath(picker_.search));
         const auto expected = picker_.property.type == "Object" ? "" : picker_.property.type;
-        const bool widgetTarget = objectType(document_->doc.arr[picker_.id]) == "cc.Widget" &&
-            picker_.property.name == "target";
         auto canSelectNode = [&](int id) {
-            if (picker_.property.name == pr::dxwidget::target && objectType(document_->doc.arr[picker_.id]) == "cc.Widget" &&
-                !widgetSizeTargetError(document_->doc.arr, picker_.id, id).empty()) return false;
-            if (isDx_ && objectType(document_->doc.arr[picker_.id]) == "cc.Button" &&
-                !dxbutton::referenceError(document_->doc.arr, picker_.id, picker_.property.name, id).empty()) return false;
+            std::string reason;
             return (expected.empty() || expected == "cc.Node") &&
-                (!widgetTarget || widgetPositionTargetError(document_->doc.arr, picker_.id, id, isDx_).empty());
+                !nodeReferenceCandidates(picker_.id, picker_.property, id, reason).empty();
         };
         auto canSelectComponent = [&](int id) {
             if (!document_->validObject(id) || !isComponent(document_->doc.arr[id])) return false;

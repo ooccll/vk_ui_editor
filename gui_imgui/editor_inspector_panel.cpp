@@ -291,6 +291,20 @@ void drawInspectorContents(Application& app, WorkspaceState& st) {
                                                 const std::string& path, const ordered_json& value) {
         return retargetDxWidget(st, document, id, path, value);
     };
+    st.panels.inspectorUi.dxTogglePreviewOption = [&st](int id) {
+        const auto& preview = st.preview;
+        return preview.togglePreviewDocument.lock() == st.editDocument && preview.togglePreviewComponent == id &&
+            preview.togglePreviewToken == st.editDocument->objectToken(id) ? preview.togglePreviewOption : -1;
+    };
+    st.panels.inspectorUi.setDxTogglePreviewOption = [&st](int id, int option) {
+        auto& preview = st.preview;
+        preview.togglePreviewDocument = st.editDocument;
+        preview.togglePreviewComponent = id;
+        preview.togglePreviewToken = st.editDocument->objectToken(id);
+        preview.togglePreviewOption = option;
+        preview.hoverFrames = {};
+        preview.previewInvalidated = true;
+    };
     st.panels.inspectorUi.revealNodeReference = [&st](inspector::EditDocument& document, int node, uint64_t token) {
         if (&document != st.editDocument.get() || !token || document.objectToken(node) != token) return;
         auto& reveal = st.panels.referenceReveal;

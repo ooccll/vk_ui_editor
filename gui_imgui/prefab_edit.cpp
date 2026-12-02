@@ -4,6 +4,7 @@
 #include "dx_button_tips.h"
 #include "dx_button_polygon.h"
 #include "dx_editor_components.h"
+#include "dx_toggle.h"
 #include "dx_widget.h"
 #include "inspector_schema_data.h"
 #include "inspector_order_data.h"
@@ -372,6 +373,10 @@ const std::vector<ComponentChoice>& componentCatalog(bool dxProject) {
                 for (const auto& field : widgetSizeProperties()) choice.defaults[field.key] = field.fallback;
             } else if (choice.type == kLabelExtType) {
                 choice.defaults[kLabelFontScheme] = 0;
+            } else if (choice.type == "cc.Button") {
+                for (const auto& state : dxbutton::states) choice.defaults[state.scheme] = 0;
+            } else if (choice.type == "cc.Toggle" || choice.type == "cc.ButtonExt") {
+                for (const auto& state : dxtoggle::fonts) choice.defaults[state.key] = 0;
             }
         }
         const auto position = std::find_if(out.begin(), out.end(), [](const ComponentChoice& choice) {
@@ -1744,6 +1749,8 @@ std::vector<Property> properties(const ordered_json& o, PropertyList list, bool 
             out.push_back(fromJson({{"name", kLabelUseNodeColor}, {"type", "Boolean"}, {"default", false}}));
     }
     if (t == "cc.Button") dxbutton::addProperties(out, dxProject);
+    if (t == "cc.Toggle") dxtoggle::addProperties(out, dxProject, list == PropertyList::All);
+    if (dxProject && t == "cc.ButtonExt") dxtoggle::addLegacyProperties(out, list == PropertyList::All);
     if (dxbutton::hasHoverAnimation(t)) dxbutton::addHoverAnimationProperties(out, dxProject);
     return out;
 }
@@ -1762,6 +1769,7 @@ Property propertyFor(const ordered_json& o, const std::string& key, bool dxProje
     if (o.contains(key)) p.fallback = o[key];
     const auto type = objectType(o);
     p.readOnly = (!dxProject && (dxcomponent::displayName(type) || (type == "cc.Button" && dxbutton::ownsField(key)) ||
+                 (type == "cc.Toggle" && dxtoggle::ownsField(key)) ||
                  (type == "cc.Widget" && pr::dxwidget::isSizeAnchorField(key)) ||
                  (dxbutton::hasHoverAnimation(type) && dxbutton::hoverAnimationField(key)))) ||
                  (isInternalField(key) && key != "_name" && key != "_enabled") ||
@@ -2157,41 +2165,64 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
             }
         }
     }
-    if (type == "cc.Button" && isDxProject()) {
-        if (property.name == "buttonHitPolygon" && !v.get_ref<const std::string&>().empty()) {
+    const bool dxButton = type == "cc.Button" && isDxProject();
+    const bool dxToggle = type == "cc.Toggle" && isDxProject();
+    const bool legacyToggle = type == "cc.ButtonExt" && isDxProject() &&
+        dxbutton::component(doc.arr, nodeOfComponent(doc.arr, id), "cc.Toggle") >= 0;
+    if (dxButton || dxToggle || legacyToggle) {
+        if (dxButton && property.name == "buttonHitPolygon" && !v.get_ref<const std::string&>().empty()) {
             try {
                 const auto normalized = polygon::storage(polygon::read(v.get_ref<const std::string&>()));
                 if (normalized != v) return setProperty(id,property,normalized);
             } catch (const std::exception& ex) { return ex.what(); }
         }
-        if ((dxbutton::effectField(property.name) && !v.is_null()) || (property.name == "buttonSFXEnabled" && v == true)) {
-            for (const auto& s : dxbutton::states) {
-                if (dxbutton::effectField(property.name) && property.name != s.effect) continue;
-                const auto slot = property.name == s.effect ? v : o.value(s.effect, ordered_json{});
-                if (slot.is_null()) continue;
-                const auto message = dxbutton::referenceError(doc.arr, id, s.effect, refId(slot));
+        const auto effectEnabled = dxButton ? "buttonSFXEnabled" : dxtoggle::effectsEnabled;
+        const bool enablingEffects = property.name == effectEnabled && v == true;
+        const bool settingEffect = dxButton ? dxbutton::effectField(property.name) : dxtoggle::effectField(property.name);
+        if (settingEffect && !v.is_null()) {
+            const auto message = dxbutton::effectReferenceError(doc.arr, id, refId(v));
+            if (!message.empty()) return message;
+        }
+        if (enablingEffects) {
+            if (!dxButton) {
+                const int peer = dxToggle ? dxtoggle::buttonExtension(doc.arr, id)
+                    : dxbutton::component(doc.arr, nodeOfComponent(doc.arr, id), "cc.Toggle");
+                if (peer >= 0 && pr::member(doc.arr[peer], dxtoggle::effectsEnabled) == true)
+                    return "同一个 Toggle 只能在本组件或 ButtonExt 上配置状态特效";
+            }
+            for (auto slot = o.begin(); slot != o.end(); ++slot) {
+                const bool effect = dxButton ? dxbutton::effectField(slot.key()) : dxtoggle::effectField(slot.key());
+                if (!effect || slot->is_null()) continue;
+                const auto message = dxbutton::effectReferenceError(doc.arr, id, refId(*slot));
                 if (!message.empty()) return message;
             }
         }
+        const auto useScheme = [&](const std::string& key) {
+            return dxButton ? dxbutton::schemeField(key) : dxtoggle::fontField(key);
+        };
         if (property.name == "labelTransTarget") {
             const int target = refId(v);
+            // New Toggle labels keep their preconfigured states on the first bind.
+            const bool resetStates = v.is_null() || (dxButton && before.is_null());
             if (!v.is_null()) {
                 auto message = dxbutton::referenceError(doc.arr, id, property.name, target);
                 if (!message.empty()) return message;
-                for (const auto& s : dxbutton::states) if (!before.is_null() && o.value(s.scheme, -1) >= 0) {
+                bool styled = false;
+                for (auto item = o.begin(); item != o.end(); ++item)
+                    styled |= useScheme(item.key()) && pr::numOr(*item, -1) >= 0;
+                if (!resetStates && styled) {
                     message = dxbutton::schemeTargetError(doc.arr, id, target);
                     if (!message.empty()) return message;
-                    break;
                 }
             }
-            if (v.is_null() || before.is_null()) {
-                for (const auto& s : dxbutton::states) {
-                    if (o.contains(s.scheme)) o[s.scheme] = -1;
-                    if (o.contains(s.color)) o[s.color] = {{"__type__", "cc.Color"}, {"r",255},{"g",255},{"b",255},{"a",255}};
-                }
+            if (resetStates) {
+                for (auto item = o.begin(); item != o.end(); ++item)
+                    if (useScheme(item.key())) *item = -1;
+                if (dxButton) for (const auto& state : dxbutton::states)
+                    if (o.contains(state.color)) o[state.color] = {{"__type__", "cc.Color"}, {"r",255},{"g",255},{"b",255},{"a",255}};
             }
         }
-        if (dxbutton::schemeField(property.name) && v != -1) {
+        if (useScheme(property.name) && v != -1) {
             auto message = dxbutton::schemeTargetError(doc.arr, id, refId(o.value("labelTransTarget", ordered_json{})));
             if (!message.empty()) return message;
             const auto path = isUntitled() ? untitledPrefabDirectory_ : doc.path;

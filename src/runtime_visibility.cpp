@@ -8,6 +8,7 @@
 // 该回调在 start() 里执行一次、并在 toggle 事件里再次执行。静态预览只读序列化的
 // _active，遇到“未选中”那一侧未同步的预制会同时显示两组节点，故在此做等价覆盖。
 #include "runtime_visibility.h"
+#include "dx_toggle.h"
 #include "json_util.h"
 
 #include <vector>
@@ -25,13 +26,14 @@ bool activeInHierarchy(const Node* node) {
 
 // 从 ToggleObject 的 _toggle 引用解析出 cc.Toggle 的 isChecked
 bool resolveToggleChecked(const PrefabTree& tree, const ordered_json& toggleObject,
-                          bool& outChecked) {
+                          bool dxProject, const DxTogglePreview* preview, bool& outChecked) {
     const int toggleId = refId(member(toggleObject, "_toggle"));
     if (toggleId < 0) return false;
     auto it = tree.componentObjects.find(toggleId);
     if (it == tree.componentObjects.end()) return false;
     if (typeOf(it->second) != "cc.Toggle") return false;
-    outChecked = truthy(member(it->second, "_N$isChecked"));
+    outChecked = dxProject ? effectiveDxToggleState(it->second, refId(member(it->second, "node")), preview).checked
+                           : truthy(member(it->second, "_N$isChecked"));
     return true;
 }
 
@@ -47,7 +49,7 @@ void applyList(PrefabTree& tree, const ordered_json& list, bool value) {
     }
 }
 
-void applyOverridesForTree(PrefabTree& tree) {
+void applyOverridesForTree(PrefabTree& tree, bool dxProject, const DxTogglePreview* preview) {
     if (tree.root == nullptr) return;
 
     // 先冻结待处理的 ToggleObject：判断激活层级必须基于覆盖前的状态，否则先应用的
@@ -64,21 +66,21 @@ void applyOverridesForTree(PrefabTree& tree) {
 
     for (Comp* comp : pending) {
         bool checked = false;
-        if (!resolveToggleChecked(tree, comp->json(), checked)) continue;
+        if (!resolveToggleChecked(tree, comp->json(), dxProject, preview, checked)) continue;
         applyList(tree, member(comp->json(), "activateList"), checked);
         applyList(tree, member(comp->json(), "deactivateList"), !checked);
     }
 
     // 注入的动态子控件各有独立的解析树，同样处理
     for (const std::unique_ptr<PrefabTree>& injected : tree.injectedTrees) {
-        if (injected != nullptr) applyOverridesForTree(*injected);
+        if (injected != nullptr) applyOverridesForTree(*injected, dxProject, nullptr);
     }
 }
 
 } // namespace
 
-void applyRuntimeVisibilityOverrides(PrefabTree& tree) {
-    applyOverridesForTree(tree);
+void applyRuntimeVisibilityOverrides(PrefabTree& tree, bool dxProject, const DxTogglePreview* preview) {
+    applyOverridesForTree(tree, dxProject, preview);
 }
 
 } // namespace pr
