@@ -116,7 +116,6 @@ void prepareLayout(LoadTask& task) {
     auto& tree = *st.preview.previewTree;
     if (!pr::parsePrefabTreeData(st.editDocument->doc.arr, tree, task.error)) return;
     pr::PipelineOptions options;
-    options.runtimeVisibility = !st.hdProject;
     if (st.hdProject) options.diagnostics = &task.layoutDiagnostics;
     if (!resolveGameFont(task.gameFont, task.path, options.previewFont, task.error)) return;
     task.phase = WorkspaceLoadPhase::AssetIndex;

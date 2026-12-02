@@ -592,7 +592,6 @@ bool preparePreviewLayout(Application& app, WorkspaceState& st, PreviewRenderFra
     broadcastDocumentChanges(app);
     }
     frame.po = pr::PipelineOptions{};
-    frame.po.runtimeVisibility = !st.hdProject;
     frame.po.dxLocale = st.preview.dxLocale;
     frame.po.dxLocalizationDependencies = &frame.dxLocalizationDependencies;
     if (st.hdProject) frame.po.diagnostics = &frame.layoutDiagnostics;
