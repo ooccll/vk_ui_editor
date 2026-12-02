@@ -11,6 +11,7 @@
 #include "editor_test_driver.h"
 #include "editor_update.h"
 #include "app_version.h"
+#include "editor_localization.h"
 
 namespace editor {
 static void drawUpdateHistoryPopup(Application& app, WorkspaceState& st, bool requested) {
@@ -266,7 +267,15 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("保存并生成预制，收集关联文件后打开 SVN 提交窗口。");
             ImGui::EndMenu();
         }
-        if (!st.hdProject) atlas::menu([&](const char* name) { recordUiControl(st, name); }, atlasProjectRoot(st));
+        if (st.hdProject) {
+            const bool toolsOpen = ImGui::BeginMenu("工具");
+            recordUiControl(st, "menu-tools");
+            if (toolsOpen) {
+                if (ImGui::MenuItem("多语言字符串表")) requestDxLocalization(st);
+                recordUiControl(st, "dx-string-tables");
+                ImGui::EndMenu();
+            }
+        } else atlas::menu([&](const char* name) { recordUiControl(st, name); }, atlasProjectRoot(st));
         const bool runMenuOpen = ImGui::BeginMenu("运行");
         recordUiControl(st, "menu-run");
         if (runMenuOpen) {

@@ -16,6 +16,23 @@ struct DxStringTable {
     std::map<std::string, std::string, std::less<>> entries;
 };
 
+enum class DxStringEdit { Add, Update, Delete };
+
+struct DxStringTableSource {
+    DxStringTable table;
+    bool editable = false;
+    std::string readOnlyReason;
+
+private:
+    struct Snapshot;
+    std::shared_ptr<const Snapshot> snapshot;
+    friend std::shared_ptr<const DxStringTableSource> readDxStringTableSource(
+        const std::filesystem::path&, std::string_view, std::string_view, std::string&);
+    friend std::shared_ptr<const DxStringTableSource> editDxStringTableSource(
+        const DxStringTableSource&, DxStringEdit, std::string_view, std::string_view,
+        std::string_view, std::string&);
+};
+
 struct DxLocalizationDependency {
     std::string tablePath;
     std::string locale;
@@ -50,6 +67,16 @@ inline bool isDxStringTable(std::string_view tablePath) {
 
 std::vector<std::string> dxStringTables(const std::filesystem::path& productUiRoot, std::string& error);
 std::vector<std::string> dxStringLocales(const std::filesystem::path& productUiRoot, std::string& error);
+
+// Reads the exact language's editable source and its revision. KBT tables are
+// browsable but read-only. A missing table returns nullptr without an error.
+std::shared_ptr<const DxStringTableSource> readDxStringTableSource(const std::filesystem::path& productUiRoot,
+    std::string_view tablePath, std::string_view locale, std::string& error);
+
+// Writes a decoded UTF-8 value (including actual newlines and tabs). Uses the
+// source snapshot to reject stale edits and returns the new snapshot on success.
+std::shared_ptr<const DxStringTableSource> editDxStringTableSource(const DxStringTableSource& source,
+    DxStringEdit action, std::string_view oldKey, std::string_view key, std::string_view value, std::string& error);
 
 // Reads the requested language's table. An empty locale means the source table.
 // An absent file returns nullptr with no error, and malformed files return an error.

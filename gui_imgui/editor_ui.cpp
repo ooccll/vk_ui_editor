@@ -18,6 +18,7 @@
 #include "editor_shortcuts.h"
 #include "editor_test_driver.h"
 #include "editor_layout.h"
+#include "editor_localization.h"
 
 namespace editor {
 
@@ -140,6 +141,7 @@ void pollUiTasks(Application& app, WorkspaceState& st) {
 void applyUiActions(Application& app, WorkspaceState& st) {
     unsavedDocumentPopup(app, st);
     drawNodePastePopup(app, st);
+    drawDxLocalization(app, st);
     handleListTyping(st);
     handleShortcuts(app, st);   // 焦点面板与当前帧编辑已更新，菜单和快捷键共用历史入口。
     processListFileActions(app, st);

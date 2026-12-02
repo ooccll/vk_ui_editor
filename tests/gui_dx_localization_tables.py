@@ -1,0 +1,213 @@
+"""Exercise DX string-table usage, source editing, and prefab binding via ImGui."""
+import argparse
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import gui_inspector_edit as ui
+from gui_dx_button import act
+from gui_dx_label import setup
+from gui_list_view import hover_click
+
+
+PRIMARY = "Scheme/Case/string_ui.txt"
+TIPS = "Scheme/Case/string_tips.txt"
+SHARED = "SharedText"
+TOGGLE = "ToggleTip"
+ADDED = "AddedCaption"
+ORIGINAL = "旧版正文"
+UPDATED = "替换后的正文"
+NEW_LINES = ("新增文案", "第二行")
+HEADER = "ID\tLength\tString"
+BOM = b"\xef\xbb\xbf"
+ENTRY = "dx-string-tables"
+PREFIX = "dx-strings-"
+
+
+def fixture():
+    def localization(owner, table, key, enabled=True):
+        return {"__type__": "cc.Localization", "node": ui.ref(owner), "_enabled": enabled,
+                "tablePath": table, "key": key}
+
+    def tips(owner, kind, table, key):
+        return {"__type__": "cc." + kind, "node": ui.ref(owner), "_enabled": True,
+                "buttonTipsEnabled": True, "buttonTipsTable": table, "buttonTipsKey": key}
+
+    return [
+        {"__type__": "cc.Prefab", "data": ui.ref(1)},
+        ui.node("Caption", components=(2, 3), children=(4, 7, 9, 11)),
+        ui.label(1, "Fixture"), localization(1, PRIMARY, SHARED),
+        ui.node("Rich", parent=1, components=(5, 6)),
+        {"__type__": "cc.RichText", "node": ui.ref(4), "_enabled": True,
+         "_N$string": "Fixture", "_N$fontSize": 20, "_N$lineHeight": 24, "_N$maxWidth": 0},
+        localization(4, PRIMARY, SHARED),
+        ui.node("Button", parent=1, components=(8,)), tips(7, "Button", PRIMARY, SHARED),
+        ui.node("Toggle", parent=1, components=(10,)), tips(9, "Toggle", TIPS, TOGGLE),
+        ui.node("DisabledBinding", parent=1, components=(12, 13)),
+        ui.label(11, "Fixture"), localization(11, PRIMARY, SHARED, enabled=False),
+    ]
+
+
+def encoded_row(key, raw, encoding, newline):
+    return f"{key}\t{len(raw.encode(encoding))}\t{raw}{newline}".encode(encoding)
+
+
+def source_tables(product):
+    primary = product / PRIMARY
+    primary.write_bytes((HEADER + "\r\n" + f"{SHARED}\t0\t{ORIGINAL}\r\n" +
+                         "Keep\t0\t原样保留\\n示例\r\n").encode("gb18030"))
+    tips = product / TIPS
+    tips.write_bytes(BOM + (HEADER + "\n" + f"{TOGGLE}\t0\t切换提示\n").encode("utf-8"))
+    return primary, tips
+
+
+def run(exe, name, actions, data=None):
+    return ui.run(exe, name, actions, data=fixture() if data is None else data,
+                  frames=max((a["frame"] for a in actions), default=4) + 9,
+                  extra=("--preview-renderer", "cpu", "--preview-text-backend", "native"))
+
+
+def open_panel():
+    return hover_click(4, "menu-tools") + hover_click(10, ENTRY)
+
+
+def pick_table(start, table):
+    return hover_click(start, PREFIX + "table") + hover_click(start + 6, PREFIX + "table:" + table)
+
+
+def assert_no_prefab_edit(report, before, after, data=None):
+    assert not report["dirty"] and not report["error"] and before == after
+    assert report["document"] == (fixture() if data is None else data)
+
+
+def test_usage(exe):
+    actions = open_panel() + hover_click(16, PREFIX + "used")
+    report, before, after = run(exe, "dx_strings_used", actions)
+    assert_no_prefab_edit(report, before, after)
+    shared = f"{PREFIX}used:{PRIMARY}:{SHARED}:3"
+    toggle = f"{PREFIX}used:{TIPS}:{TOGGLE}:1"
+    assert {key for key in report["controls"] if key.startswith(PREFIX + "used:")} == {shared, toggle}
+
+    actions += ui.text_edit(22, PREFIX + "search", TOGGLE, enter=False)
+    filtered, before, after = run(exe, "dx_strings_used_key_filter", actions)
+    assert_no_prefab_edit(filtered, before, after)
+    assert {key for key in filtered["controls"] if key.startswith(PREFIX + "used:")} == {toggle}
+
+
+def maintenance(table):
+    return open_panel() + hover_click(16, PREFIX + "maintain") + pick_table(22, table)
+
+
+def test_crud(exe, primary, tips):
+    old_primary = primary.read_bytes()
+    old_tips = tips.read_bytes()
+    actions = maintenance(PRIMARY) + hover_click(34, PREFIX + "add")
+    actions += ui.text_edit(40, PREFIX + "key", ADDED, enter=False)
+    actions += ui.text_edit(48, PREFIX + "text", NEW_LINES[0], enter=False)
+    actions += [act(55, "key", key="enter", down=True), act(56, "key", key="enter", down=False),
+                act(58, "text", value=NEW_LINES[1])]
+    actions += hover_click(65, PREFIX + "apply")
+    added, before, after = run(exe, "dx_strings_add_gb18030", actions)
+    assert_no_prefab_edit(added, before, after)
+    new_row = encoded_row(ADDED, "\\n".join(NEW_LINES), "gb18030", "\r\n")
+    assert primary.read_bytes() == old_primary + new_row
+    assert tips.read_bytes() == old_tips
+
+    actions = maintenance(PRIMARY) + [act(13, "tree-checkpoint")]
+    actions += hover_click(34, PREFIX + "row:" + SHARED) + hover_click(41, PREFIX + "edit")
+    actions += ui.text_edit(48, PREFIX + "text", UPDATED, enter=False)
+    actions += hover_click(59, PREFIX + "apply") + [act(67, "tree-checkpoint")]
+    edited, before, after = run(exe, "dx_strings_edit_refresh_preview", actions)
+    assert_no_prefab_edit(edited, before, after)
+    revised_primary = old_primary.replace(f"{SHARED}\t0\t{ORIGINAL}\r\n".encode("gb18030"),
+                                         encoded_row(SHARED, UPDATED, "gb18030", "\r\n"))
+    assert primary.read_bytes() == revised_primary + new_row
+    old_frame, new_frame = [event for event in edited["events"] if event["op"] == "tree-checkpoint"]
+    assert old_frame["renderedRevision"] == new_frame["renderedRevision"]
+    assert old_frame["imageHash"] != new_frame["imageHash"]
+
+    actions = maintenance(TIPS) + hover_click(34, PREFIX + "row:" + TOGGLE) + hover_click(41, PREFIX + "edit")
+    tip_replacement = "更新切换提示"
+    actions += ui.text_edit(48, PREFIX + "text", tip_replacement, enter=False) + hover_click(59, PREFIX + "apply")
+    unicode_edit, before, after = run(exe, "dx_strings_edit_utf8_bom", actions)
+    assert_no_prefab_edit(unicode_edit, before, after)
+    assert tips.read_bytes() == BOM + (HEADER + "\n").encode() + encoded_row(TOGGLE, tip_replacement, "utf-8", "\n")
+
+    actions = open_panel() + pick_table(18, PRIMARY) + hover_click(30, PREFIX + "row:" + ADDED)
+    actions += hover_click(38, PREFIX + "bind") + [act(46, "save")]
+    bound, _, after = run(exe, "dx_strings_bind_new_entry", actions)
+    saved = json.loads(after)
+    assert not bound["dirty"] and bound["document"] == saved
+    assert saved[3]["tablePath"] == PRIMARY and saved[3]["key"] == ADDED
+    assert saved[2] == fixture()[2]
+    unbound = fixture()
+    unbound[1]["_components"] = [ui.ref(2)]
+    unbound[3] = None
+    result, _, after = run(exe, "dx_strings_bind_creates_component", actions, data=unbound)
+    saved = json.loads(after)
+    binding = saved[saved[1]["_components"][-1]["__id__"]]
+    assert not result["dirty"] and binding["__type__"] == "cc.Localization" and binding["key"] == ADDED
+
+    actions = maintenance(PRIMARY) + hover_click(34, PREFIX + "row:" + ADDED) + hover_click(41, PREFIX + "delete")
+    actions += hover_click(49, PREFIX + "confirm-delete")
+    deleted, before, after = run(exe, "dx_strings_delete_entry", actions)
+    assert_no_prefab_edit(deleted, before, after)
+    assert primary.read_bytes() == revised_primary
+    assert PREFIX + "row:" + ADDED not in deleted["controls"]
+
+
+def test_locale(exe, primary, product):
+    translation = product / PRIMARY
+    translation.write_bytes((HEADER + "\n" + f"{SHARED}\t0\tEnglish source\n").encode("utf-8"))
+    original = primary.read_bytes()
+    actions = maintenance(PRIMARY) + hover_click(34, PREFIX + "locale")
+    actions += hover_click(40, PREFIX + "locale:en_US") + hover_click(46, PREFIX + "row:" + SHARED)
+    actions += hover_click(53, PREFIX + "edit")
+    replacement = "Edited English translation"
+    actions += ui.text_edit(60, PREFIX + "text", replacement, enter=False) + hover_click(71, PREFIX + "apply")
+    report, before, after = run(exe, "dx_strings_edit_locale_file", actions)
+    assert_no_prefab_edit(report, before, after)
+    assert primary.read_bytes() == original
+    assert translation.read_bytes() == (HEADER + "\n").encode() + encoded_row(SHARED, replacement, "utf-8", "\n")
+    actions = open_panel() + pick_table(18, PRIMARY)
+    actions += hover_click(30, PREFIX + "locale") + hover_click(36, PREFIX + "locale:en_US")
+    browse, _, _ = run(exe, "dx_strings_locale_fallback", actions)
+    assert PREFIX + "row:Keep" in browse["controls"] and PREFIX + "row:" + SHARED in browse["controls"]
+    maintain, _, _ = run(exe, "dx_strings_locale_source_only", actions + hover_click(43, PREFIX + "maintain"))
+    assert PREFIX + "row:Keep" not in maintain["controls"] and PREFIX + "row:" + SHARED in maintain["controls"]
+
+
+def test_vk(exe):
+    ui.PROJECT = ui.OUT / "Tools/CocosCreator/project"
+    ui.PREFABS = ui.PROJECT / "assets/Fixtures"
+    ui.PREFABS.mkdir(parents=True)
+    (ui.PROJECT / "project.json").write_text('{"version":"2.4.9"}', encoding="utf-8")
+    report, before, after = run(exe, "vk_strings_entry_absent", [])
+    if "menu-tools" in report["controls"]:
+        report, before, after = run(exe, "vk_strings_tools_menu", hover_click(4, "menu-tools"))
+    assert_no_prefab_edit(report, before, after)
+    assert ENTRY not in report["controls"]
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
+    parser.add_argument("--stage", choices=("usage", "crud", "locale", "vk"))
+    args = parser.parse_args()
+    with TemporaryDirectory(prefix="dx-localization-") as directory:
+        root = Path(directory)
+        setup(root, None)
+        primary, tips = source_tables(root / "JX3Native/ui")
+        exe = args.exe.resolve()
+        if args.stage in (None, "usage"):
+            test_usage(exe)
+        if args.stage in (None, "crud"):
+            test_crud(exe, primary, tips)
+        if args.stage in (None, "locale"):
+            test_locale(exe, primary, root / "JX3Native/i18n/en_US/ui")
+        if args.stage in (None, "vk"):
+            test_vk(exe)
+
+
+if __name__ == "__main__":
+    main()

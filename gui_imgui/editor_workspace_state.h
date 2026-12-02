@@ -10,6 +10,7 @@
 #include "editor_playback_state.h"
 #include "editor_logging_state.h"
 #include "editor_loading_state.h"
+#include "editor_localization.h"
 
 namespace editor {
 inline constexpr const char* kDefaultPrefabRoot =
@@ -47,6 +48,7 @@ struct WorkspaceState {
     AutomationState automation;
     PlaybackState playback;
     LogState logging;
+    DxLocalizationPanel dxLocalization;
 };
 
 }
