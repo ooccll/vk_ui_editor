@@ -214,11 +214,11 @@ def test_polygon():
     assert 3<=len(json.loads(json.loads(after)[2]["buttonHitPolygon"]))<=50
 
 
-def test_hover_animation():
+def write_hover_atlas():
     atlas_uuid = "c9f17993-54fb-4b75-a7e4-10fc4500c0d7"
     texture_uuid = "168e888e-4a5c-4710-87c5-c92069bcc327"
     atlas = ui.PROJECT / "assets/UIAtlas/Hover"
-    atlas.parent.mkdir()
+    atlas.parent.mkdir(exist_ok=True)
     frames, sub_metas = {}, {}
     colors = ((0, 255, 0), (255, 0, 0), (0, 0, 255), (255, 255, 0))
     image = Image.new("RGBA", (64, 16))
@@ -240,6 +240,42 @@ def test_hover_animation():
     def frame_ref(name):
         return {"__uuid__": sub_metas[name]["uuid"]}
 
+    return atlas_uuid, frame_ref, colors
+
+
+def test_normal_preview():
+    _, frame_ref, colors = write_hover_atlas()
+    data = [
+        {"__type__": "cc.Prefab", "data": ui.ref(1)}, ui.node("Button", components=(2,), children=(3,)),
+        {"__type__": "cc.Button", "node": ui.ref(1), "_enabled": True, "_N$transition": 2,
+         "_N$target": ui.ref(3), "_N$normalSprite": frame_ref("Normal.png")},
+        ui.node("Target", parent=1, components=(4,)),
+        {"__type__": "cc.Sprite", "node": ui.ref(3), "_enabled": True, "_sizeMode": 1,
+         "_spriteFrame": None, "_isTrimmedMode": True},
+    ]
+    for backend in ("gpu", "cpu"):
+        files = [ui.OUT / f"normal_{backend}_{phase}.png" for phase in ("fallback", "authored", "cleared", "disabled")]
+        capture = [act(frame, "preview-save", path=str(file)) for frame, file in zip((6, 16, 27, 38), files)]
+        actions = [capture[0], act(9, "tree-checkpoint"),
+            act(12, "set", id=4, path="/_spriteFrame", value=frame_ref("Hover.png")), capture[1],
+            act(22, "set", id=4, path="/_spriteFrame", value=None), capture[2],
+            act(33, "set", id=2, path="/_N$interactable", value=False), capture[3],
+            act(42, "save")]
+        report, _, after = ui.run(EXE, f"normal_button_{backend}", actions, data=data,
+                                  frames=48, extra=("--preview-renderer", backend))
+        assert report["renderer"] == backend, report["gpuFallback"]
+        pixels = []
+        for path in files:
+            with Image.open(path) as preview:
+                pixels.append(preview.getpixel((preview.width // 2, preview.height // 2))[:3])
+        assert pixels[:3] == [colors[2], colors[3], colors[2]] and pixels[3] != colors[2], pixels
+        checkpoint = next(e for e in report["events"] if e["op"] == "tree-checkpoint")
+        assert not checkpoint["dirty"] and checkpoint["document"][4]["_spriteFrame"] is None
+        assert json.loads(after)[4]["_spriteFrame"] is None
+
+
+def test_hover_animation():
+    atlas_uuid, frame_ref, colors = write_hover_atlas()
     for kind, backend in (("Button", "gpu"), ("Toggle", "cpu")):
         button = {"__type__": "cc." + kind, "node": ui.ref(1), "_enabled": True,
                   "_N$interactable": True, "transition": 2, "clickEvents": [], "checkEvents": []}
@@ -338,7 +374,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
     parser.add_argument("--creator-project", type=Path, help="Use this DX project's original exporter and FlatBuffers schema")
-    parser.add_argument("--stage", choices=["label","sfx","tips","polygon","hover"], help="Run one stage of the integration")
+    parser.add_argument("--stage", choices=["label","sfx","tips","polygon","normal","hover"], help="Run one stage of the integration")
     args = parser.parse_args()
     NATIVE = args.creator_project
     EXE = args.exe.resolve()
@@ -372,7 +408,7 @@ def main():
             engine.mkdir()
             (engine / "package.json").write_text('{"version":"2.4.9"}')
         for name, test in (("label",test_label),("sfx",test_sfx),("tips",test_tips),("polygon",test_polygon),
-                           ("hover",test_hover_animation)):
+                           ("normal",test_normal_preview),("hover",test_hover_animation)):
             if args.stage in (None,name):
                 test()
         if not args.stage:

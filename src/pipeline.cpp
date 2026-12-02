@@ -215,7 +215,7 @@ void DxTextPreview::applyLocalization(Node& node) {
 } // namespace
 
 // core.prepare_sprite_sizes：TRIMMED/RAW 模式下用 SpriteFrame 尺寸覆盖节点尺寸
-void prepareSpriteSizesForTree(Node* root, const AssetIndex& index) {
+static void prepareSpriteSizesForTree(Node* root, const AssetIndex& index) {
     for (Node* child : root->children) prepareSpriteSizesForTree(child, index);
     Comp* sprite = root->sprite();
     if (sprite == nullptr) return;
@@ -244,6 +244,32 @@ void prepareSpriteSizesForTree(Node* root, const AssetIndex& index) {
     }
 }
 
+void prepareSpriteLayout(PrefabTree& tree, const AssetIndex& index) {
+    if (!tree.root) return;
+    if (index.paths().isHd) {
+        for (const auto& node : tree.storage) {
+            const auto* button = node->getComponent("cc.Button");
+            if (!button) continue;
+            const auto& data = button->json();
+            if (firstNonNull(data, "_N$transition", "transition") != 2 ||
+                firstNonNull(data, "_N$interactable", "interactable") == false) continue;
+            const Node* ancestor = node.get();
+            while (ancestor && ancestor != tree.root && ancestor->active) ancestor = ancestor->parent;
+            if (ancestor != tree.root || !ancestor->active) continue;
+            const auto target = tree.byIdx.find(refId(firstNonNull(data, "_N$target", "target")));
+            if (target == tree.byIdx.end()) continue;
+            auto* sprite = target->second->sprite();
+            if (!sprite || !strOr(member(member(sprite->json(), "_spriteFrame"), "__uuid__"), "").empty()) continue;
+            const auto& normal = firstNonNull(data, "_N$normalSprite", "normalSprite");
+            if (!strOr(member(normal, "__uuid__"), "").empty()) {
+                // 只改预览树，保留预制中未指定贴图的 Target。
+                (*sprite->data)["_spriteFrame"] = normal;
+            }
+        }
+    }
+    prepareSpriteSizesForTree(tree.root, index);
+}
+
 void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
                          const PipelineOptions& opt) {
     if (opt.dxLocalizationDependencies) opt.dxLocalizationDependencies->clear();
@@ -268,7 +294,7 @@ void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
 
     {
         ProfScope _p("layout.spriteSizes");
-        prepareSpriteSizesForTree(root, index);
+        prepareSpriteLayout(tree, index);
     }
     {
         ProfScope _p("layout.textLayout(pre)");

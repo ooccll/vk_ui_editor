@@ -195,7 +195,7 @@ void injectOne(Node* scope, InjectContext& ctx, const std::vector<LuaScriptCall>
             const AssetIndex& index = *indexRef;
             TextRefresh refresh;
             applyPreviewFontOverride(childTree->root, index, ctx.previewFont);
-            prepareSpriteSizesForTree(childTree->root, index);
+            prepareSpriteLayout(*childTree, index);
             prepareTextLayout(childTree->root, index, refresh);
             std::function<void(Node*)> textMeasure = [&](Node* node) {
                 prepareTextLayout(node, index, refresh);
