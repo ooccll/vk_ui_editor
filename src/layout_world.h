@@ -34,9 +34,11 @@ Linear composeLinear(const Linear& parent, double thetaDeg, double sx, double sy
 void updateWorldBounds(Node* node);
 void anchorFromAxisAlignedBounds(Node* node);
 
-Node* widgetTargetNode(Node* node);
+Node* widgetTargetNode(Node* node, bool allowRootTarget = false);
 bool widgetTargetBounds(Node* node, Bounds& out);
 void widgetTargetScale(Node* node, double& sx, double& sy);
+// Cross-target AABB in the source parent's local coordinates.
+bool dxWidgetProjectedTargetBounds(const Node& node, const Node& target, const ordered_json& widget, Bounds& out);
 // _resolve_widget_offset：绝对(px) 或百分比（乘目标跨度）
 double resolveWidgetOffset(double rawValue, bool isAbs, double targetSpan);
 
@@ -70,7 +72,7 @@ Bounds computeLayout(Node* root, double canvasW, double canvasH, bool cocosCanva
                      std::vector<Diagnostic>* diagnostics = nullptr,
                      const std::function<void()>& finishGeometry = {});
 void refreshWorldBounds(Node* root);
-void refreshDxWidgetSizeAnchors(Node* root, const Bounds& canvas);
+bool refreshDxWidgetDependencies(Node* root, const Bounds& canvas, bool includeSizeAnchors);
 
 enum class DynamicRootOrigin { ParentAnchor, ScrollContent, ListPreview };
 

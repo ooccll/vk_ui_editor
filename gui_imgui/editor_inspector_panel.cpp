@@ -11,11 +11,61 @@
 #include "editor_test_driver.h"
 #include "editor_layout.h"
 #include "editor_ai_controller.h"
+#include "dx_widget.h"
+#include "layout_world.h"
+#include <cmath>
 
 namespace editor {
 
 static void uploadInspectorPreview(Application& app, WorkspaceState& st, const pr::Image& image);
 static void syncInspectorPreview(Application& app, WorkspaceState& st);
+
+static std::string retargetDxWidget(WorkspaceState& st, inspector::EditDocument& document, int id,
+                                   const std::string& path, const ordered_json& value) {
+    const auto* tree = st.preview.previewTree.get();
+    if (&document != st.editDocument.get() || !tree || st.preview.renderedRevision != document.revision ||
+        value.is_null() || document.value(id, path) == value) return document.set(id, path, value);
+    const auto source = tree->byIdx.find(nodeOfComponent(document.doc.arr, id));
+    const auto target = tree->byIdx.find(refId(value));
+    if (source == tree->byIdx.end() || target == tree->byIdx.end()) return document.set(id, path, value);
+    const auto& node = *source->second;
+    for (const auto* ancestor = node.parent; ancestor; ancestor = ancestor->parent)
+        if (ancestor == target->second) return document.set(id, path, value);
+
+    return document.applyAtomic([&](inspector::EditDocument& staged) -> std::string {
+        if (auto error = staged.set(id, path, value); !error.empty()) return error;
+        auto& widget = staged.doc.arr[id];
+        if (widget.contains("_descendantBaseline")) {
+            widget["_descendantBaseline"] = {{"x", node.posX}, {"y", node.posY},
+                {"width", node.width}, {"height", node.height}};
+        }
+        pr::Bounds bounds;
+        if (!pr::dxWidgetProjectedTargetBounds(node, *target->second, widget, bounds)) return {};
+        const int flags = pr::widgetPositionAlignFlags(widget, true);
+        const auto margin = [&](int bit, const char* field, const char* unit, double pixels, double span) {
+            if (!(flags & bit)) return std::string{};
+            const auto& absolute = pr::member(widget, unit);
+            if (absolute.is_null() || pr::truthy(absolute)) return staged.set(id, std::string("/") + field, pixels);
+            return span > 0 ? staged.set(id, std::string("/") + field, pixels / span) : std::string{};
+        };
+        const double width = node.width * std::fabs(node.effectiveScaleX());
+        const double height = node.height * std::fabs(node.effectiveScaleY());
+        const double left = node.posX - width * (node.effectiveScaleX() < 0 ? 1 - node.anchorX : node.anchorX);
+        const double bottom = node.posY - height * (node.effectiveScaleY() < 0 ? 1 - node.anchorY : node.anchorY);
+        for (const auto& error : {
+            margin(8, "_left", "_isAbsLeft", left - bounds.left, bounds.width),
+            margin(32, "_right", "_isAbsRight", bounds.left + bounds.width - left - width, bounds.width),
+            margin(16, "_horizontalCenter", "_isAbsHorizontalCenter",
+                   (left + width / 2) - (bounds.left + bounds.width / 2), bounds.width),
+            margin(4, "_bottom", "_isAbsBottom", bottom - bounds.bottom, bounds.height),
+            margin(1, "_top", "_isAbsTop", bounds.bottom + bounds.height - bottom - height, bounds.height),
+            margin(2, "_verticalCenter", "_isAbsVerticalCenter",
+                   (bottom + height / 2) - (bounds.bottom + bounds.height / 2), bounds.height)}) {
+            if (!error.empty()) return error;
+        }
+        return {};
+    });
+}
 
 void releaseInspectorPreview(WorkspaceState& st) {
     if (st.preview.inspectorPreviewSrv) { st.preview.inspectorPreviewSrv->Release(); st.preview.inspectorPreviewSrv = nullptr; }
@@ -236,6 +286,10 @@ void drawInspectorContents(Application& app, WorkspaceState& st) {
     };
     st.panels.inspectorUi.nodeDragValid = [&app, &st](const NodeDragPayload& source) {
         return !isTempReference(st, source.node) && !aiDocumentBusy(app, st) && !st.canvas.moveDrag && validNodeDrag(st, source);
+    };
+    st.panels.inspectorUi.retargetDxWidget = [&st](inspector::EditDocument& document, int id,
+                                                const std::string& path, const ordered_json& value) {
+        return retargetDxWidget(st, document, id, path, value);
     };
     st.panels.inspectorUi.revealNodeReference = [&st](inspector::EditDocument& document, int node, uint64_t token) {
         if (&document != st.editDocument.get() || !token || document.objectToken(node) != token) return;

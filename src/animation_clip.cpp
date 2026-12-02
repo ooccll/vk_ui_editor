@@ -489,6 +489,7 @@ bool applyAnimationClip(ordered_json& prefab, const ordered_json& clip,
 bool applyAnimationOverrides(PrefabTree& tree, const AnimationApplyReport& report,
                              std::string& err, const Bounds* dxWidgetCanvas) {
     bool widgetSizesChanged = false;
+    bool widgetTransformsChanged = false;
     for (const AnimationApplyReport::Override& override : report.overrides) {
         auto nodeIt = tree.byIdx.find(override.nodeId);
         if (nodeIt == tree.byIdx.end() || nodeIt->second == nullptr) {
@@ -519,11 +520,13 @@ bool applyAnimationOverrides(PrefabTree& tree, const AnimationApplyReport& repor
         } else {
             applyNodeOverride(*node, override.property, override.value);
             widgetSizesChanged |= override.property == "contentSize";
+            widgetTransformsChanged |= override.property != "opacity" && override.property != "color" &&
+                override.property != "contentSize";
         }
     }
     if (!report.overrides.empty() && tree.root != nullptr) {
-        if (dxWidgetCanvas && widgetSizesChanged) {
-            refreshDxWidgetSizeAnchors(tree.root, *dxWidgetCanvas);
+        if (dxWidgetCanvas && (widgetSizesChanged || widgetTransformsChanged) &&
+            refreshDxWidgetDependencies(tree.root, *dxWidgetCanvas, widgetSizesChanged)) {
             // Widget 重新定位后仍保留动画显式驱动的位置、缩放和锚点等属性。
             for (const auto& override : report.overrides) {
                 if (override.componentId < 0 && override.property != "contentSize") {

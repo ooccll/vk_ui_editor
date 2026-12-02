@@ -46,17 +46,25 @@ std::string MovePlan::prepare(const inspector::EditDocument& document, pr::Node&
     targetWidth = canvasWidth;
     targetHeight = canvasHeight;
     const auto& data = document.doc.arr[widgetId];
-    flags = pr::widgetPositionAlignFlags(data, document.isDxProject());
+    const bool dx = document.isDxProject();
+    flags = pr::widgetPositionAlignFlags(data, dx);
     if (flags & 56) baseX = node.posX - (node.parent ? 0 : placement.x);
     if (flags & 7) baseY = node.posY - (node.parent ? 0 : placement.y);
     if (!std::isfinite(baseX) || !std::isfinite(baseY)) return "节点布局位置无效";
-    if (node.parent) {
-        auto* target = pr::widgetTargetNode(&node);
+    if (flags && (node.parent || (dx && refId(pr::member(data, "_target")) >= 0))) {
+        auto* target = pr::widgetTargetNode(&node, dx);
         if (!target) return "Widget Target 无效";
         targetWidth = target->width; targetHeight = target->height;
-        for (auto* ancestor = node.parent; ancestor != target; ancestor = ancestor->parent) {
-            if (!ancestor) return "Widget Target 必须是祖先节点";
+        auto* ancestor = node.parent;
+        for (; ancestor && ancestor != target; ancestor = ancestor->parent) {
             targetScaleX *= ancestor->scaleX; targetScaleY *= ancestor->scaleY;
+        }
+        if (!ancestor) {
+            pr::Bounds projected;
+            if (!dx || !pr::dxWidgetProjectedTargetBounds(node, *target, data, projected))
+                return "无法计算 Widget Target 的对齐范围";
+            targetWidth = projected.width; targetHeight = projected.height;
+            targetScaleX = targetScaleY = 1;
         }
     }
     for (int i = 0; i < 6; ++i) if (flags & kMasks[i]) {

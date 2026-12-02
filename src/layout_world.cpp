@@ -125,11 +125,11 @@ void anchorFromAxisAlignedBounds(Node* node) {
     node->worldAnchorY = anchorY;
 }
 
-Node* widgetTargetNode(Node* node) {
+Node* widgetTargetNode(Node* node, bool allowRootTarget) {
     Comp* wc = node->widget();
     if (wc == nullptr) return nullptr;
     const int targetId = refId(member(wc->json(), "_target"));
-    if (targetId >= 0 && node->parent != nullptr && node->prefabRoot != nullptr) {
+    if (targetId >= 0 && (node->parent != nullptr || allowRootTarget) && node->prefabRoot != nullptr) {
         // _find_node_by_idx 从 prefab 根出发做广度优先查找
         std::vector<Node*> queue{node->prefabRoot};
         for (size_t head = 0; head < queue.size(); head++) {
@@ -437,24 +437,141 @@ constexpr size_t kNoTask = std::numeric_limits<size_t>::max();
 
 enum class TaskKind { Width, Height, Widget, Layout };
 
+bool isAncestor(const Node* ancestor, const Node* node) {
+    for (const Node* parent = node->parent; parent != nullptr; parent = parent->parent) {
+        if (parent == ancestor) return true;
+    }
+    return false;
+}
+
+struct WidgetCrossPaths {
+    std::vector<const Node*> target;
+    std::vector<const Node*> source;
+};
+
+std::optional<WidgetCrossPaths> widgetCrossPaths(const Node& node, const Node& target) {
+    if (&node == &target || node.prefabRoot != target.prefabRoot) return std::nullopt;
+    std::set<const Node*> ancestors;
+    for (const Node* parent = node.parent; parent; parent = parent->parent) ancestors.insert(parent);
+    WidgetCrossPaths paths;
+    const Node* common = &target;
+    while (common && ancestors.count(common) == 0) {
+        paths.target.push_back(common);
+        common = common->parent;
+    }
+    // A prefab root without a serialized parent still has the preview canvas as its host.
+    if (!common && (node.parent || paths.target.back() != &node)) return std::nullopt;
+    for (const Node* parent = node.parent; parent != common; parent = parent->parent)
+        paths.source.push_back(parent);
+    return paths;
+}
+
+bool invertLinear(const Linear& value, Linear& result) {
+    const double determinant = value.a * value.d - value.b * value.c;
+    if (determinant == 0 || !std::isfinite(determinant)) return false;
+    result = {value.d / determinant, -value.b / determinant, -value.c / determinant, value.a / determinant};
+    return std::isfinite(result.a) && std::isfinite(result.b) && std::isfinite(result.c) && std::isfinite(result.d);
+}
+
+Linear appendNodeLinear(const Linear& basis, const Node& node) {
+    return composeLinear(basis, node.eulerZ, node.effectiveScaleX(), node.effectiveScaleY(), node.skewX, node.skewY);
+}
+
+using WidgetBaseline = std::array<double, 4>;
+
+std::optional<WidgetBaseline> decodedWidgetBaseline(const Node& node, const ordered_json& widget) {
+    const auto& stored = member(widget, "_descendantBaseline");
+    if (stored.is_null()) {
+        if (node.widgetDesignBaseline) return *node.widgetDesignBaseline;
+        return WidgetBaseline{node.posX, node.posY, node.width, node.height};
+    }
+    WidgetBaseline baseline{};
+    const char* const keys[] = {"x", "y", "width", "height"};
+    for (size_t i = 0; i < baseline.size(); ++i) {
+        const auto& field = member(stored, keys[i]);
+        if (!field.is_number()) return std::nullopt;
+        baseline[i] = field.get<double>();
+    }
+    return baseline;
+}
+
+struct WidgetTransform {
+    Linear basis;
+    double x = 0, y = 0;
+};
+
+WidgetTransform widgetPathTransform(const std::vector<const Node*>& path,
+                                    const Node* source = nullptr, const WidgetBaseline* baseline = nullptr,
+                                    int flags = 0) {
+    WidgetTransform transform;
+    for (auto it = path.rbegin(); it != path.rend(); ++it) {
+        const Node& node = **it;
+        const double x = &node == source && baseline && (flags & kHorizontal) ? (*baseline)[0] : node.posX;
+        const double y = &node == source && baseline && (flags & kVertical) ? (*baseline)[1] : node.posY;
+        transform.x += transform.basis.a * x + transform.basis.c * y;
+        transform.y += transform.basis.b * x + transform.basis.d * y;
+        transform.basis = appendNodeLinear(transform.basis, node);
+    }
+    return transform;
+}
+
+bool projectedWidgetBounds(const Node& node, const Node& target, const ordered_json& widget,
+                           const WidgetCrossPaths& paths, Bounds& out) {
+    std::optional<WidgetBaseline> baseline;
+    if (isAncestor(&node, &target)) {
+        baseline = decodedWidgetBaseline(node, widget);
+        if (!baseline || (*baseline)[2] < 0 || (*baseline)[3] < 0 ||
+            !std::all_of(baseline->begin(), baseline->end(), [](double value) {
+                return std::abs(value) <= std::numeric_limits<float>::max();
+            })) return false;
+    }
+    const auto source = widgetPathTransform(paths.source);
+    const auto targetTransform = widgetPathTransform(paths.target, &node, baseline ? &*baseline : nullptr,
+                                                      intOr(member(widget, "_alignFlags"), 0));
+    Linear inverseSource, inverseTarget;
+    if (!invertLinear(source.basis, inverseSource) || !invertLinear(targetTransform.basis, inverseTarget)) return false;
+
+    const double left = -target.anchorX * target.width, bottom = -target.anchorY * target.height;
+    double xmin = std::numeric_limits<double>::infinity(), xmax = -xmin;
+    double ymin = xmin, ymax = xmax;
+    for (int i = 0; i < 4; ++i) {
+        const double x = left + ((i & 1) ? target.width : 0.0);
+        const double y = bottom + ((i & 2) ? target.height : 0.0);
+        const double commonX = targetTransform.basis.a * x + targetTransform.basis.c * y + targetTransform.x - source.x;
+        const double commonY = targetTransform.basis.b * x + targetTransform.basis.d * y + targetTransform.y - source.y;
+        const double projectedX = inverseSource.a * commonX + inverseSource.c * commonY;
+        const double projectedY = inverseSource.b * commonX + inverseSource.d * commonY;
+        if (!std::isfinite(projectedX) || !std::isfinite(projectedY)) return false;
+        xmin = std::min(xmin, projectedX); xmax = std::max(xmax, projectedX);
+        ymin = std::min(ymin, projectedY); ymax = std::max(ymax, projectedY);
+    }
+    out = {xmin, ymin, xmax - xmin, ymax - ymin};
+    return std::isfinite(out.width) && std::isfinite(out.height);
+}
+
 unsigned sizeAnchorAxes(const Comp& widget) {
     const ordered_json& data = widget.json();
     return (dxwidget::enabled(data, dxwidget::width) ? kWidth : 0)
         | (dxwidget::enabled(data, dxwidget::height) ? kHeight : 0);
 }
 
-bool hasSizeAnchors(Node* node) {
+bool needsDxWidgetOrder(Node* node, bool includeSizeAnchors = true) {
     if (!node->active) return false;
     const Comp* widget = node->widget();
-    if (widget != nullptr && sizeAnchorAxes(*widget) != 0) return true;
-    return std::any_of(node->children.begin(), node->children.end(), hasSizeAnchors);
-}
-
-bool isAncestor(const Node* ancestor, const Node* node) {
-    for (const Node* parent = node->parent; parent != nullptr; parent = parent->parent) {
-        if (parent == ancestor) return true;
+    if (widget) {
+        if (includeSizeAnchors && sizeAnchorAxes(*widget)) return true;
+        const auto& data = widget->json();
+        const auto& reference = member(data, "_target");
+        if (!reference.is_null() && widgetPositionAlignFlags(data, true)) {
+            const int targetId = refId(reference);
+            const Node* parent = node->parent;
+            while (parent && (parent->idx != targetId || parent->prefabRoot != node->prefabRoot)) parent = parent->parent;
+            if (!parent) return true;
+        }
     }
-    return false;
+    return std::any_of(node->children.begin(), node->children.end(), [=](Node* child) {
+        return needsDxWidgetOrder(child, includeSizeAnchors);
+    });
 }
 
 struct LayoutAccess {
@@ -491,6 +608,7 @@ struct LayoutNode {
     Node* positionTarget = nullptr;
     bool activeInHierarchy = false;
     bool positionEnabled = true;
+    std::optional<WidgetCrossPaths> crossPaths;
     unsigned sizeAxes = 0;
     int flags = 0;
     LayoutAccess access;
@@ -518,12 +636,13 @@ struct LayoutTask {
 // DX 的 WidgetManager 把尺寸跟随、位置挂靠和 Layout 分为有读写依赖的任务。
 class SizeAnchorLayout {
 public:
-    SizeAnchorLayout(Node* root, const Bounds& canvas, std::vector<Diagnostic>* diagnostics)
+    SizeAnchorLayout(Node* root, const Bounds& canvas, std::vector<Diagnostic>* diagnostics,
+                     bool includeSizeAnchors = true)
         : root_(root), canvas_(canvas), diagnostics_(diagnostics) {
         collect(root, true);
         for (auto& entry : nodes_) resolveTargets(entry.second);
         for (size_t id = 0; id < tasks_.size(); ++id) addDependencies(id);
-        const std::vector<bool> selected = selectTasks();
+        const std::vector<bool> selected = selectTasks(includeSizeAnchors);
         for (size_t id = 0; id < tasks_.size(); ++id) {
             if (selected[id] && tasks_[id].index == kNoTask) orderTask(id);
         }
@@ -557,6 +676,8 @@ private:
     std::vector<size_t> ordered_;
     size_t nextIndex_ = 0;
     std::set<std::pair<int, bool>> invalidSizes_;
+    std::set<int> invalidCrossBounds_;
+    std::set<std::pair<int, bool>> invalidCrossAxes_;
     std::set<int> scheduledWidgets_;
     std::set<int> scheduledLayouts_;
 
@@ -626,6 +747,15 @@ private:
         const ordered_json& target = member(data, "_target");
         entry.positionTarget = target.is_null() ? entry.node->parent : lookupTarget(entry, target);
         entry.positionEnabled = target.is_null() || entry.positionTarget != nullptr;
+        if (entry.positionTarget && !isAncestor(entry.positionTarget, entry.node)) {
+            entry.crossPaths = widgetCrossPaths(*entry.node, *entry.positionTarget);
+            entry.positionEnabled = entry.crossPaths.has_value();
+            if (entry.positionEnabled && isAncestor(entry.node, entry.positionTarget) &&
+                member(data, "_descendantBaseline").is_null() && !entry.node->widgetDesignBaseline) {
+                entry.node->widgetDesignBaseline = std::make_shared<const WidgetBaseline>(
+                    WidgetBaseline{entry.node->posX, entry.node->posY, entry.node->width, entry.node->height});
+            }
+        }
     }
 
     void depend(size_t id, size_t dependency) {
@@ -666,29 +796,9 @@ private:
     }
 
     void addCrossInputs(size_t id, const LayoutNode& entry, unsigned outputs) {
-        std::set<const Node*> ancestors;
-        for (Node* node = entry.node->parent; node != nullptr; node = node->parent) ancestors.insert(node);
-        std::vector<Node*> targetPath;
-        Node* common = entry.positionTarget;
-        while (common != nullptr && ancestors.count(common) == 0) {
-            targetPath.push_back(common);
-            common = common->parent;
-        }
-        if (common == nullptr) return;
-        std::vector<Node*> sourcePath;
-        for (Node* node = entry.node->parent; node != common; node = node->parent) sourcePath.push_back(node);
-
-        const auto composePathNode = [](const Linear& basis, const Node* node) {
-            return composeLinear(basis, node->eulerZ, node->effectiveScaleX(), node->effectiveScaleY(), node->skewX, node->skewY);
-        };
-        Linear sourceToCommon;
-        for (auto it = sourcePath.rbegin(); it != sourcePath.rend(); ++it) {
-            sourceToCommon = composePathNode(sourceToCommon, *it);
-        }
-        const double det = sourceToCommon.a * sourceToCommon.d - sourceToCommon.b * sourceToCommon.c;
-        if (det == 0.0 || !std::isfinite(det)) return;
-        const Linear commonToSource{sourceToCommon.d / det, -sourceToCommon.b / det,
-                                    -sourceToCommon.c / det, sourceToCommon.a / det};
+        const auto& paths = *entry.crossPaths;
+        Linear commonToSource;
+        if (!invertLinear(widgetPathTransform(paths.source).basis, commonToSource)) return;
 
         const auto mapFields = [&](const Linear& l, unsigned x, unsigned y) {
             unsigned fields = 0;
@@ -697,17 +807,17 @@ private:
             if (outputs & kPositionY) fields |= (std::abs(l.b) > 1e-7 ? x : 0) | (std::abs(l.d) > 1e-7 ? y : 0);
             return fields;
         };
-        const auto addPath = [&](const std::vector<Node*>& path) {
+        const auto addPath = [&](const std::vector<const Node*>& path) {
             Linear transform = commonToSource;
             for (auto it = path.rbegin(); it != path.rend(); ++it) {
-                Node* node = *it;
+                const Node* node = *it;
                 if (node != entry.node) addWriters(id, node, mapFields(transform, kPositionX, kPositionY));
-                transform = composePathNode(transform, node);
+                transform = appendNodeLinear(transform, *node);
             }
             return transform;
         };
-        const Linear targetToSource = addPath(targetPath);
-        addPath(sourcePath);
+        const Linear targetToSource = addPath(paths.target);
+        addPath(paths.source);
         addWriters(id, entry.positionTarget, mapFields(targetToSource, kWidth, kHeight));
     }
 
@@ -748,12 +858,12 @@ private:
             for (Node* parent = entry.node->parent; parent != target; parent = parent->parent) {
                 addWriters(id, parent, kPosition);
             }
-        } else {
+        } else if (entry.crossPaths) {
             addCrossInputs(id, entry, outputs);
         }
     }
 
-    std::vector<bool> selectTasks() {
+    std::vector<bool> selectTasks(bool includeSizeAnchors) {
         std::vector<std::vector<size_t>> consumers(tasks_.size());
         std::vector<bool> selected(tasks_.size(), false);
         std::vector<size_t> pending;
@@ -765,9 +875,10 @@ private:
         for (size_t id = 0; id < tasks_.size(); ++id) {
             const LayoutTask& task = tasks_[id];
             for (size_t dependency : task.dependencies) consumers[dependency].push_back(id);
-            if (task.kind != TaskKind::Layout && task.node->sizeAxes != 0) select(id);
+            if (includeSizeAnchors && task.kind != TaskKind::Layout && task.node->sizeAxes != 0) select(id);
+            if (task.kind == TaskKind::Widget && (task.node->crossPaths || !task.node->positionEnabled)) select(id);
         }
-        // 先收集尺寸跟随及其写入的消费者。额外的前置任务只是读入，
+        // 先收集跨节点挂靠、尺寸跟随及其写入的消费者。额外的前置任务只是读入，
         // 不能沿前置任务继续扩大消费者范围，否则会纳入共用祖先的无关分支。
         for (size_t i = 0; i < pending.size(); ++i) {
             for (size_t consumer : consumers[pending[i]]) select(consumer);
@@ -845,16 +956,86 @@ private:
         if (!entry.positionEnabled) return;
         Node* node = entry.node;
         Node* target = entry.positionTarget;
-        if (target != nullptr && isAncestor(target, node)) {
+        if (entry.crossPaths) {
+            alignCrossWidget(entry);
+        } else if (node->parent != nullptr && target != nullptr) {
             alignWidgetInParentSpace(node, target, *entry.widget, entry.flags);
         } else {
             refreshPath(node);
-            if (target != nullptr) refreshPath(target);
-            const Bounds bounds = target != nullptr && node->parent != nullptr
-                ? Bounds{target->absLeft, target->absBottom, target->absWidth, target->absHeight}
-                : canvas_;
-            applyWidgetWithFlags(node, bounds, target, *entry.widget, entry.flags);
+            applyWidgetWithFlags(node, canvas_, nullptr, *entry.widget, entry.flags);
         }
+    }
+
+    void alignCrossWidget(const LayoutNode& entry) {
+        Node* node = entry.node;
+        const Comp& widget = *entry.widget;
+        const auto& data = widget.json();
+        Bounds bounds;
+        if (!projectedWidgetBounds(*node, *entry.positionTarget, data, *entry.crossPaths, bounds)) {
+            if (diagnostics_ != nullptr && invalidCrossBounds_.insert(node->idx).second) {
+                report(entry, widget, "widget-cross-target-invalid-bounds", "_target",
+                       "[Widget] 跨节点挂靠的目标外框无效: " + node->name,
+                       {{"targetSourceObjectIndex", entry.positionTarget->idx}});
+            }
+            return;
+        }
+
+        const auto alignAxis = [&](bool horizontal, int lowFlag, int highFlag, int centerFlag,
+                                   double min, double span, double anchor, double scale,
+                                   double& position, double& size,
+                                   double lowMargin, double highMargin, double centerMargin) {
+            const int edges = lowFlag | highFlag;
+            if ((entry.flags & (edges | centerFlag)) == 0) return;
+            const double low = min + lowMargin, high = min + span - highMargin;
+            const double scaleMagnitude = std::abs(scale);
+            if (scale < 0) anchor = 1 - anchor;
+            const bool stretch = (entry.flags & edges) == edges;
+            double newPosition = position, newSize = size;
+            if (stretch) {
+                newSize = (scaleMagnitude > 0 && high >= low) ? (high - low) / scaleMagnitude
+                                                             : std::numeric_limits<double>::quiet_NaN();
+                newPosition = low + anchor * (high - low);
+            } else if (entry.flags & centerFlag) {
+                newPosition = min + span * 0.5 + (anchor - 0.5) * size * scaleMagnitude + centerMargin;
+            } else if (entry.flags & lowFlag) {
+                newPosition = low + anchor * size * scaleMagnitude;
+            } else {
+                newPosition = high + (anchor - 1) * size * scaleMagnitude;
+            }
+            if (!std::isfinite(newPosition) || !std::isfinite(newSize)) {
+                if (diagnostics_ != nullptr && invalidCrossAxes_.emplace(node->idx, horizontal).second) {
+                    report(entry, widget, "widget-cross-target-invalid-axis", "_alignFlags",
+                           "[Widget] 跨节点挂靠无法求解: " + node->name,
+                           {{"axis", horizontal ? "horizontal" : "vertical"}});
+                }
+                return;
+            }
+            const char* axis = horizontal ? "x" : "y";
+            traceLayoutWrite(node->idx, axis, "widget", "cc.Widget", widget.sourceIndex,
+                             "_alignFlags", position, newPosition);
+            position = newPosition;
+            if (stretch) {
+                traceLayoutWrite(node->idx, horizontal ? "width" : "height", "widget", "cc.Widget",
+                                 widget.sourceIndex, "_alignFlags", size, newSize);
+                size = newSize;
+            }
+            if (!node->parent) {
+                if (horizontal) node->worldAnchorX = canvas_.left + canvas_.width * 0.5 + position;
+                else node->worldAnchorY = canvas_.bottom + canvas_.height * 0.5 + position;
+            }
+        };
+        const auto margin = [&](const char* key, const char* absolute, double span) {
+            return resolveWidgetOffset(numOr(member(data, key), 0), alignFlag(data, absolute, true), span);
+        };
+        alignAxis(true, kLeft, kRight, kHCenter, bounds.left, bounds.width, node->anchorX,
+                  node->effectiveScaleX(), node->posX, node->width,
+                  margin("_left", "_isAbsLeft", bounds.width), margin("_right", "_isAbsRight", bounds.width),
+                  margin("_horizontalCenter", "_isAbsHorizontalCenter", bounds.width));
+        alignAxis(false, kBottom, kTop, kVCenter, bounds.bottom, bounds.height, node->anchorY,
+                  node->effectiveScaleY(), node->posY, node->height,
+                  margin("_bottom", "_isAbsBottom", bounds.height), margin("_top", "_isAbsTop", bounds.height),
+                  margin("_verticalCenter", "_isAbsVerticalCenter", bounds.height));
+        refreshPath(node);
     }
 
     void updateSize(LayoutNode& entry, bool width) {
@@ -880,6 +1061,11 @@ private:
 };
 
 } // namespace
+
+bool dxWidgetProjectedTargetBounds(const Node& node, const Node& target, const ordered_json& widget, Bounds& out) {
+    const auto paths = widgetCrossPaths(node, target);
+    return paths && projectedWidgetBounds(node, target, widget, *paths, out);
+}
 
 namespace {
 
@@ -929,8 +1115,8 @@ void translateTree(Node* root, double dx, double dy) {
     layoutChildren(root, false);
 }
 
-// Ordinary widgets keep their existing traversal. Only tasks that read or write
-// a followed dimension use the DX dependency order.
+// Ordinary widgets keep their existing traversal unless their fields participate
+// in cross-node alignment or size following.
 static void runLayoutPasses(Node* root, const Bounds& canvas, const std::function<void(Node*)>& textMeasure,
                             SizeAnchorLayout* anchors, bool alignRootAfterText) {
     const auto* widgets = anchors ? &anchors->scheduledWidgets() : nullptr;
@@ -954,8 +1140,10 @@ static void runLayoutPasses(Node* root, const Bounds& canvas, const std::functio
     }
 }
 
-void refreshDxWidgetSizeAnchors(Node* root, const Bounds& canvas) {
-    if (hasSizeAnchors(root)) SizeAnchorLayout(root, canvas, nullptr).apply();
+bool refreshDxWidgetDependencies(Node* root, const Bounds& canvas, bool includeSizeAnchors) {
+    if (!needsDxWidgetOrder(root, includeSizeAnchors)) return false;
+    SizeAnchorLayout(root, canvas, nullptr, includeSizeAnchors).apply();
+    return true;
 }
 
 Bounds computeLayout(Node* root, double canvasW, double canvasH, bool cocosCanvas,
@@ -978,7 +1166,7 @@ Bounds computeLayout(Node* root, double canvasW, double canvasH, bool cocosCanva
     updateWorldBounds(root);
     Bounds canvas{0.0, 0.0, canvasW, canvasH};
     std::optional<SizeAnchorLayout> anchors;
-    if (dxProject && hasSizeAnchors(root)) anchors.emplace(root, canvas, diagnostics);
+    if (dxProject && needsDxWidgetOrder(root)) anchors.emplace(root, canvas, diagnostics);
     runLayoutPasses(root, canvas, textMeasure, anchors ? &*anchors : nullptr, true);
 
     if (anchors && finishGeometry) {
@@ -1052,7 +1240,7 @@ void layoutDynamicRoot(Node* root, Node* parent, const std::function<void(Node*)
 
     const Bounds parentBounds{parent->absLeft, parent->absBottom, parent->absWidth, parent->absHeight};
     std::optional<SizeAnchorLayout> anchors;
-    if (dxProject && hasSizeAnchors(root)) anchors.emplace(root, parentBounds, nullptr);
+    if (dxProject && needsDxWidgetOrder(root)) anchors.emplace(root, parentBounds, nullptr);
     runLayoutPasses(root, parentBounds, textMeasure, anchors ? &*anchors : nullptr, false);
     if (finishGeometry) {
         finishGeometry();

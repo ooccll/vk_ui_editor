@@ -83,6 +83,7 @@ struct Node {
     bool hasLabelLayout = false;
     std::shared_ptr<LabelLayout> labelLayout;
     std::shared_ptr<const DxLabelEllipsis> labelEllipsis;
+    std::shared_ptr<const std::array<double, 4>> widgetDesignBaseline;
     std::string labelFontFile;   // acquireFont 实际落到的字体文件（绘制用）
     // GUI game-font override, resolved before layout; never serialized.
     std::string previewFontFile;

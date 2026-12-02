@@ -332,7 +332,7 @@ std::string objectType(const ordered_json& object) {
 bool isInternalField(const std::string& key) {
     static const std::set<std::string> keys = {"__type__", "_objFlags", "_id", "_parent", "_children", "_components",
         "_prefab", "_trs", "_eulerAngles", "node", "_enabled", "_name", "_originalWidth", "_originalHeight",
-        "_layoutSize", "_atlas", "_removeCallBack", "_removeCallback"};
+        "_layoutSize", "_atlas", "_removeCallBack", "_removeCallback", "_descendantBaseline"};
     return keys.count(key) || key.rfind("_handle", 0) == 0 || key.rfind("_bind", 0) == 0 ||
            key == "_bSortPostive" || key.rfind("tempAdd", 0) == 0;
 }
@@ -456,6 +456,14 @@ bool nodeBelongsToPrefab(const ordered_json& objects, int node) {
     for (size_t count = 0; count < objects.size() && node >= 0 && node < int(objects.size()) && isNode(objects[node]); ++count) {
         if (node == root) return true;
         node = parentNodeId(objects, node);
+    }
+    return false;
+}
+
+bool isNodeAncestor(const ordered_json& objects, int ancestor, int node) {
+    for (size_t count = 0; count < objects.size() && node >= 0; ++count) {
+        node = parentNodeId(objects, node);
+        if (node >= 0 && node == ancestor) return true;
     }
     return false;
 }
@@ -1772,6 +1780,15 @@ std::string widgetSizeTargetError(const ordered_json& objects, int widget, int t
         return "尺寸目标必须是同一预制内的节点";
     return {};
 }
+std::string widgetPositionTargetError(const ordered_json& objects, int widget, int target, bool dxProject) {
+    const int owner = nodeOfComponent(objects, widget);
+    if (!dxProject)
+        return isNodeAncestor(objects, target, owner) ? "" : "Widget Target 必须是当前节点的祖先";
+    if (owner == target && owner >= 0) return "Widget Target 不能是当前节点";
+    if (!nodeBelongsToPrefab(objects, owner) || !nodeBelongsToPrefab(objects, target))
+        return "Widget Target 必须是同一预制内的节点";
+    return {};
+}
 bool labelAutoEllipsisEnabled(const ordered_json& label) {
     return pr::firstNonNull(label, "_autoEtc", "_N$autoEtc", kAutoEtc) == true;
 }
@@ -2112,12 +2129,9 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
             property.type.rfind("cc.", 0) == 0 && !isAssetType(property.type) && !isAssignable(targetType, property.type) &&
             !(property.type == "cc.Component" && nodeOfComponent(doc.arr, ref) >= 0))
             return "组件引用类型不匹配";
-        if (objectType(o) == "cc.Widget" && property.name == "target") {
-            bool ancestor = false;
-            for (int n = nodeOfComponent(doc.arr, id), count = 0; n >= 0 && count++ < int(doc.arr.size());) {
-                n = parentNodeId(doc.arr, n); if (n == ref) { ancestor = true; break; }
-            }
-            if (!ancestor) return "Widget Target 必须是当前节点的祖先";
+        if (type == "cc.Widget" && property.name == "target") {
+            const auto message = widgetPositionTargetError(doc.arr, id, ref, isDxProject());
+            if (!message.empty()) return message;
         }
     }
     const bool localization = type == dxbutton::localizationType;
@@ -2223,6 +2237,20 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
         o[flagsKey(k)] = flags;
         if (id < int(saved.size()) && !saved[id].contains(flagsKey(k)) && flags == 0) o.erase(flagsKey(k));
     } else {
+        if (type == "cc.Widget" && property.name == "target" && isDxProject()) {
+            const int owner = nodeOfComponent(doc.arr, id);
+            if (!v.is_null() && isNodeAncestor(doc.arr, owner, refId(v))) {
+                const auto& source = doc.arr[owner];
+                const auto position = propertyValue(source, propertyFor(source, "@position"));
+                const auto& size = pr::member(source, "_contentSize");
+                o["_descendantBaseline"] = {{"x", pr::numOr(pr::member(position, "x"), 0)},
+                    {"y", pr::numOr(pr::member(position, "y"), 0)},
+                    {"width", std::max(0.0, pr::numOr(pr::member(size, "width"), 0))},
+                    {"height", std::max(0.0, pr::numOr(pr::member(size, "height"), 0))}};
+            } else {
+                o.erase("_descendantBaseline");
+            }
+        }
         o[k] = v;
         if (k == "_active") activeChanges.insert(id);
         for (const auto& alias : std::vector<std::string>{property.key, property.name, "_" + property.name, "_N$" + property.name})

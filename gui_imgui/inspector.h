@@ -106,6 +106,7 @@ public:
     std::function<void()> assetApplied;
     // 主窗口校验工作区、文档、对象身份与拖动批次。
     std::function<bool(const NodeDragPayload&)> nodeDragValid;
+    std::function<std::string(EditDocument&, int, const std::string&, const ordered_json&)> retargetDxWidget;
     // 仅请求宿主定位，不改变 Inspector 当前节点或引用值。
     std::function<void(EditDocument&, int, uint64_t)> revealNodeReference;
     void restoreNodeReferenceFocus() { restoreReferenceFocus_ = !referenceFocusKey_.empty(); }

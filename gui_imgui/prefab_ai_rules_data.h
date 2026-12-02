@@ -47,7 +47,7 @@ inline constexpr const char kPrefabAiRules[] = R"PREFAB0(
 
 ## 4. 布局、挂靠与锚点
 
-- `cc.Widget` 只能挂靠父级，不能挂靠平级或子级；Target 为空表示直接父级。`Top / Bottom / Left / Right` 可使用绝对值或百分比，`Horizontal Center / Vertical Center` 可设置偏移。能使用挂靠时优先使用挂靠，便于父级调整后子内容跟随适配。
+- `cc.Widget` 的 Target 留空时使用直接父节点。VK 可选祖先节点，DX 可选同一预制中的其他节点。`Top / Bottom / Left / Right` 可使用绝对值或百分比，`Horizontal Center / Vertical Center` 可设置偏移。能使用挂靠时优先使用挂靠，便于目标调整后内容跟随适配。
 - 设计画布为 `1600 × 900`。本文中的常见尺寸和边距仅在无明确需求时作为参考，明确需求与既有业务布局优先，不要机械套用数值。
 - 全屏界面常用参考值：顶部 `96px`，有左导航时左侧 `20px`，右侧内容壳 `Left 290px + Right 20px`，无底部导航底部 `30px`，有底部导航底部 `118px`。
 - 弹窗内容区通常 `Top 80px / Bottom 20px`，带按钮时底部约 `100px`；左右常用 `30px`，小弹窗特殊情况可用左右 `80px`。

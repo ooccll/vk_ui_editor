@@ -17,7 +17,7 @@ OUT = ui.ROOT / "tests/out/dx_widget_size"
 
 def project(dx):
     directory = OUT / "Tools/CocosCreator" / ("project_hd" if dx else "project")
-    fixtures = directory / "assets/Prefab"
+    fixtures = directory / "assets/Fixtures"
     fixtures.mkdir(parents=True, exist_ok=True)
     profile = {"version": "2.4.9"}
     if dx:
@@ -188,9 +188,62 @@ def test_inspector(exe, dx, vk):
     assert header not in legacy["controls"] and width not in legacy["controls"] and before == after
 
 
+def test_position_target(exe, dx, vk):
+    ui.OUT, ui.PREFABS = OUT, dx
+    os.environ["PREFAB_AI_DISABLE_DISCOVERY"] = "1"
+    os.environ["PREFAB_PREVIEW_BRIDGE_RUNTIME_DIR"] = str(OUT / "bridge")
+    data = [
+        {"__type__": "cc.Prefab", "data": ref(1)},
+        node("Root", children=(2, 3), width=400, height=300),
+        node("Aligner", parent=1, children=(4,), x=15, y=7, width=20, height=20),
+        node("SiblingTarget", parent=1, x=120, width=80, height=20),
+        node("ChildTarget", parent=2, x=40, width=30, height=20),
+    ]
+    attach_widget(data, 2, _alignFlags=8, _left=205)
+
+    def pick_target(name, target):
+        return [action(3, "scroll", y=10000)] + hover_click(8, "5:/_target:choose") + \
+            ui.text_edit(13, "reference-search", name, enter=False) + hover_click(23, f"node-choice:{target}") + \
+            hover_click(30, "reference-confirm")
+
+    def position_after(report):
+        result, = values(report)
+        assert result["ok"], result
+        return result["nodes"][0]["layoutSources"]["effective"]
+
+    def query_position(frame):
+        return [action(frame, "ai-test-begin"), query(frame + 3, selected(2, include=["layoutSources"]))]
+
+    actions = pick_target("SiblingTarget", 3) + [action(36, "save")] + query_position(40)
+    sibling, _, after = ui.run(exe, "dx_widget_sibling", actions, inspect=2, data=data, frames=50)
+    saved = json.loads(after)
+    assert saved[5]["_target"] == ref(3) and saved[5]["_left"] == -75
+    assert "_descendantBaseline" not in saved[5] and position_after(sibling)["x"] == 15
+
+    actions = pick_target("ChildTarget", 4) + [action(34, "tree-checkpoint"), action(37, "undo"),
+        action(40, "tree-checkpoint"), action(43, "redo"),
+        action(46, "set", id=4, path="/@position", value={"__type__": "cc.Vec3", "x": 54, "y": 0, "z": 0}),
+        action(50, "save")] + query_position(54)
+    descendant, _, after = ui.run(exe, "dx_widget_descendant", actions, inspect=2, data=data, frames=64)
+    aligned, undone = [e["document"] for e in descendant["events"] if e["op"] == "tree-checkpoint"]
+    assert undone == data
+    saved = json.loads(after)
+    assert saved[5] == aligned[5] and saved[5]["_target"] == ref(4) and saved[5]["_left"] == -35
+    assert saved[5]["_descendantBaseline"] == {"x": 15, "y": 7, "width": 20, "height": 20}
+    assert position_after(descendant)["x"] == 29
+    restored, before, after = ui.run(exe, "dx_widget_descendant_reopen", query_position(4), data=saved,
+                                     inspect=2, frames=14)
+    assert before == after and position_after(restored)["x"] == 29
+
+    ui.PREFABS = vk
+    blocked, before, after = ui.run(exe, "vk_widget_sibling_unchanged", pick_target("SiblingTarget", 3),
+                                     inspect=2, data=data, frames=40)
+    assert before == after and blocked["document"][5]["_target"] is None
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--stage", choices=("layout", "inspector"))
+    parser.add_argument("--stage", choices=("layout", "inspector", "position"))
     parser.add_argument("--cli", type=Path, default=ui.ROOT / "prefab_preview_c++.exe")
     parser.add_argument("--gui", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
     args = parser.parse_args()
@@ -199,6 +252,8 @@ def main():
         test_layout(args.cli.resolve(), dx, vk)
     if args.stage in (None, "inspector"):
         test_inspector(args.gui.resolve(), dx, vk)
+    if args.stage in (None, "position"):
+        test_position_target(args.gui.resolve(), dx, vk)
 
 
 if __name__ == "__main__":

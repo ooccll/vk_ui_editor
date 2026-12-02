@@ -1410,6 +1410,13 @@ bool Inspector::flush(EditDocument& document) {
             else error.clear();
             continue;
         }
+        if (retargetDxWidget && !a.resize && document.isDxProject() && document.validObject(a.id) &&
+            objectType(document.doc.arr[a.id]) == "cc.Widget" && a.path.size() > 1 &&
+            propertyFor(document.doc.arr[a.id], a.path.substr(1)).name == "target") {
+            const auto message = retargetDxWidget(document, a.id, a.path, a.value);
+            if (!message.empty()) { error = message; ok = false; }
+            continue;
+        }
         const bool dxButton = isDx_ && document.validObject(a.id) && objectType(document.doc.arr[a.id]) == "cc.Button";
         const bool assigningFont = dxButton && a.path.size() > 1 && dxbutton::schemeField(a.path.substr(1)) && a.value != -1;
         const bool movingStyledLabel = dxButton && a.path == "/labelTransTarget" && !a.value.is_null() &&
@@ -2003,11 +2010,8 @@ std::vector<int> Inspector::nodeReferenceCandidates(int id, const Property& p, i
             if (!reason.empty()) return {};
         }
         if (objectType(document_->doc.arr[id]) == "cc.Widget" && p.name == "target") {
-            std::set<int> visited;
-            for (int parent = parentNodeId(document_->doc.arr, nodeOfComponent(document_->doc.arr, id));
-                 document_->validObject(parent) && visited.insert(parent).second;
-                 parent = parentNodeId(document_->doc.arr, parent)) if (parent == node) return {node};
-            reason = "Widget Target 必须是当前节点的祖先"; return {};
+            reason = widgetPositionTargetError(document_->doc.arr, id, node, isDx_);
+            if (!reason.empty()) return {};
         }
         if (isDx_ && objectType(document_->doc.arr[id]) == "cc.Button") {
             reason = dxbutton::referenceError(document_->doc.arr, id, p.name, node);
@@ -2953,21 +2957,19 @@ void Inspector::drawWidget(int id) {
         ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthStretch, 0.36f);
         ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 0.64f);
         ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+        auto targetProperty = propertyFor(o, "target");
+        if (isDx_) targetProperty.tooltip = "对齐同一预制内的其他节点；留空时使用直接父节点";
         const auto targetLabel = inspectorLabel("Target", language_);
         ImGui::TextWrapped("%s", targetLabel.c_str());
-        const auto targetLabelKey = fieldId(id, "/" + token(storageKey(o, propertyFor(o, "target")))) + ":label";
+        const auto targetLabelKey = fieldId(id, "/" + token(storageKey(o, targetProperty))) + ":label";
         record(targetLabelKey); propertyLabels[targetLabelKey] = targetLabel;
-        itemTooltip(propertyFor(o, "target").tooltip, scale_);
+        itemTooltip(targetProperty.tooltip, scale_);
         ImGui::TableSetColumnIndex(1);
-        const auto targetProperty = propertyFor(o, "target");
         const auto target = propertyValue(o, targetProperty);
         const auto targetPath = "/" + token(storageKey(o, targetProperty)), targetKey = fieldId(id, targetPath);
-        std::vector<int> ancestors;
-        std::set<int> visited;
-        for (int n = parentNodeId(document_->doc.arr, nodeOfComponent(document_->doc.arr, id));
-             document_->validObject(n) && isNode(document_->doc.arr[n]) && visited.insert(n).second;
-             n = parentNodeId(document_->doc.arr, n)) ancestors.push_back(n);
-        const bool validTarget = target.is_null() || std::find(ancestors.begin(), ancestors.end(), refId(target)) != ancestors.end();
+        const auto targetError = target.is_null() ? std::string{} :
+            widgetPositionTargetError(document_->doc.arr, id, refId(target), isDx_);
+        const bool validTarget = targetError.empty();
         const auto noneCaption = inspectorEnumLabel("Reference", "None", language_);
         const auto display = target.is_null() ? noneCaption : validTarget ? referenceName(target) : "无法解析的引用：" + target.dump();
         propertyLabels[targetKey + ":value"] = display;
@@ -2976,7 +2978,7 @@ void Inspector::drawWidget(int id) {
         ImGui::PopID();
         if (!validTarget) {
             ImGui::TableNextRow(); ImGui::TableSetColumnIndex(1);
-            ImGui::TextWrapped("Target 不在当前节点的祖先链中，原引用已保留");
+            ImGui::TextWrapped("%s，原引用已保留", targetError.c_str());
             record(targetKey + ":warning");
         }
         ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
@@ -3992,27 +3994,20 @@ void Inspector::legacyReferencePicker() {
         (picker_.value.is_object() && picker_.value.contains("__uuid__"));
     if (asset) ensureCatalog();
 
-    // 节点/组件引用使用层级树浏览。所有节点都保留在树中，只有符合属性类型及
-    // Widget Target 祖先限制的对象可选择；禁用节点仍可展开，避免把层级关系隐藏掉。
+    // 所有节点都保留在层级树中。禁用节点仍可展开，保留层级关系。
     if (!asset) {
         const bool searchActive = pickerSearch("搜索节点名称、路径或类型");
         const auto query = lower(displayPath(picker_.search));
         const auto expected = picker_.property.type == "Object" ? "" : picker_.property.type;
         const bool widgetTarget = objectType(document_->doc.arr[picker_.id]) == "cc.Widget" &&
             picker_.property.name == "target";
-        std::set<int> allowedTargets;
-        if (widgetTarget) {
-            for (int n = parentNodeId(document_->doc.arr, nodeOfComponent(document_->doc.arr, picker_.id));
-                 document_->validObject(n) && isNode(document_->doc.arr[n]);
-                 n = parentNodeId(document_->doc.arr, n)) allowedTargets.insert(n);
-        }
         auto canSelectNode = [&](int id) {
             if (picker_.property.name == pr::dxwidget::target && objectType(document_->doc.arr[picker_.id]) == "cc.Widget" &&
                 !widgetSizeTargetError(document_->doc.arr, picker_.id, id).empty()) return false;
             if (isDx_ && objectType(document_->doc.arr[picker_.id]) == "cc.Button" &&
                 !dxbutton::referenceError(document_->doc.arr, picker_.id, picker_.property.name, id).empty()) return false;
             return (expected.empty() || expected == "cc.Node") &&
-                (!widgetTarget || allowedTargets.count(id) != 0);
+                (!widgetTarget || widgetPositionTargetError(document_->doc.arr, picker_.id, id, isDx_).empty());
         };
         auto canSelectComponent = [&](int id) {
             if (!document_->validObject(id) || !isComponent(document_->doc.arr[id])) return false;
