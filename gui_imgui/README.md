@@ -262,6 +262,8 @@ Creator 的 `library`。XML 形式的字体和 TiledMap 通过 Windows PowerShel
 
 从「工具 → UI 资源审计」生成或打开当前 DX 工程的报告。工具调用工程中的 `Tools/UIResourceAudit` 扫描规则，需要本机 Python 3。报告按工程保存在本工具的本地数据目录，同一工程再次扫描时会与上次结果比较。
 
+从「工具 → 资源扫描过滤」可按 DX 工程启用 Cocos 的 `resource-scan-filter.json`。默认完整扫描。启用后重新启动工具，索引和资源选择器会按规则跳过指定目录、文件后缀及对应的 `.meta`。
+
 ## 刷新所有 Atlas、图集打包与PNG转KTX
 
 “图集 → 刷新所有 Atlas”先打开窗口，点击“开始刷新”后才执行任务；执行时按钮变为“取消刷新”。

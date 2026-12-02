@@ -1001,6 +1001,14 @@ void writeInspectorTestReport(Application& app, const WorkspaceState& fallback, 
     report["buttonHoverTip"] = st.automation.buttonHoverTip;
     report["dxResourceAudit"] = {{"status", app.resourceAudit.status},
         {"running", app.resourceAudit.process != nullptr}, {"report", app.resourceAudit.report.u8string()}};
+    if (app.resourceScan.paths.isHd) {
+        const auto& state = app.resourceScan.status;
+        ordered_json choices = ordered_json::array();
+        if (st.preview.visualProbeIndex)
+            for (const auto& choice : st.preview.visualProbeIndex->dxChoices()) choices.push_back(choice.uuid);
+        report["dxResourceScanFilter"] = {{"enabled", state.configured}, {"active", state.active},
+            {"error", state.error}, {"choiceUuids", std::move(choices)}};
+    }
     report["inspectorLanguage"] = inspector::inspectorLanguageCode(app.session.inspectorLanguage);
     report["nodeTree"] = nodeTreeTestState(app, st);
     ordered_json temporaryReferences = ordered_json::array();

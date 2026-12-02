@@ -15,6 +15,47 @@
 #include "editor_resource_audit.h"
 
 namespace editor {
+
+static void drawDxScanFilter(Application& app, WorkspaceState& st, bool requested) {
+    constexpr char title[] = "DX 资源扫描过滤";
+    auto& panel = app.resourceScan;
+    if (requested) {
+        const auto context = documentContextPath(st);
+        panel.paths = pr::detectProjectPaths(context.empty() ? st.prefabRoot : context);
+        panel.status = pr::dxResourceScanStatus(panel.paths);
+        panel.message.clear();
+        ImGui::OpenPopup(title);
+    }
+    ImGui::SetNextWindowSize(ImVec2(550 * app.theme.scale, 0), ImGuiCond_Appearing);
+    if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
+    if (!panel.paths.projectRoot.empty()) ImGui::TextWrapped("%s", panel.paths.projectRoot.c_str());
+    ImGui::TextUnformatted(panel.status.active ? "本次启动已应用扫描过滤" : "本次启动使用完整扫描");
+    bool enabled = panel.status.configured;
+    ImGui::BeginDisabled(!panel.paths.isHd);
+    if (ImGui::Checkbox("使用 Cocos 资源忽略规则（下次启动生效）", &enabled)) {
+        if (pr::setDxResourceScanPreference(panel.paths, enabled, panel.message)) {
+            panel.status = pr::dxResourceScanStatus(panel.paths);
+            panel.message = "设置已保存";
+        }
+    }
+    recordUiControl(st, "dx-scan-filter-enabled");
+    ImGui::EndDisabled();
+    if (!panel.status.error.empty()) ImGui::TextWrapped("%s", panel.status.error.c_str());
+    if (!panel.message.empty()) ImGui::TextWrapped("%s", panel.message.c_str());
+    std::error_code error;
+    ImGui::BeginDisabled(!fs::is_regular_file(panel.status.ruleFile, error));
+    if (ImGui::Button("打开规则文件")) {
+        const auto result = ShellExecuteW(app.platform.window, L"open", panel.status.ruleFile.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        if (reinterpret_cast<INT_PTR>(result) <= 32) panel.message = "无法打开规则文件：" + panel.status.ruleFile.u8string();
+    }
+    recordUiControl(st, "dx-scan-filter-open-rules");
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("关闭")) ImGui::CloseCurrentPopup();
+    recordUiControl(st, "dx-scan-filter-close");
+    ImGui::EndPopup();
+}
+
 static void drawUpdateHistoryPopup(Application& app, WorkspaceState& st, bool requested) {
     const char* title = "更新历史###update-history-dialog";
     auto& updater = app.updater;
@@ -164,6 +205,7 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
     bool pickDirectoryRequested = false;
     std::string recentDirectory;
     bool openAboutRequested = false;
+    bool scanFilterRequested = false;
     if (ImGui::BeginMenuBar()) {
         const bool fileMenuOpen = ImGui::BeginMenu("文件");
         recordUiControl(st, "menu-file");
@@ -276,6 +318,8 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
                 recordUiControl(st, "dx-string-tables");
                 if (ImGui::MenuItem("UI 资源审计")) requestDxResourceAudit(app, st);
                 recordUiControl(st, "dx-ui-resource-audit");
+                scanFilterRequested = ImGui::MenuItem("资源扫描过滤");
+                recordUiControl(st, "dx-resource-scan-filter");
                 ImGui::EndMenu();
             }
         } else atlas::menu([&](const char* name) { recordUiControl(st, name); }, atlasProjectRoot(st));
@@ -297,6 +341,7 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
         ImGui::EndMenuBar();
     }
     drawAboutPopup(app, st, openAboutRequested);
+    drawDxScanFilter(app, st, scanFilterRequested);
     if (pickDirectoryRequested) openDirPicked(app, st);
     else if (!recentDirectory.empty()) openRecentDirectory(app, st, recentDirectory);
     drawDirectoryOpenError(app, st);

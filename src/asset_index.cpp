@@ -1,5 +1,6 @@
 // asset_index.cpp — UUID → 资源索引（对应 uuid_index.py 与 core.detect_paths）
 #include "asset_index.h"
+#include "dx_resource_scan.h"
 
 #include <charconv>
 #include "json_util.h"
@@ -122,6 +123,186 @@ std::string hex16(uint64_t v) {
     return out;
 }
 
+std::string stableKey(std::string_view input) {
+    uint64_t hash = 1469598103934665603ull;
+    fnv1a(hash, input.data(), input.size());
+    return hex16(hash);
+}
+
+struct DxScanRules {
+    bool optedIn = false;
+    std::set<std::string> directories;
+    std::set<std::pair<std::string, std::string>> suffixes;
+    std::string fingerprint, error;
+};
+
+fs::path dxRuleFile(const ProjectPaths& paths) {
+    if (!paths.isHd || paths.projectRoot.empty()) return {};
+    return u8path(paths.projectRoot) / "packages" / "creator-luacpp-support" / "resource-scan-filter.json";
+}
+
+fs::path dxScanSettingsFile(const ProjectPaths& paths) {
+    if (!paths.isHd || paths.projectRoot.empty() || userDataDir().empty()) return {};
+    return u8path(userDataDir()) / "dx-resource-scan" / (stableKey(pathKey(u8path(paths.projectRoot))) + ".json");
+}
+
+bool readDxScanPreference(const ProjectPaths& paths, std::string& error) {
+    const auto file = dxScanSettingsFile(paths);
+    if (file.empty()) return false;
+    std::error_code ec;
+    if (!fs::exists(file, ec) && !ec) return false;
+    ordered_json settings;
+    if (!jsonFile(file.u8string(), settings) || !settings.is_object() ||
+        member(settings, "project") != pathKey(u8path(paths.projectRoot)) ||
+        !member(settings, "enabled").is_boolean()) {
+        error = "无法读取本工具的 DX 扫描设置：" + file.u8string();
+        return false;
+    }
+    return settings["enabled"].get<bool>();
+}
+
+std::string normalizeRuleScope(const ordered_json& value, bool requireChild) {
+    if (!value.is_string()) return {};
+    const auto raw = withSlashes(value.get<std::string>());
+    const auto slash = raw.find('/');
+    const auto first = toLower(raw.substr(0, slash));
+    if ((first != "texture" && first != "uiatlas") || (requireChild && slash == std::string::npos)) return {};
+    for (size_t begin = 0; begin <= raw.size();) {
+        const auto end = raw.find('/', begin);
+        const auto part = raw.substr(begin, end - begin);
+        if (part.empty() || part.back() == ' ' || part.back() == '.' || endsWith(toLower(part), ".meta") ||
+            part.find_first_of("<>:\"|?*") != std::string::npos ||
+            std::any_of(part.begin(), part.end(), [](unsigned char code) { return code < 32; })) return {};
+        if (end == std::string::npos) break;
+        begin = end + 1;
+    }
+    return toLower(pathKey(u8path(raw)));
+}
+
+bool validSuffix(const std::string& suffix) {
+    return suffix.size() > 1 && suffix.front() == '.' && suffix != ".meta" &&
+        std::all_of(suffix.begin() + 1, suffix.end(), [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+        });
+}
+
+DxScanRules loadDxScanRules(const ProjectPaths& paths) {
+    DxScanRules rules;
+    rules.optedIn = readDxScanPreference(paths, rules.error);
+    if (!rules.optedIn) return rules;
+    const auto file = dxRuleFile(paths);
+    ordered_json config;
+    const auto invalid = [&](const char* reason) {
+        return DxScanRules{true, {}, {}, {}, std::string(reason) + "：" + file.u8string()};
+    };
+    if (!jsonFile(file.u8string(), config) || !config.is_object())
+        return invalid("无法读取 DX 资源扫描规则");
+    const auto& enabled = member(config, "enabled");
+    if (!enabled.is_boolean()) return invalid("DX 资源扫描规则的 enabled 应为布尔值");
+    if (enabled == false) return rules;
+    const auto& directories = member(config, "directories");
+    const auto& suffixes = member(config, "suffixes");
+    if (!directories.is_array() || !suffixes.is_array()) return invalid("DX 资源扫描规则需要目录和后缀数组");
+    for (const auto& value : directories) {
+        auto directory = normalizeRuleScope(value, true);
+        if (directory.empty()) return invalid("DX 资源扫描规则包含无效子目录");
+        rules.directories.insert(std::move(directory));
+    }
+    for (const auto& value : suffixes) {
+        auto directory = normalizeRuleScope(member(value, "directory"), false);
+        auto suffix = toLower(strOr(member(value, "suffix"), ""));
+        if (directory.empty() || !validSuffix(suffix)) return invalid("DX 资源扫描规则包含无效后缀");
+        rules.suffixes.emplace(std::move(directory), std::move(suffix));
+    }
+    if (!rules.directories.empty() || !rules.suffixes.empty())
+        rules.fingerprint = stableKey(ordered_json::array({rules.directories, rules.suffixes}).dump());
+    return rules;
+}
+
+std::shared_ptr<const DxScanRules> frozenDxScanRules(const ProjectPaths& paths) {
+    if (!paths.isHd || paths.projectRoot.empty()) return {};
+    static std::mutex mutex;
+    static std::map<std::string, std::shared_ptr<const DxScanRules>> projects;
+    const auto project = pathKey(u8path(paths.projectRoot));
+    const std::lock_guard<std::mutex> lock(mutex);
+    const auto found = projects.find(project);
+    if (found != projects.end()) return found->second;
+    return projects.emplace(project, std::make_shared<DxScanRules>(loadDxScanRules(paths))).first->second;
+}
+
+bool withinRule(const std::string& path, const std::string& directory) {
+    return path == directory ||
+        (path.size() > directory.size() && path[directory.size()] == '/' &&
+         path.compare(0, directory.size(), directory) == 0);
+}
+
+class DxPathFilter {
+public:
+    explicit DxPathFilter(const ProjectPaths& paths) : rules_(frozenDxScanRules(paths)) {
+        if (!active()) return;
+        const auto mount = [&](const std::string& path, const char* prefix) {
+            if (path.empty()) return;
+            const auto logical = u8path(path);
+            mounts_[pathKey(logical)].insert(prefix);
+            std::error_code error;
+            const auto physical = fs::canonical(logical, error);
+            if (!error) mounts_[pathKey(physical)].insert(prefix);
+        };
+        mount(paths.assetsRoot, "");
+        mount(paths.atlasRoot, "uiatlas");
+        mount(paths.textureRoot, "texture");
+        mount(paths.fontRoot, "fonts");
+    }
+
+    bool active() const { return rules_ && !rules_->fingerprint.empty(); }
+
+    bool excludes(const fs::path& physical, bool directory) const {
+        if (!active()) return false;
+        const auto path = pathKey(physical);
+        // Physical mounts can live outside assets. Use the most specific root, and preserve
+        // sources reachable through another logical mount of the same physical directory.
+        const std::pair<const std::string, std::set<std::string>>* best = nullptr;
+        for (const auto& mount : mounts_)
+            if (withinRule(path, mount.first) && (!best || mount.first.size() > best->first.size())) best = &mount;
+        if (!best) return false;
+        const auto tail = path.size() == best->first.size() ? std::string{} : path.substr(best->first.size() + 1);
+        return std::all_of(best->second.begin(), best->second.end(), [&](const std::string& prefix) {
+            return excludesLogical(prefix.empty() ? toLower(tail) : prefix + "/" + toLower(tail), physical, directory);
+        });
+    }
+
+private:
+    bool excludesLogical(std::string logical, const fs::path& physical, bool directory) const {
+        const bool sidecar = !directory && endsWith(logical, ".meta");
+        if (sidecar) logical.resize(logical.size() - 5);
+        if (!withinRule(logical, "texture") && !withinRule(logical, "uiatlas")) return false;
+        for (const auto& excluded : rules_->directories) {
+            if (!withinRule(logical, excluded)) continue;
+            if (directory || logical != excluded) return true;
+            if (sidecar) {
+                std::error_code error;
+                auto source = physical;
+                if (!fs::is_regular_file(source.replace_extension(), error)) return true;
+            }
+        }
+        if (directory) return false;
+        const auto slash = logical.rfind('/');
+        if (slash == std::string::npos) return false;
+        const auto folder = logical.substr(0, slash);
+        for (const auto& [scope, suffix] : rules_->suffixes) {
+            if (!withinRule(folder, scope) || !endsWith(logical, suffix)) continue;
+            if (!sidecar) return true;
+            std::error_code error;
+            auto source = physical;
+            return !fs::is_directory(source.replace_extension(), error);
+        }
+        return false;
+    }
+
+    std::shared_ptr<const DxScanRules> rules_;
+    std::map<std::string, std::set<std::string>> mounts_;
+};
+
 // 索引实际消费的文件类型：.meta 本身，以及 .meta 指向的兄弟资源（存在性参与判定）。
 // .prefab 不在其中，所以编辑 prefab 不会误判缓存失效。
 // 后缀按大小写不敏感就地比较，免去逐文件 toLower/子串分配（签名扫描的热路径）。
@@ -212,9 +393,7 @@ uint64_t computeAssetSourceSignature(const ProjectPaths& paths, DxFileInventory*
 std::string assetCachePath(const std::string& key) {
     const std::string dir = userDataDir();
     if (dir.empty()) return std::string();   // 取不到用户目录：不落盘，走纯内存索引
-    uint64_t h = 1469598103934665603ull;
-    fnv1a(h, key.data(), key.size());
-    return dir + "/asset_index_" + hex16(h) + ".bin";
+    return dir + "/asset_index_" + stableKey(key) + ".bin";
 }
 
 void putU32(std::string& out, uint32_t v) {
@@ -392,6 +571,7 @@ namespace {
 void visitHdAssetEntries(const ProjectPaths& paths,
                          const std::function<void(const fs::path&, const fs::directory_entry&)>& visit) {
     const auto roots = projectAssetRoots(paths);
+    const DxPathFilter filter(paths);
     // The explicit mounts are traversed from their real path. Prune aliases and any
     // other nested directory reparse points before recursion, even on Windows junctions.
     std::set<std::string> explicitRoots;
@@ -411,10 +591,12 @@ void visitHdAssetEntries(const ProjectPaths& paths,
 #else
                 const bool linked = it->is_symlink(ec);
 #endif
-                if (linked || toLower(it->path().filename().u8string()) == ".svn" || explicitRoots.count(pathKey(it->path()))) it.disable_recursion_pending();
+                if (linked || toLower(it->path().filename().u8string()) == ".svn" ||
+                    explicitRoots.count(pathKey(it->path())) || filter.excludes(it->path(), true))
+                    it.disable_recursion_pending();
                 continue;
             }
-            if (it->is_regular_file(ec)) visit(root, *it);
+            if (it->is_regular_file(ec) && !filter.excludes(it->path(), false)) visit(root, *it);
         }
     }
 }
@@ -426,6 +608,44 @@ void visitHdAssetFiles(const ProjectPaths& paths,
     visitHdAssetEntries(paths, [&](const fs::path& root, const fs::directory_entry& entry) {
         visit(root, entry.path());
     });
+}
+
+DxResourceScanStatus dxResourceScanStatus(const ProjectPaths& paths) {
+    DxResourceScanStatus status;
+    const auto rules = frozenDxScanRules(paths);
+    if (!rules) return status;
+    status.ruleFile = dxRuleFile(paths);
+    status.settingsFile = dxScanSettingsFile(paths);
+    status.configured = readDxScanPreference(paths, status.error);
+    status.optedIn = rules->optedIn;
+    status.active = !rules->fingerprint.empty();
+    if (status.error.empty()) status.error = rules->error;
+    return status;
+}
+
+bool setDxResourceScanPreference(const ProjectPaths& paths, bool enabled, std::string& error) {
+    error.clear();
+    const auto file = dxScanSettingsFile(paths);
+    if (file.empty()) {
+        error = "无法定位本工具的 DX 扫描设置目录";
+        return false;
+    }
+    // Capture the live policy before saving, including when its first index is still pending.
+    (void)frozenDxScanRules(paths);
+    std::error_code ec;
+    fs::create_directories(file.parent_path(), ec);
+    if (ec) {
+        error = "无法创建本工具的 DX 扫描设置目录：" + file.parent_path().u8string();
+        return false;
+    }
+    return writeFileAtomic(file, ordered_json{{"project", pathKey(u8path(paths.projectRoot))},
+        {"enabled", enabled}}.dump(2) + "\n", error);
+}
+
+std::function<bool(const fs::path&)> dxResourceFileFilter(const ProjectPaths& paths) {
+    DxPathFilter filter(paths);
+    if (!filter.active()) return {};
+    return [filter = std::move(filter)](const fs::path& file) { return filter.excludes(file, false); };
 }
 
 void AssetIndex::scanDir(const std::string& root, const std::string& suffix,
@@ -1050,7 +1270,12 @@ std::string assetRequestPath(const std::string& prefabPath) {
 }
 
 static std::string projectIndexKey(const ProjectPaths& paths) {
-    if (paths.isHd) return "hd|" + pathKey(u8path(paths.projectRoot));
+    if (paths.isHd) {
+        auto key = "hd|" + pathKey(u8path(paths.projectRoot));
+        const auto rules = frozenDxScanRules(paths);
+        if (rules && !rules->fingerprint.empty()) key += "|scan-filter-v1|" + rules->fingerprint;
+        return key;
+    }
     return toLower(withSlashes(paths.projectRoot)) + "|" + toLower(withSlashes(paths.atlasRoot));
 }
 
@@ -1342,13 +1567,15 @@ AssetIndex::DxUpdate AssetIndex::prepareDx(const ProjectPaths& paths, const std:
     for (const auto& path : changed) add(path);
     if (!reuse) for (const auto& path : unpublished) add(path);
     std::set<std::string> affected;
+    const auto excluded = inventory ? nullptr : dxResourceFileFilter(paths);
     for (const auto& keyPath : metas) {
         const auto old = next->dxSources_.find(keyPath);
         if (old != next->dxSources_.end())
             for (const auto& choice : old->second->choices) affected.insert(choice.uuid);
         const auto file = u8path(keyPath);
         SourcePtr source;
-        const bool found = inventory ? inventory->files.count(keyPath) != 0 : fs::is_regular_file(file);
+        const bool found = inventory ? inventory->files.count(keyPath) != 0 :
+            (!excluded || !excluded(file)) && fs::is_regular_file(file);
         next->dxSourceStamps_.erase(keyPath);
         if (found) {
             // The watcher folds paths for identity. Recover both filename and directory casing for display.

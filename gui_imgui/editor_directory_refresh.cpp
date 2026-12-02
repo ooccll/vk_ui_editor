@@ -6,6 +6,7 @@
 #include "editor_log.h"
 #include "editor_preview.h"
 #include "directory_monitor.h"
+#include "dx_resource_scan.h"
 #include "bmfont.h"
 #include "atlas_jobs.h"
 #include "editor_selection.h"
@@ -167,11 +168,13 @@ static void refreshDxInventory(DxRefresh& dx, ResourceScan& scan) {
         dx.inventory.signature = next.signature;
         dx.initialized = true;
     } else {
+        const auto excluded = pr::dxResourceFileFilter(dx.paths);
         for (const auto& file : dx.request.files) {
             if (scan.cancel) return;
             const auto path = DirectoryMonitor::normalizeRoot(file);
             const auto found = dx.inventory.files.find(path);
-            const auto value = stamp(u8path(file));
+            const auto physical = u8path(file);
+            const auto value = excluded && excluded(physical) ? std::nullopt : stamp(physical);
             if (!value && found == dx.inventory.files.end()) continue;
             // An explicit write can preserve both size and mtime.
             record(path, found != dx.inventory.files.end(), value.has_value());
