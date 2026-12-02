@@ -43,10 +43,11 @@ def check_pool_scroll_content(exe):
     def ref(index):
         return {"__id__": index}
 
-    def node(name, children=(), components=()):
+    def node(name, children=(), components=(), *, size=(100, 30), anchor=(0.5, 0.5)):
         return {"__type__": "cc.Node", "_name": name, "_active": True,
                 "_children": [ref(i) for i in children], "_components": [ref(i) for i in components],
-                "_contentSize": {"width": 100, "height": 30},
+                "_contentSize": {"width": size[0], "height": size[1]},
+                "_anchorPoint": {"x": anchor[0], "y": anchor[1]},
                 "_trs": {"array": [0, 0, 0, 0, 0, 0, 1, 1, 1, 1]}}
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -72,12 +73,17 @@ def check_pool_scroll_content(exe):
 
         prefab_root = {"__type__": "cc.Prefab", "data": ref(1)}
         (prefabs / "WidgetPlayer.prefab").write_text(
-            json.dumps([prefab_root, node("WidgetPlayer")]), encoding="utf-8")
-        panel = [prefab_root, node("Panel", (2, 5), (6,)), node("ScrollViewDataList", (3,), (4,)),
-                 node("LayoutPlayerDeta"), {"__type__": "cc.ScrollView", "node": ref(2)},
+            json.dumps([prefab_root, node("WidgetPlayer", components=(2,), size=(1600, 102), anchor=(0, 0)),
+                        {"__type__": "cc.Widget", "node": ref(1), "_alignFlags": 40}]), encoding="utf-8")
+        panel = [prefab_root, node("Panel", (2, 5), (6,), size=(1600, 900)),
+                 node("ScrollViewDataList", (3,), (4,), size=(1520, 564), anchor=(0.5, 1)),
+                 node("LayoutPlayerDeta", components=(8,), size=(1520, 102), anchor=(0.5, 1)),
+                 {"__type__": "cc.ScrollView", "node": ref(2)},
                  node("Sibling"), {"__type__": "cc.LuaBind", "node": ref(1),
                                    "scriptPath": "Lua/Panel.lua", "variables": [ref(7)]},
-                 {"__type__": "cc.LuaVariable", "_node": ref(2), "name": "ScrollBinding", "type": 0}]
+                 {"__type__": "cc.LuaVariable", "_node": ref(2), "name": "ScrollBinding", "type": 0},
+                 {"__type__": "cc.Layout", "node": ref(3), "_N$layoutType": 2, "_resize": 1,
+                  "_N$verticalDirection": 1, "_N$spacingY": 4}]
         panel_path = prefabs / "Panel.prefab"
         for refs, expected_host in [({"content": ref(3)}, "LayoutPlayerDeta"),
                                     ({"content": None, "_N$content": ref(3)}, "LayoutPlayerDeta"),
@@ -92,6 +98,13 @@ def check_pool_scroll_content(exe):
                         ("PrefabPool", "WidgetPlayer", "ScrollBinding", expected_host)]
             if actual != expected:
                 raise AssertionError(f"ScrollView {refs}: 预期 {expected}，实际 {actual}。{result.get('error', '')}")
+            if expected_host == "LayoutPlayerDeta":
+                pool_id = next(item["id"] for item in result["dynamic_widgets"] if item["source"] == "PrefabPool")
+                row = next(item for item in result["dynamic_widget_geometry"] if item["id"] == pool_id)
+                expected_bounds = {"left": 40, "bottom": 348, "width": 1520, "height": 102}
+                actual_bounds = {key: row[key] for key in expected_bounds}
+                if actual_bounds != expected_bounds:
+                    raise AssertionError(f"玩家行没有贴齐滚动内容顶部: {actual_bounds} != {expected_bounds}")
 
 
 def main() -> int:

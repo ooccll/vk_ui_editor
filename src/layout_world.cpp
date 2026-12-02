@@ -1034,7 +1034,7 @@ void refreshWorldBounds(Node* root) {
 
 // layout_engine.layout_dynamic_root
 void layoutDynamicRoot(Node* root, Node* parent, const std::function<void(Node*)>& textMeasure,
-                       bool dxProject, const std::function<void()>& finishGeometry) {
+                       bool dxProject, bool inScrollContent, const std::function<void()>& finishGeometry) {
     const double parentWsX = parent->worldScaleX;
     const double parentWsY = parent->worldScaleY;
     const double parentRotZ = parent->worldRotationZ;
@@ -1059,6 +1059,14 @@ void layoutDynamicRoot(Node* root, Node* parent, const std::function<void(Node*)
     root->absLeft = parent->absLeft;
     root->absBottom = parent->absBottom + parent->absHeight - root->absHeight;
     anchorFromAxisAlignedBounds(root);
+    if (inScrollContent) {
+        // Widget 会从局部坐标重算世界坐标，未参与对齐的轴也要保留列表给出的初始位置。
+        double dx = 0.0, dy = 0.0;
+        rotateVec(root->worldAnchorX - parent->worldAnchorX, root->worldAnchorY - parent->worldAnchorY,
+                  -parentRotZ, dx, dy);
+        if (std::fabs(parentWsX) > 1e-8) root->posX = dx / parentWsX;
+        if (std::fabs(parentWsY) > 1e-8) root->posY = dy / parentWsY;
+    }
     updateWorldBounds(root);
 
     const Bounds parentBounds{parent->absLeft, parent->absBottom, parent->absWidth, parent->absHeight};

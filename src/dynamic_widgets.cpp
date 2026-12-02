@@ -172,12 +172,13 @@ void injectOne(Node* scope, InjectContext& ctx, const std::vector<LuaScriptCall>
             ctx.report("    - " + dw.prefabName + tag + " -> [prefab not found]");
             continue;
         }
-        Node* parentNode = findVariableNode(scope, dw.parentVar);
-        if (parentNode == nullptr) {
+        Node* bindingNode = findVariableNode(scope, dw.parentVar);
+        if (bindingNode == nullptr) {
             ctx.report("    - " + dw.prefabName + tag + " -> parent '" + dw.parentVar + "' not found");
             continue;
         }
-        if (dw.source == "PrefabPool") parentNode = prefabPoolHost(parentNode, *ctx.holder);
+        Node* parentNode = dw.source == "PrefabPool" ? prefabPoolHost(bindingNode, *ctx.holder) : bindingNode;
+        const bool inScrollContent = parentNode != bindingNode;
         if (dynamicChildExists(parentNode, dw.prefabName, dw.isConditional, dw.source, dw.lineNumber)) continue;
 
         ctx.report("    - " + dw.prefabName + " -> " + dw.parentVar + tag);
@@ -196,7 +197,7 @@ void injectOne(Node* scope, InjectContext& ctx, const std::vector<LuaScriptCall>
             std::function<void(Node*)> textMeasure = [&](Node* node) {
                 prepareTextLayout(node, index, refresh);
             };
-            layoutDynamicRoot(childTree->root, parentNode, textMeasure, index.paths().isHd, [&] {
+            layoutDynamicRoot(childTree->root, parentNode, textMeasure, index.paths().isHd, inScrollContent, [&] {
                 applyProgressBarLayout(childTree->root);
                 refreshWorldBounds(childTree->root);
             });
