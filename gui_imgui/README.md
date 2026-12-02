@@ -242,6 +242,8 @@ Creator 的 `library`。XML 形式的字体和 TiledMap 通过 Windows PowerShel
 使用子资源时同时检查所属主资源的 UUID；冲突不会自动修改 `.meta`，失败时保留旧输出。
 组件缺省值只补入导出快照，动画名称按 Creator 导入规则使用文件名；源预制的未知字段和对象身份保留。
 
+DX 单预制导出按工程缓存资源 UUID 和文件版本。首次建立索引后，每次保存先核对资源文件版本，再读取变化的元数据和当前预制实际使用的依赖。工程设置中的 `optimizePrefabSave: false` 可切回完整扫描。
+
 配套 JSON 输出到工程 `json/Prefab/…/*.prefab.json`，二进制输出到原插件配置的目标目录
 `Prefab/…/*.prefab.ccreator`。目标目录按原 `Project.js` 的字符串连接规则解析。已有 `.meta` 原样保留，
 新预制缺少 `.meta` 时生成资源身份。成功后更新 `temp/timeCreatorfiles`，避免 Creator 重复编译。

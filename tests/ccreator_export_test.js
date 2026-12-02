@@ -326,7 +326,78 @@ function dxExportRegression() {
         'DX binary preserves the inherited alpha flag');
     }
   }
+  dxOnDemandRegression(home, project, assets, compiler);
 }
+
+function dxOnDemandRegression(home, project, assets, compiler) {
+  const prefab = path.join(assets, 'Samples', '按需导出.prefab');
+  const usedMeta = path.join(assets, 'Fonts', '图片.png.meta');
+  const unused = path.join(assets, 'Texture', '未引用.txt');
+  const unusedMeta = unused + '.meta';
+  const cacheDir = fs.mkdtempSync(path.join(home, '按需缓存-'));
+  const run = () => result({prefab}, {cache_dir: cacheDir});
+  function captureReads(callback) {
+    const readFileSync = fs.readFileSync;
+    const reads = new Set();
+    fs.readFileSync = (filename, ...args) => {
+      if (typeof filename === 'string' && filename.endsWith('.meta')) reads.add(filename);
+      return readFileSync(filename, ...args);
+    };
+    try { return {result: callback(), reads}; }
+    finally { fs.readFileSync = readFileSync; }
+  }
+  write(prefab, fixture([{__type__: 'cc.Sprite', _spriteFrame: {__uuid__: ids.sprite}}]));
+  write(unused, 'unreferenced');
+  write(unusedMeta, {uuid: '10000000-0000-4000-8000-000000000090', importer: 'text'});
+  try {
+    const cold = captureReads(run);
+    check(cold.reads.has(unusedMeta) && cold.reads.has(usedMeta), 'DX builds the lightweight UUID inventory on first export');
+    const warm = captureReads(run);
+    check(!warm.reads.has(unusedMeta) && warm.reads.has(usedMeta), 'DX warm export reads referenced meta only');
+    check(warm.result.json_sha256 === cold.result.json_sha256 && warm.result.binary_sha256 === cold.result.binary_sha256,
+      'DX cold and warm export produce identical JSON and FlatBuffers');
+
+    write(unusedMeta, {...read(unusedMeta), changed: true});
+    check(captureReads(run).reads.has(unusedMeta), 'DX refreshes a changed source even when it is not referenced');
+    check(!captureReads(run).reads.has(unusedMeta), 'DX reuses the updated inventory on the next save');
+
+    const conflicting = path.join(assets, 'Texture', '重复.txt');
+    write(conflicting, 'duplicate');
+    write(conflicting + '.meta', {uuid: ids.sprite, importer: 'text'});
+    try { fails(run, '资源 UUID 重复'); }
+    finally { fs.unlinkSync(conflicting + '.meta'); fs.unlinkSync(conflicting); }
+    check(run().binary_sha256 === warm.result.binary_sha256, 'DX drops a removed UUID conflict from the inventory');
+
+    const meta = fs.readFileSync(usedMeta);
+    const spawnSync = cp.spawnSync;
+    cp.spawnSync = (executable, ...args) => {
+      if (executable === compiler) write(usedMeta, Buffer.concat([meta, Buffer.from('\n')]));
+      return spawnSync(executable, ...args);
+    };
+    try {
+      fails(run, path.basename(usedMeta));
+      check(hashBinary(warm.result.binary_path) === warm.result.binary_sha256, 'DX keeps the previous output if used metadata changes mid-export');
+    } finally { cp.spawnSync = spawnSync; write(usedMeta, meta); }
+
+    const cacheFile = fs.readdirSync(cacheDir).find(file => /^dx-meta-.*\.json$/.test(file));
+    check(Boolean(cacheFile), 'DX publishes a reusable UUID inventory');
+    write(path.join(cacheDir, cacheFile), '{invalid cache');
+    check(captureReads(run).reads.has(unusedMeta), 'DX rebuilds a corrupted resource inventory');
+
+    const profileFile = path.join(project, 'settings', 'creator-luacpp-support.json');
+    const profile = fs.readFileSync(profileFile);
+    write(profileFile, {...JSON.parse(profile.toString('utf8')), optimizePrefabSave: false});
+    try { check(captureReads(run).reads.has(unusedMeta), 'DX respects the disabled on-demand export setting'); }
+    finally { write(profileFile, profile); }
+  } finally {
+    fs.unlinkSync(unusedMeta);
+    fs.unlinkSync(unused);
+    fs.rmSync(cacheDir, {recursive: true, force: true});
+  }
+
+  function hashBinary(filename) { return crypto.createHash('sha256').update(fs.readFileSync(filename)).digest('hex'); }
+}
+
 function conflictRegression() {
   const c = setup('UUID 冲突工程'); resources(c); write(c.prefab, fixture()); result(c);
   const assets = path.join(c.project, 'assets'), duplicate = path.join(assets, '冲突副本.asset');

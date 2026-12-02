@@ -7,7 +7,8 @@ const crypto = require('crypto');
 const cp = require('child_process');
 
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
-const readJson = filename => JSON.parse(fs.readFileSync(filename, 'utf8').replace(/^\uFEFF/, ''));
+const parseJson = bytes => JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, ''));
+const readJson = filename => parseJson(fs.readFileSync(filename, 'utf8'));
 const copy = value => JSON.parse(JSON.stringify(value));
 function xmlElements(filename, xpath, attribute) {
   // Use Windows' XML parser for XML resources, including quoted attributes, entities and external TSX files.
@@ -36,11 +37,53 @@ function projectFor(prefab) {
   throw Error('未找到预制所属的 Creator 工程或 creator-luacpp-support 扩展');
 }
 
-function createOfflineDb(project, resources, defaults) {
+function metadataStamp(filename) {
+  const {dev, ino, size, mtimeNs, ctimeNs} = fs.statSync(filename, {bigint: true});
+  return `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}`;
+}
+function metadataIdentity(meta) {
+  const uuid = meta.uuid || null;
+  const children = uuid ? Object.entries(meta.subMetas || {}).filter(([, sub]) => sub.uuid)
+    .map(([name, sub]) => [name, sub.uuid]) : [];
+  return [uuid, children];
+}
+function metadataChanged(filename) {
+  return Error('资源元数据在导出期间已改变，请重新生成：' + filename);
+}
+function stableMetadata(filename, stamp, bytes = fs.readFileSync(filename)) {
+  if (metadataStamp(filename) !== stamp) throw metadataChanged(filename);
+  return {meta: parseJson(bytes), digest: hash(bytes)};
+}
+function readMetadataIndex(filename) {
+  try {
+    const cache = readJson(filename);
+    if (cache.version !== 1 || !Array.isArray(cache.files) || cache.hash !== hash(JSON.stringify(cache.files)))
+      return new Map();
+    const validUuid = value => typeof value === 'string' && value.length > 0;
+    for (const [file, [stamp, [uuid, children]]] of cache.files) {
+      if (typeof file !== 'string' || typeof stamp !== 'string' || (uuid !== null && !validUuid(uuid)) ||
+          !Array.isArray(children) || !children.every(child => Array.isArray(child) &&
+            child.length === 2 && typeof child[0] === 'string' && validUuid(child[1]))) return new Map();
+    }
+    return new Map(cache.files);
+  } catch (_) { return new Map(); }
+}
+function metadataIndexPath(cache, project, resources) {
+  const root = resources && fs.existsSync(resources) ? fs.realpathSync(resources) : resources ? path.resolve(resources) : '';
+  const key = hash(JSON.stringify([fs.realpathSync(project).toLowerCase(), root.toLowerCase()])).slice(0, 24);
+  return path.join(cache, 'dx-meta-' + key + '.json');
+}
+
+function createOfflineDb(project, resources, defaults, cache = '') {
   const assets = path.join(project, 'assets'), records = new Map(), byPath = new Map(), locations = new Map();
   const isDx = path.basename(fs.realpathSync(project)) === 'project_hd';
   const virtualFiles = new Map(), normalized = new Map(), loadedSources = new Map();
   const conflicts = new Map(), usedConflicts = new Map();
+  const loadedMetadata = new Map(), metadataFailures = new Map();
+  const indexPath = isDx && cache ? metadataIndexPath(cache, project, resources) : '';
+  const previousIndex = indexPath ? readMetadataIndex(indexPath) : null;
+  const nextIndex = new Map();
+  let indexChanged = false;
   const defaultMap = new Map(defaults.map(c => [c.type, c.defaults]));
   function register(record) {
     const previous = records.get(record.uuid);
@@ -58,11 +101,39 @@ function createOfflineDb(project, resources, defaults) {
     usedConflicts.set(uuid, message);
     throw Error(message);
   }
-  function assertNoUsedConflicts() {
-    if (usedConflicts.size) throw Error([...usedConflicts.values()].join('\n'));
+  function assertNoResourceFailures() {
+    const failures = [...usedConflicts.values(), ...metadataFailures.values()];
+    if (failures.length) throw Error(failures.join('\n'));
   }
   function conflictWarnings() {
     return [...conflicts.keys()].sort().map(uuid => '已跳过与本次导出无关的冲突；' + conflictMessage(uuid));
+  }
+  function indexMetadata(filename, mount) {
+    const source = filename.slice(0, -5);
+    let metadata, identity, file;
+    if (previousIndex) {
+      const stamp = metadataStamp(filename);
+      const previous = previousIndex.get(filename);
+      if (previous && previous[0] === stamp) {
+        identity = previous[1];
+      } else {
+        metadata = stableMetadata(filename, stamp);
+        identity = metadataIdentity(metadata.meta);
+        indexChanged = true;
+      }
+      nextIndex.set(filename, [stamp, identity]);
+      file = {filename, stamp, metadata, identity};
+    } else {
+      metadata = {meta: readJson(filename)};
+      identity = metadataIdentity(metadata.meta);
+    }
+    const [uuid, children] = identity;
+    if (!uuid) return;
+    const record = {uuid, source, mount, meta: metadata?.meta, imported: source, file};
+    register(record); byPath.set(path.resolve(source).toLowerCase(), record);
+    for (const [name, uuid] of children) {
+      register({uuid, source, mount, meta: metadata?.meta.subMetas[name], parent: record, subName: name, file});
+    }
   }
   function index(dir, mount, visited = new Set()) {
     if (!fs.existsSync(dir)) return;
@@ -72,25 +143,50 @@ function createOfflineDb(project, resources, defaults) {
     for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
       const filename = path.join(dir, entry.name);
       if (entry.isDirectory() || (entry.isSymbolicLink() && fs.statSync(filename).isDirectory())) index(filename, mount, visited);
-      else if (entry.name.endsWith('.meta')) {
-        const meta = readJson(filename), source = filename.slice(0, -5);
-        if (!meta.uuid) continue;
-        const record = {uuid: meta.uuid, source, mount, meta, imported: source};
-        register(record); byPath.set(path.resolve(source).toLowerCase(), record);
-        for (const [name, sub] of Object.entries(meta.subMetas || {})) if (sub.uuid) {
-          register({uuid: sub.uuid, source, mount, meta: sub, parent: record, subName: name});
-        }
-      }
+      else if (entry.name.endsWith('.meta')) indexMetadata(filename, mount);
     }
   }
   if (resources) index(path.join(resources, 'static', 'default-assets'), path.join(resources, 'static', 'default-assets'));
   index(path.join(project, 'temp', 'internal'), path.join(project, 'temp', 'internal'));
   index(assets, assets);
+  if (previousIndex && (indexChanged || previousIndex.size !== nextIndex.size)) {
+    try {
+      const files = [...nextIndex];
+      atomicWrite(indexPath, JSON.stringify({version: 1, files, hash: hash(JSON.stringify(files))}));
+    } catch (_) { /* The index is disposable. The current export uses the actual inventory. */ }
+  }
+  function useMetadata(file, bytes) {
+    try {
+      if (!file.metadata) {
+        const metadata = stableMetadata(file.filename, file.stamp, bytes);
+        if (JSON.stringify(metadataIdentity(metadata.meta)) !== JSON.stringify(file.identity))
+          throw metadataChanged(file.filename);
+        file.metadata = metadata;
+      } else if (bytes && hash(bytes) !== file.metadata.digest) throw metadataChanged(file.filename);
+      loadedMetadata.set(file.filename, file.metadata.digest);
+      return file.metadata.meta;
+    } catch (error) {
+      metadataFailures.set(file.filename, error.message);
+      throw error;
+    }
+  }
+  function verifyMetadataRead(filename, bytes) {
+    if (!previousIndex || !filename.toLowerCase().endsWith('.meta')) return;
+    const r = byPath.get(path.resolve(filename.slice(0, -5)).toLowerCase());
+    if (r?.file) useMetadata(r.file, bytes);
+  }
   function record(uuid) {
     checkConflict(uuid);
     const r = records.get(uuid);
     if (!r || !fs.existsSync(r.source)) throw Error('无法解析资源 UUID：' + uuid + (locations.has(uuid) ? '；' + locations.get(uuid) : ''));
     if (r.parent) checkConflict(r.parent.uuid, uuid);
+    if (r.file) {
+      const meta = useMetadata(r.file);
+      if (r.parent) {
+        r.parent.meta = meta;
+        r.meta = meta.subMetas[r.subName];
+      } else r.meta = meta;
+    }
     return r;
   }
   function sourceRecord(filename) {
@@ -216,8 +312,9 @@ function createOfflineDb(project, resources, defaults) {
   const uuidmap = new Proxy({}, {
     get: (_, key) => key === 'get' ? lookupExportAsset : lookupExportAsset(key)
   });
-  return {assets, assetdb, record, importedFile, normalize, virtualFiles, loadedSources,
-    beginConversion: () => usedConflicts.clear(), assertNoUsedConflicts, conflictWarnings, uuidmap};
+  return {assets, assetdb, record, importedFile, normalize, virtualFiles, loadedSources, loadedMetadata, verifyMetadataRead,
+    beginConversion: () => {usedConflicts.clear(); metadataFailures.clear(); loadedMetadata.clear();},
+    assertNoResourceFailures, conflictWarnings, uuidmap};
 }
 
 function convert(project, prefab, defaults, resources, database) {
@@ -244,6 +341,7 @@ function convert(project, prefab, defaults, resources, database) {
       const p = String(filename);
       if (within(p, path.join(project, 'library'))) throw Error('离线导出不得读取 Creator library：' + p);
       const bytes = db.virtualFiles.get(p) || (p.toLowerCase().endsWith('.prefab') ? db.normalize(p) : fs.readFileSync(p));
+      db.verifyMetadataRead(p, bytes);
       return options ? bytes.toString(typeof options === 'string' ? options : options.encoding || 'utf8') : bytes;
     },
     existsSync: fs.existsSync.bind(fs), statSync: fs.statSync.bind(fs), readdirSync: fs.readdirSync.bind(fs),
@@ -310,13 +408,14 @@ function convert(project, prefab, defaults, resources, database) {
     load(path.join(core, 'parser', 'ConvertFireToJson.js'))([prefab], 'creator', path.join(project, 'json'), db.uuidmap, 'offline');
   } finally {
     // Some original parsers catch resource errors and continue with incomplete output.
-    db.assertNoUsedConflicts();
+    db.assertNoResourceFailures();
   }
   if (errors.length) throw Error(errors.join('\n'));
   if (output.size !== 1) throw Error('转换器没有生成唯一的预制 JSON');
   const json = [...output.values()][0], parsed = JSON.parse(json);
   if (!parsed.root || !parsed.root.object) throw Error('转换器生成的 JSON 缺少有效根节点');
-  return {json, warnings: warnings.concat(db.conflictWarnings()), loadedSources: db.loadedSources};
+  return {json, warnings: warnings.concat(db.conflictWarnings()),
+    loadedSources: db.loadedSources, loadedMetadata: db.loadedMetadata};
 }
 
 function atomicWrite(filename, bytes) {
@@ -338,8 +437,7 @@ function publish(files) {
     throw Error(error.message + (restoreErrors.length ? '\n恢复旧输出失败：' + restoreErrors.join('\n') : ''));
   }
 }
-function runUnlocked(request) {
-  const prefab = path.resolve(request.prefab), project = projectFor(prefab);
+function runUnlocked(request, prefab, project, cache) {
   const core = path.join(project, 'packages', 'creator-luacpp-support', 'core');
   const profile = readJson(path.join(project, 'settings', 'creator-luacpp-support.json'));
   if (!profile.path || typeof profile.path !== 'string') throw Error('LuaCpp Support 未配置目标目录');
@@ -353,11 +451,12 @@ function runUnlocked(request) {
   if (!fs.existsSync(compiler) || !fs.existsSync(schema)) throw Error('原 flatc.exe 或 CreatorReader.fbs 不存在');
   const original = fs.readFileSync(prefab);
   if (request.source_hash && hash(original) !== request.source_hash) throw Error('预制已被再次保存，请重新生成');
-  const result = convert(project, prefab, request.defaults || [], request.creator_resources || process.env.PREFAB_PREVIEW_CREATOR_RESOURCES ||
-    'C:\\ProgramData\\cocos\\editors\\Creator\\2.4.9\\resources');
+  const resources = request.creator_resources || process.env.PREFAB_PREVIEW_CREATOR_RESOURCES ||
+    'C:\\ProgramData\\cocos\\editors\\Creator\\2.4.9\\resources';
+  const defaults = request.defaults || [];
+  const db = createOfflineDb(project, resources, defaults, profile.optimizePrefabSave === false ? '' : cache);
+  const result = convert(project, prefab, defaults, resources, db);
   if (result.loadedSources.get(prefab) !== hash(original)) throw Error('预制在资源扫描期间已被再次保存，请重新生成');
-  const cache = path.resolve(request.cache_dir || path.join(require('os').tmpdir(), 'PrefabPreview', 'ccreator'));
-  fs.mkdirSync(cache, {recursive: true});
   const staging = fs.mkdtempSync(path.join(cache, 'job-'));
   if (!within(staging, cache)) throw Error('临时目录无效');
   try {
@@ -370,6 +469,11 @@ function runUnlocked(request) {
     if (binary.length < 8 || binary.toString('ascii', 4, 8) !== 'CCRE') throw Error('生成的二进制缺少 CCRE 标识');
     const jsonPath = path.join(project, 'json', relative + '.json'), binaryPath = path.join(target, relative + '.ccreator');
     for (const [filename, expected] of result.loadedSources) if (hash(fs.readFileSync(filename)) !== expected) throw Error('预制已被再次保存，请重新生成：' + filename);
+    for (const [filename, expected] of result.loadedMetadata) {
+      let current;
+      try {current = hash(fs.readFileSync(filename));} catch (_) {throw metadataChanged(filename);}
+      if (current !== expected) throw metadataChanged(filename);
+    }
     if (!request.stage_only) {
       const metaPath = prefab + '.meta';
       if (fs.existsSync(metaPath)) {
@@ -408,7 +512,7 @@ function run(request) {
     if (alive) throw Error('此工程正在另一个工具窗口中生成 ccreator，请稍后重试');
     fs.unlinkSync(lock); acquire();
   }
-  try {return runUnlocked(request);} finally {fs.unlinkSync(lock);}
+  try {return runUnlocked(request, prefab, project, cache);} finally {fs.unlinkSync(lock);}
 }
 
 module.exports = {run, convert, createOfflineDb, publish, projectFor};
