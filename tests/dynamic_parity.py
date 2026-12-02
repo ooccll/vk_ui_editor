@@ -15,6 +15,8 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_PY_TOOL = os.path.abspath(os.path.join(HERE, "..", "..", "prefab_preview"))
@@ -35,6 +37,61 @@ def normalize_record(rec):
     for k in PATH_KEYS:
         out[k] = norm_path(rec.get(k))
     return out
+
+
+def check_pool_scroll_content(exe):
+    def ref(index):
+        return {"__id__": index}
+
+    def node(name, children=(), components=()):
+        return {"__type__": "cc.Node", "_name": name, "_active": True,
+                "_children": [ref(i) for i in children], "_components": [ref(i) for i in components],
+                "_contentSize": {"width": 100, "height": 30},
+                "_trs": {"array": [0, 0, 0, 0, 0, 0, 1, 1, 1, 1]}}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        prefabs = root / "tools" / "CocosCreator" / "project" / "assets" / "Prefab"
+        prefabs.mkdir(parents=True)
+        lua = root / "client" / "mui" / "Lua"
+        (lua / "Def").mkdir(parents=True)
+        (lua / "Tab").mkdir()
+        (lua / "Def" / "PREFAB_ID.lua").write_text("WidgetPlayer = 3601\n", encoding="utf-8")
+        (lua / "Tab" / "UIPrefabTab.lua").write_text(
+            '[3601] = {["szFilePath"]="WidgetPlayer.prefab.ccreator", '
+            '["szPrefabName"]="WidgetPlayer"}\n', encoding="utf-8")
+        (lua / "Panel.lua").write_text(
+            "function Panel:Refresh()\n"
+            "    self.pool = PrefabPool.New(PREFAB_ID.WidgetPlayer)\n"
+            "    self:AllocateRow(self.pool, self.ScrollBinding)\n"
+            "    UIHelper.AddPrefab(PREFAB_ID.WidgetPlayer, self.ScrollBinding)\n"
+            "end\n"
+            "function Panel:AllocateRow(pool, parent)\n"
+            "    pool:Allocate(parent)\n"
+            "end\n", encoding="utf-8")
+
+        prefab_root = {"__type__": "cc.Prefab", "data": ref(1)}
+        (prefabs / "WidgetPlayer.prefab").write_text(
+            json.dumps([prefab_root, node("WidgetPlayer")]), encoding="utf-8")
+        panel = [prefab_root, node("Panel", (2, 5), (6,)), node("ScrollViewDataList", (3,), (4,)),
+                 node("LayoutPlayerDeta"), {"__type__": "cc.ScrollView", "node": ref(2)},
+                 node("Sibling"), {"__type__": "cc.LuaBind", "node": ref(1),
+                                   "scriptPath": "Lua/Panel.lua", "variables": [ref(7)]},
+                 {"__type__": "cc.LuaVariable", "_node": ref(2), "name": "ScrollBinding", "type": 0}]
+        panel_path = prefabs / "Panel.prefab"
+        for refs, expected_host in [({"content": ref(3)}, "LayoutPlayerDeta"),
+                                    ({"content": None, "_N$content": ref(3)}, "LayoutPlayerDeta"),
+                                    ({"content": ref(5)}, "ScrollViewDataList")]:
+            panel[4] = {"__type__": "cc.ScrollView", "node": ref(2), **refs}
+            panel_path.write_text(json.dumps(panel), encoding="utf-8")
+            output = subprocess.check_output([exe, "dynamic", str(panel_path)], encoding="utf-8")
+            result = json.loads(output)
+            actual = sorted((item["source"], item["name"], item["parent_var"], item["host_node_name"])
+                            for item in result["dynamic_widgets"])
+            expected = [("AddPrefab", "WidgetPlayer", "ScrollBinding", "ScrollViewDataList"),
+                        ("PrefabPool", "WidgetPlayer", "ScrollBinding", expected_host)]
+            if actual != expected:
+                raise AssertionError(f"ScrollView {refs}: 预期 {expected}，实际 {actual}。{result.get('error', '')}")
 
 
 def main() -> int:
@@ -72,6 +129,10 @@ def main() -> int:
     print(f"[dynamic] 待检 prefab: {len(rels)}（含 cc.LuaBind）")
     failures = []
     n_widgets = 0
+    try:
+        check_pool_scroll_content(exe)
+    except (AssertionError, subprocess.CalledProcessError) as exc:
+        failures.append(f"[dynamic] PrefabPool 宿主: {exc}")
     for rel in rels:
         abs_path = os.path.join(prefab_root, rel.replace("/", os.sep))
         if not os.path.isfile(abs_path):

@@ -79,6 +79,21 @@ bool dynamicChildExists(Node* parentNode, const std::string& prefabName, bool is
     return false;
 }
 
+// ScrollView 的 addChild 将对象池节点挂到内容容器。
+Node* prefabPoolHost(Node* parentNode, const PrefabTree& tree) {
+    const Comp* scrollView = parentNode->getEnabledComponent("cc.ScrollView");
+    if (scrollView == nullptr) return parentNode;
+
+    for (const char* key : {"content", "_N$content"}) {
+        const auto found = tree.byIdx.find(refId(member(scrollView->json(), key)));
+        if (found == tree.byIdx.end() || found->second == parentNode) continue;
+        for (const Node* ancestor = found->second->parent; ancestor != nullptr; ancestor = ancestor->parent) {
+            if (ancestor == parentNode) return found->second;
+        }
+    }
+    return parentNode;
+}
+
 // 对应 core._analysis_context_key（仅用于 visited 去重身份，不参与输出）
 std::string analysisContextKey(const std::vector<LuaScriptCall>* callContexts) {
     if (callContexts == nullptr || callContexts->empty()) return "";
@@ -162,6 +177,7 @@ void injectOne(Node* scope, InjectContext& ctx, const std::vector<LuaScriptCall>
             ctx.report("    - " + dw.prefabName + tag + " -> parent '" + dw.parentVar + "' not found");
             continue;
         }
+        if (dw.source == "PrefabPool") parentNode = prefabPoolHost(parentNode, *ctx.holder);
         if (dynamicChildExists(parentNode, dw.prefabName, dw.isConditional, dw.source, dw.lineNumber)) continue;
 
         ctx.report("    - " + dw.prefabName + " -> " + dw.parentVar + tag);

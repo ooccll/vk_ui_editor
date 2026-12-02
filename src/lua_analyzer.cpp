@@ -409,6 +409,103 @@ std::string extractPoolLhs(const std::string& codeLine, size_t callStart) {
     return "";
 }
 
+int parameterIndex(const MethodDef& method, const std::string& expression) {
+    const auto it = std::find(method.params.begin(), method.params.end(), expression);
+    return it == method.params.end() ? -1 : static_cast<int>(it - method.params.begin());
+}
+
+struct PoolAllocation {
+    std::string method;
+    std::string pool;
+    std::string parent;
+    int poolLine;
+    bool conditional;
+};
+
+struct SelfMethodCall {
+    std::string caller;
+    std::vector<std::string> args;
+    int line;
+    bool conditional;
+};
+
+using SelfMethodCallers = std::map<std::string, std::vector<SelfMethodCall>>;
+using ScopedPools = std::map<std::pair<std::string, std::string>, std::map<int, std::vector<Candidate>>>;
+
+SelfMethodCallers collectSelfMethodCallers(const std::vector<std::string>& lines, const MethodTable& methods) {
+    SelfMethodCallers callers;
+    for (size_t index = 0; index < lines.size(); ++index) {
+        const int line = static_cast<int>(index) + 1;
+        if (!hasLiteral(lines[index], "self")) continue;
+        for (const std::smatch& call : findAll(kSelfMethodCall, lines[index])) {
+            const std::string callee = call[1].str();
+            if (methods.methods.find(callee) == methods.methods.end()) continue;
+            callers[callee].push_back({methodForLine(methods, line), splitArgs(call[2].str()), line,
+                                       isConditionalBlock(lines, line)});
+        }
+    }
+    return callers;
+}
+
+const std::vector<Candidate>* findScopedPool(const ScopedPools& pools, const std::string& scope,
+                                             const std::string& name, int line) {
+    const auto pool = pools.find({scope, name});
+    if (pool == pools.end()) return nullptr;
+    const auto next = pool->second.upper_bound(line);
+    return next == pool->second.begin() ? nullptr : &std::prev(next)->second;
+}
+
+std::vector<DynamicWidget> resolveForwardedPool(const PoolAllocation& allocation, const MethodTable& methods,
+                                              const SelfMethodCallers& callers, const VarMap& pools,
+                                              const ScopedPools& scopedPools) {
+    std::vector<DynamicWidget> widgets;
+    std::set<std::tuple<std::string, std::string, std::string, int, bool>> visited;
+    std::vector<PoolAllocation> pending{allocation};
+    // Substitute both operands at the same call site to preserve pool/parent pairs.
+    while (!pending.empty()) {
+        const PoolAllocation current = std::move(pending.back());
+        pending.pop_back();
+        if (!visited.emplace(current.method, current.pool, current.parent, current.poolLine, current.conditional).second)
+            continue;
+
+        const std::string poolScope = methodForLine(methods, current.poolLine);
+        const auto* candidates = findScopedPool(scopedPools, poolScope, current.pool, current.poolLine);
+        const auto method = methods.methods.find(current.method);
+        const int poolParam = !candidates && method != methods.methods.end() && poolScope == current.method
+            ? parameterIndex(method->second, current.pool) : -1;
+        const int parentParam = method == methods.methods.end() ? -1 : parameterIndex(method->second, current.parent);
+        const std::string parent = parentVarFromExpr(current.parent);
+        if (parentParam < 0 && parent.empty()) continue;
+        if (poolParam >= 0 || parentParam >= 0) {
+            const auto calls = callers.find(current.method);
+            if (calls == callers.end()) continue;
+            for (auto call = calls->second.rbegin(); call != calls->second.rend(); ++call) {
+                if (std::max(poolParam, parentParam) >= static_cast<int>(call->args.size())) continue;
+                pending.push_back({call->caller, poolParam >= 0 ? call->args[poolParam] : current.pool,
+                                   parentParam >= 0 ? call->args[parentParam] : current.parent,
+                                   poolParam >= 0 ? call->line : current.poolLine,
+                                   current.conditional || call->conditional});
+            }
+            continue;
+        }
+
+        if (!candidates) {
+            if (current.pool.rfind("self.", 0) == 0) {
+                const auto pool = pools.find(current.pool);
+                if (pool != pools.end()) candidates = &pool->second;
+            } else if (!poolScope.empty()) {
+                candidates = findScopedPool(scopedPools, "", current.pool, current.poolLine);
+            }
+        }
+        if (!candidates) continue;
+        for (const Candidate& candidate : *candidates) {
+            widgets.push_back({candidate.first, parent, allocation.poolLine,
+                               current.conditional || candidate.second || candidates->size() > 1, "PrefabPool"});
+        }
+    }
+    return widgets;
+}
+
 // ------------------------------------------------------------------ 上下文播种与传播
 
 MethodParamMap seedContextParams(const MethodTable& methods,
@@ -538,6 +635,8 @@ LuaAnalysis analyzeLuaScript(const ParsedLuaScript& script, MethodParamMap metho
     VarMap varCandidates;
     VarMap fieldCandidates;
     VarMap poolCandidates;
+    ScopedPools scopedPools;
+    std::vector<PoolAllocation> forwardedPools;
     std::map<std::string, std::vector<std::string>> parentCandidates;
     std::set<std::string> prefabComponentVars;
     std::map<std::string, std::string> bindScriptTargets;
@@ -612,7 +711,11 @@ LuaAnalysis analyzeLuaScript(const ParsedLuaScript& script, MethodParamMap metho
                 const std::string expr = firstArg(poolMatch[1].str());
                 const std::vector<Candidate> candidates = resolvePrefabExpr(
                     expr, varCandidates, fieldCandidates, paramCandidates, tableMaps, &tableArrayMaps);
-                if (!candidates.empty()) poolCandidates[poolKey] = uniqueCandidates(candidates);
+                if (!candidates.empty()) {
+                    auto& pool = poolCandidates[poolKey];
+                    pool = uniqueCandidates(candidates);
+                    scopedPools[{activeMethod, poolKey}][lineNumber] = pool;
+                }
             }
         }
 
@@ -666,22 +769,26 @@ LuaAnalysis analyzeLuaScript(const ParsedLuaScript& script, MethodParamMap metho
 
         if (hasLiteral(codeLine, "Allocate")) {
             for (const std::smatch& allocateMatch : findAll(kPoolAllocate, codeLine)) {
-            const std::string poolKey = allocateMatch[1].str();
-            const std::string parentVar = parentVarFromExpr(firstArg(allocateMatch[2].str()));
-            if (parentVar.empty()) continue;
-            auto poolIt = poolCandidates.find(poolKey);
-            if (poolIt == poolCandidates.end() || poolIt->second.empty()) continue;
-            const bool isCond = isConditionalBlock(lines, lineNumber) || poolIt->second.size() > 1;
-            for (const Candidate& cand : poolIt->second) {
-                DynamicWidget widget;
-                widget.prefabName = cand.first;
-                widget.parentVar = parentVar;
-                widget.lineNumber = lineNumber;
-                widget.isConditional = isCond || cand.second;
-                widget.source = "PrefabPool";
-                appendWidget(widget, "prefab_pool");
+                const std::string poolKey = allocateMatch[1].str();
+                const std::string parentExpr = firstArg(allocateMatch[2].str());
+                const auto method = methods.methods.find(activeMethod);
+                const auto* scoped = findScopedPool(scopedPools, activeMethod, poolKey, lineNumber);
+                if (method != methods.methods.end() && ((!scoped && parameterIndex(method->second, poolKey) >= 0) ||
+                                                        parameterIndex(method->second, parentExpr) >= 0)) {
+                    forwardedPools.push_back({activeMethod, poolKey, parentExpr, lineNumber,
+                                              isConditionalBlock(lines, lineNumber)});
+                    continue;
+                }
+
+                const std::string parentVar = parentVarFromExpr(parentExpr);
+                if (parentVar.empty()) continue;
+                const auto poolIt = poolCandidates.find(poolKey);
+                if (poolIt == poolCandidates.end() || poolIt->second.empty()) continue;
+                const bool isCond = isConditionalBlock(lines, lineNumber) || poolIt->second.size() > 1;
+                for (const Candidate& cand : poolIt->second) {
+                    appendWidget({cand.first, parentVar, lineNumber, isCond || cand.second, "PrefabPool"}, "prefab_pool");
+                }
             }
-        }
         }
 
         if (hasLiteral(codeLine, "Init") && hasLiteral(codeLine, ":")) {
@@ -787,6 +894,17 @@ LuaAnalysis analyzeLuaScript(const ParsedLuaScript& script, MethodParamMap metho
         }
     }
 
+    if (!forwardedPools.empty()) {
+        const auto callers = collectSelfMethodCallers(lines, methods);
+        for (const PoolAllocation& allocation : forwardedPools) {
+            for (const DynamicWidget& widget : resolveForwardedPool(allocation, methods, callers, poolCandidates, scopedPools)) {
+                appendWidget(widget, "prefab_pool");
+            }
+        }
+        std::stable_sort(result.widgets.begin(), result.widgets.end(), [](const DynamicWidget& a, const DynamicWidget& b) {
+            return a.lineNumber < b.lineNumber;
+        });
+    }
     return result;
 }
 

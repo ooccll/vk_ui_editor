@@ -38,6 +38,55 @@ end
         "contexts": None,
     },
     {
+        "name": "forwarded_prefab_pool_and_parent_stay_paired",
+        "code": """\
+function View:AllocateRow(pool, parent)
+    pool:Allocate(parent)
+end
+function View:Refresh(pool, parent)
+    self:AllocateRow(pool, parent)
+end
+function View:Build()
+    self.poolA = self.poolA or PrefabPool.New(PREFAB_ID.WidgetA)
+    local poolB = PrefabPool.New(PREFAB_ID.WidgetB)
+    self:Refresh(self.poolA, self.ListA)
+    self:Refresh(poolB, self.ListB)
+    self:Refresh(poolB, missingParent)
+end
+""",
+        "contexts": None,
+        "expected_widgets": [
+            ("WidgetA", "ListA", 2, False, "PrefabPool"),
+            ("WidgetB", "ListB", 2, False, "PrefabPool"),
+        ],
+    },
+    {
+        "name": "forwarded_prefab_pool_uses_assignment_at_call_site",
+        "code": """\
+function View:AllocateRow(pool, parent)
+    pool:Allocate(parent)
+end
+function View:BuildA()
+    self.pool = PrefabPool.New(PREFAB_ID.WidgetA)
+    self:AllocateRow(self.pool, self.ListA)
+end
+function View:BuildB()
+    self.pool = PrefabPool.New(PREFAB_ID.WidgetB)
+    self:AllocateRow(self.pool, self.ListB)
+end
+function View:BuildLocal(pool)
+    local pool = PrefabPool.New(PREFAB_ID.WidgetLocal)
+    pool:Allocate(self.ListLocal)
+end
+""",
+        "contexts": None,
+        "expected_widgets": [
+            ("WidgetA", "ListA", 2, False, "PrefabPool"),
+            ("WidgetB", "ListB", 2, False, "PrefabPool"),
+            ("WidgetLocal", "ListLocal", 14, False, "PrefabPool"),
+        ],
+    },
+    {
         "name": "get_bind_script_call_records_prefab_argument",
         "code": """
 local View = class("View")
@@ -198,6 +247,9 @@ def main() -> int:
         pc = normalize_calls([c.__dict__ for c in py.child_calls])
         cw = normalize_widgets(cpp["widgets"])
         cc = normalize_calls(cpp["child_calls"])
+        expected = case.get("expected_widgets")
+        if expected is not None and cw != expected:
+            failures.append(f"[case:{case['name']}] widgets 与预期不一致\n  expected={expected}\n  cpp={cw}")
         if pw != cw:
             failures.append(f"[case:{case['name']}] widgets 不一致\n  py ={pw}\n  cpp={cw}")
         if pc != cc:
