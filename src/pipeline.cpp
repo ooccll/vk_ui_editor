@@ -15,35 +15,27 @@
 
 namespace pr {
 
+ScopedPreviewLayoutVisibility::ScopedPreviewLayoutVisibility(PrefabTree& tree, const std::set<int>& hiddenNodes,
+                                                             const std::set<int>& forcedVisibleNodes) {
+    if (hiddenNodes.empty() && forcedVisibleNodes.empty()) return;
+    // 在修改前完成分配，确保构造失败也不会留下部分覆盖。
+    original_.reserve(tree.byIdx.size());
+    for (const auto& entry : tree.byIdx) {
+        Node* node = entry.second;
+        if (!node) continue;
+        const bool hidden = hiddenNodes.count(entry.first) != 0;
+        const bool forced = forcedVisibleNodes.count(entry.first) != 0;
+        if (!hidden && !forced) continue;
+        original_.emplace_back(node, node->active);
+        node->active = !hidden;
+    }
+}
+
+ScopedPreviewLayoutVisibility::~ScopedPreviewLayoutVisibility() {
+    for (const auto& entry : original_) entry.first->active = entry.second;
+}
+
 namespace {
-
-class ScopedPreviewLayoutVisibility {
-public:
-    ScopedPreviewLayoutVisibility(PrefabTree& tree, const PipelineOptions& options) {
-        if (options.hiddenPreviewNodes.empty() && options.forcedVisiblePreviewNodes.empty()) return;
-        // 在修改前完成分配，确保构造失败也不会留下部分覆盖。
-        original_.reserve(tree.byIdx.size());
-        for (const auto& entry : tree.byIdx) {
-            Node* node = entry.second;
-            if (!node) continue;
-            const bool hidden = options.hiddenPreviewNodes.count(entry.first) != 0;
-            const bool forced = options.forcedVisiblePreviewNodes.count(entry.first) != 0;
-            if (!hidden && !forced) continue;
-            original_.emplace_back(node, node->active);
-            node->active = !hidden;
-        }
-    }
-
-    ~ScopedPreviewLayoutVisibility() {
-        for (const auto& entry : original_) entry.first->active = entry.second;
-    }
-
-    ScopedPreviewLayoutVisibility(const ScopedPreviewLayoutVisibility&) = delete;
-    ScopedPreviewLayoutVisibility& operator=(const ScopedPreviewLayoutVisibility&) = delete;
-
-private:
-    std::vector<std::pair<Node*, bool>> original_;
-};
 
 struct DxTextPreview {
     const AssetIndex& index;
@@ -261,7 +253,7 @@ void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
     // 复现 cc.ToggleObject 的显隐语义（脚本运行时行为），必须在任何尺寸/布局计算
     // 之前，覆盖后的 active 才能参与 SpriteFrame 尺寸、Layout 子项过滤与渲染可见性。
     if (opt.runtimeVisibility) applyRuntimeVisibilityOverrides(tree);
-    const ScopedPreviewLayoutVisibility previewVisibility(tree, opt);
+    const ScopedPreviewLayoutVisibility previewVisibility(tree, opt.hiddenPreviewNodes, opt.forcedVisiblePreviewNodes);
 
     const std::shared_ptr<const AssetIndex> indexRef = AssetIndex::forPrefab(prefabPath);
     const AssetIndex& index = *indexRef;

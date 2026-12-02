@@ -79,8 +79,8 @@ bool dynamicChildExists(Node* parentNode, const std::string& prefabName, bool is
     return false;
 }
 
-// ScrollView 的 addChild 将对象池节点挂到内容容器。
-Node* prefabPoolHost(Node* parentNode, const PrefabTree& tree) {
+// ScrollView 的 addChild 将节点挂到内容容器。
+Node* scrollContentHost(Node* parentNode, const PrefabTree& tree) {
     const Comp* scrollView = parentNode->getEnabledComponent("cc.ScrollView");
     if (scrollView == nullptr) return parentNode;
 
@@ -118,6 +118,7 @@ struct InjectContext {
     PrefabTree* holder = nullptr;
     std::optional<PrefabIdResolver> resolver;
     std::set<std::tuple<const Node*, std::string, std::string>> visited;
+    std::set<Node*> scrollContents;
 
     void report(const std::string& message) const {
         if (log != nullptr && *log) (*log)(message);
@@ -177,8 +178,10 @@ void injectOne(Node* scope, InjectContext& ctx, const std::vector<LuaScriptCall>
             ctx.report("    - " + dw.prefabName + tag + " -> parent '" + dw.parentVar + "' not found");
             continue;
         }
-        Node* parentNode = dw.source == "PrefabPool" ? prefabPoolHost(bindingNode, *ctx.holder) : bindingNode;
+        const bool listPreview = dw.source == "UIScrollList";
+        Node* parentNode = listPreview ? bindingNode : scrollContentHost(bindingNode, *ctx.holder);
         const bool inScrollContent = parentNode != bindingNode;
+        if (inScrollContent) ctx.scrollContents.insert(parentNode);
         if (dynamicChildExists(parentNode, dw.prefabName, dw.isConditional, dw.source, dw.lineNumber)) continue;
 
         ctx.report("    - " + dw.prefabName + " -> " + dw.parentVar + tag);
@@ -197,7 +200,9 @@ void injectOne(Node* scope, InjectContext& ctx, const std::vector<LuaScriptCall>
             std::function<void(Node*)> textMeasure = [&](Node* node) {
                 prepareTextLayout(node, index, refresh);
             };
-            layoutDynamicRoot(childTree->root, parentNode, textMeasure, index.paths().isHd, inScrollContent, [&] {
+            const DynamicRootOrigin origin = listPreview ? DynamicRootOrigin::ListPreview
+                : inScrollContent ? DynamicRootOrigin::ScrollContent : DynamicRootOrigin::ParentAnchor;
+            layoutDynamicRoot(childTree->root, parentNode, textMeasure, index.paths().isHd, origin, [&] {
                 applyProgressBarLayout(childTree->root);
                 refreshWorldBounds(childTree->root);
             });
@@ -213,8 +218,8 @@ void injectOne(Node* scope, InjectContext& ctx, const std::vector<LuaScriptCall>
             dc.luaPath = luaPath.u8string();
             dc.lineNumber = dw.lineNumber;
             dc.node = childTree->root;
-            parentNode->dynamicChildren.push_back(std::move(dc));
             ctx.holder->injectedTrees.push_back(std::move(childTree));
+            parentNode->dynamicChildren.push_back(std::move(dc));
         } catch (const std::exception& e) {
             ctx.report("    - " + dw.prefabName + tag + " -> parse error: " + e.what());
         } catch (...) {
@@ -262,6 +267,8 @@ void injectDynamicWidgetsRecursive(Node* root, PrefabTree& holder, const std::st
     ctx.log = &opt.log;
     ctx.holder = &holder;
     injectRecursive(root, ctx);
+    const ScopedPreviewLayoutVisibility visibility(holder, opt.hiddenPreviewNodes, opt.forcedVisiblePreviewNodes);
+    refreshDynamicHostLayouts(root, ctx.scrollContents);
 }
 
 ordered_json collectDynamicWidgetRecords(Node* root) {

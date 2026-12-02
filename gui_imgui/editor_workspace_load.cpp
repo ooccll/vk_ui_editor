@@ -174,6 +174,8 @@ void prepareLayout(LoadTask& task) {
     if (!st.hdProject && st.preview.injectLua) {
         pr::InjectOptions inject; inject.showConditional = true;
         inject.previewFont = options.previewFont;
+        inject.hiddenPreviewNodes = st.selection.hiddenNodes;
+        inject.forcedVisiblePreviewNodes = st.selection.forcedVisibleNodes;
         pr::injectDynamicWidgetsRecursive(tree.root, tree, task.path, inject);
         buildDynamicRows(st, pr::collectDynamicWidgetRecords(tree.root), task.path);
         buildDynamicGeometry(st, pr::collectDynamicWidgetGeometry(tree.root, st.selection.hiddenNodes,

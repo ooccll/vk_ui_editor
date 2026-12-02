@@ -1032,42 +1032,23 @@ void refreshWorldBounds(Node* root) {
     layoutChildren(root, false);
 }
 
-// layout_engine.layout_dynamic_root
 void layoutDynamicRoot(Node* root, Node* parent, const std::function<void(Node*)>& textMeasure,
-                       bool dxProject, bool inScrollContent, const std::function<void()>& finishGeometry) {
-    const double parentWsX = parent->worldScaleX;
-    const double parentWsY = parent->worldScaleY;
-    const double parentRotZ = parent->worldRotationZ;
-
+                       bool dxProject, DynamicRootOrigin origin, const std::function<void()>& finishGeometry) {
     root->parent = parent;
-    root->worldScaleX = parentWsX * root->effectiveScaleX();
-    root->worldScaleY = parentWsY * root->effectiveScaleY();
-    root->worldRotationZ = parentRotZ + root->eulerZ;
-    const Linear parentLinear = parent->hasLinear
-                                    ? Linear{parent->linA, parent->linB, parent->linC, parent->linD}
-                                    : Linear{1.0, 0.0, 0.0, 1.0};
-    const Linear rootLinear = composeLinear(parentLinear, root->eulerZ, root->effectiveScaleX(), root->effectiveScaleY(),
-                                            root->skewX, root->skewY);
-    root->linA = rootLinear.a;
-    root->linB = rootLinear.b;
-    root->linC = rootLinear.c;
-    root->linD = rootLinear.d;
-    root->hasLinear = true;
-
-    root->absWidth = std::fabs(root->width * root->worldScaleX);
-    root->absHeight = std::fabs(root->height * root->worldScaleY);
-    root->absLeft = parent->absLeft;
-    root->absBottom = parent->absBottom + parent->absHeight - root->absHeight;
-    anchorFromAxisAlignedBounds(root);
-    if (inScrollContent) {
-        // Widget 会从局部坐标重算世界坐标，未参与对齐的轴也要保留列表给出的初始位置。
-        double dx = 0.0, dy = 0.0;
-        rotateVec(root->worldAnchorX - parent->worldAnchorX, root->worldAnchorY - parent->worldAnchorY,
-                  -parentRotZ, dx, dy);
-        if (std::fabs(parentWsX) > 1e-8) root->posX = dx / parentWsX;
-        if (std::fabs(parentWsY) > 1e-8) root->posY = dy / parentWsY;
+    // AddPrefab 和对象池会清零局部坐标。原生 ScrollView 的内容原点在左下角。
+    root->posX = 0.0;
+    root->posY = 0.0;
+    root->posZ = 0.0;
+    if (origin == DynamicRootOrigin::ScrollContent) {
+        root->posX = -parent->anchorX * parent->width;
+        root->posY = -parent->anchorY * parent->height;
+    } else if (origin == DynamicRootOrigin::ListPreview) {
+        // UIScrollList 在运行时另建内容节点，预览以列表左上角展示样例。
+        root->posX = -parent->anchorX * parent->width + root->anchorX * root->width * root->effectiveScaleX();
+        root->posY = (1.0 - parent->anchorY) * parent->height
+            - (1.0 - root->anchorY) * root->height * root->effectiveScaleY();
     }
-    updateWorldBounds(root);
+    updateChildWorld(parent, root);
 
     const Bounds parentBounds{parent->absLeft, parent->absBottom, parent->absWidth, parent->absHeight};
     std::optional<SizeAnchorLayout> anchors;
@@ -1076,6 +1057,52 @@ void layoutDynamicRoot(Node* root, Node* parent, const std::function<void(Node*)
     if (finishGeometry) {
         finishGeometry();
         if (anchors) anchors->apply();
+    }
+}
+
+static bool reflowDynamicHosts(Node* node, const std::set<Node*>& scrollContents, bool& reflowed) {
+    if (!node->active) return false;
+    bool childResized = false;
+    for (Node* child : node->children) {
+        if (reflowDynamicHosts(child, scrollContents, reflowed)) childResized = true;
+    }
+    if ((!childResized && node->dynamicChildren.empty()) || !node->getEnabledComponent("cc.Layout")) return false;
+
+    const double width = node->width, height = node->height;
+    const double anchorX = node->anchorX, anchorY = node->anchorY;
+    applyDynamicHostLayout(node);
+    reflowed = true;
+    if (scrollContents.count(node)) {
+        // 内容大小变化时维持当前预览的滚动起点。
+        const double dx = node->anchorX * node->width - anchorX * width;
+        const double dy = (1.0 - anchorY) * height - (1.0 - node->anchorY) * node->height;
+        const Linear local = localLinear(node->eulerZ, node->effectiveScaleX(), node->effectiveScaleY(),
+                                         node->skewX, node->skewY);
+        node->posX += local.a * dx + local.c * dy;
+        node->posY += local.b * dx + local.d * dy;
+    }
+    return node->width != width || node->height != height || node->anchorX != anchorX || node->anchorY != anchorY;
+}
+
+void refreshDynamicHostLayouts(Node* root, const std::set<Node*>& scrollContents) {
+    bool reflowed = false;
+    reflowDynamicHosts(root, scrollContents, reflowed);
+    if (!reflowed) return;
+
+    refreshWorldBounds(root);
+    std::vector<Node*> pending{root};
+    while (!pending.empty()) {
+        Node* host = pending.back();
+        pending.pop_back();
+        pending.insert(pending.end(), host->children.begin(), host->children.end());
+        for (const DynamicChild& child : host->dynamicChildren) {
+            if (!child.node) continue;
+            const double oldWidth = child.node->worldRenderWidth;
+            const double oldHeight = child.node->worldRenderHeight;
+            updateChildWorld(host, child.node);
+            // 宿主已经决定动态根的位置，子节点仍需适配排版后的根尺寸。
+            layoutChildren(child.node, oldWidth != child.node->worldRenderWidth || oldHeight != child.node->worldRenderHeight);
+        }
     }
 }
 

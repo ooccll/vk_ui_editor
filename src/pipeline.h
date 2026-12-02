@@ -13,6 +13,20 @@ class AtlasCache;
 struct PreviewPlacement;
 struct Bounds;
 
+// 暂时应用预览显隐，让布局使用当前的可见节点，离开作用域后还原。
+class ScopedPreviewLayoutVisibility {
+public:
+    ScopedPreviewLayoutVisibility(PrefabTree& tree, const std::set<int>& hiddenNodes,
+                                  const std::set<int>& forcedVisibleNodes);
+    ~ScopedPreviewLayoutVisibility();
+
+    ScopedPreviewLayoutVisibility(const ScopedPreviewLayoutVisibility&) = delete;
+    ScopedPreviewLayoutVisibility& operator=(const ScopedPreviewLayoutVisibility&) = delete;
+
+private:
+    std::vector<std::pair<Node*, bool>> original_;
+};
+
 struct PipelineOptions {
     double canvasW = 1600.0;
     double canvasH = 900.0;

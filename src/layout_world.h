@@ -72,8 +72,10 @@ Bounds computeLayout(Node* root, double canvasW, double canvasH, bool cocosCanva
 void refreshWorldBounds(Node* root);
 void refreshDxWidgetSizeAnchors(Node* root, const Bounds& canvas);
 
-// 对应 layout_engine.layout_dynamic_root：把注入的动态子控件根挂到宿主节点下并布局
+enum class DynamicRootOrigin { ParentAnchor, ScrollContent, ListPreview };
+
 void layoutDynamicRoot(Node* root, Node* parent, const std::function<void(Node*)>& textMeasure,
-                       bool dxProject, bool inScrollContent, const std::function<void()>& finishGeometry);
+                       bool dxProject, DynamicRootOrigin origin, const std::function<void()>& finishGeometry);
+void refreshDynamicHostLayouts(Node* root, const std::set<Node*>& scrollContents);
 
 } // namespace pr

@@ -39,16 +39,16 @@ def normalize_record(rec):
     return out
 
 
-def check_pool_scroll_content(exe):
+def check_dynamic_placement(exe):
     def ref(index):
         return {"__id__": index}
 
-    def node(name, children=(), components=(), *, size=(100, 30), anchor=(0.5, 0.5)):
+    def node(name, children=(), components=(), *, size=(100, 30), anchor=(0.5, 0.5), position=(0, 0)):
         return {"__type__": "cc.Node", "_name": name, "_active": True,
                 "_children": [ref(i) for i in children], "_components": [ref(i) for i in components],
                 "_contentSize": {"width": size[0], "height": size[1]},
                 "_anchorPoint": {"x": anchor[0], "y": anchor[1]},
-                "_trs": {"array": [0, 0, 0, 0, 0, 0, 1, 1, 1, 1]}}
+                "_trs": {"array": [*position, 0, 0, 0, 0, 1, 1, 1, 1]}}
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -57,54 +57,101 @@ def check_pool_scroll_content(exe):
         lua = root / "client" / "mui" / "Lua"
         (lua / "Def").mkdir(parents=True)
         (lua / "Tab").mkdir()
-        (lua / "Def" / "PREFAB_ID.lua").write_text("WidgetPlayer = 3601\n", encoding="utf-8")
-        (lua / "Tab" / "UIPrefabTab.lua").write_text(
-            '[3601] = {["szFilePath"]="WidgetPlayer.prefab.ccreator", '
-            '["szPrefabName"]="WidgetPlayer"}\n', encoding="utf-8")
+        widget_ids = {"WidgetPlayer": 3601, "WidgetCenter": 3602, "WidgetOffset": 3603}
+        (lua / "Def" / "PREFAB_ID.lua").write_text(
+            "".join(f"{name} = {widget_id}\n" for name, widget_id in widget_ids.items()), encoding="utf-8")
+        (lua / "Tab" / "UIPrefabTab.lua").write_text("".join(
+            f'[{widget_id}] = {{["szFilePath"]="{name}.prefab.ccreator", ["szPrefabName"]="{name}"}}\n'
+            for name, widget_id in widget_ids.items()), encoding="utf-8")
         (lua / "Panel.lua").write_text(
+            "function Panel:AllocateRow(pool, parent)\n"
+            "    pool:Allocate(parent)\n"
+            "end\n"
             "function Panel:Refresh()\n"
             "    self.pool = PrefabPool.New(PREFAB_ID.WidgetPlayer)\n"
             "    self:AllocateRow(self.pool, self.ScrollBinding)\n"
             "    UIHelper.AddPrefab(PREFAB_ID.WidgetPlayer, self.ScrollBinding)\n"
-            "end\n"
-            "function Panel:AllocateRow(pool, parent)\n"
-            "    pool:Allocate(parent)\n"
+            "    local rowId = PREFAB_ID.WidgetPlayer\n"
+            "    UIHelper.AddPrefab(rowId, self.ScrollBinding)\n"
+            "    UIHelper.AddPrefab(PREFAB_ID.WidgetCenter, self.OrdinaryBinding)\n"
+            "    UIHelper.AddPrefab(PREFAB_ID.WidgetOffset, self.OrdinaryBinding)\n"
+            "    UIHelper.AddPrefab(PREFAB_ID.WidgetCenter, self.HorizontalBinding)\n"
+            "    UIHelper.AddPrefab(PREFAB_ID.WidgetCenter, self.HorizontalBinding)\n"
             "end\n", encoding="utf-8")
 
         prefab_root = {"__type__": "cc.Prefab", "data": ref(1)}
+        horizontal_widget = {"__type__": "cc.Widget", "node": ref(1), "_alignFlags": 40}
         (prefabs / "WidgetPlayer.prefab").write_text(
             json.dumps([prefab_root, node("WidgetPlayer", components=(2,), size=(1600, 102), anchor=(0, 0)),
-                        {"__type__": "cc.Widget", "node": ref(1), "_alignFlags": 40}]), encoding="utf-8")
-        panel = [prefab_root, node("Panel", (2, 5), (6,), size=(1600, 900)),
-                 node("ScrollViewDataList", (3,), (4,), size=(1520, 564), anchor=(0.5, 1)),
+                        horizontal_widget]), encoding="utf-8")
+        (prefabs / "WidgetCenter.prefab").write_text(
+            json.dumps([prefab_root, node("WidgetCenter")]), encoding="utf-8")
+        (prefabs / "WidgetOffset.prefab").write_text(
+            json.dumps([prefab_root, node("WidgetOffset", components=(2,), position=(0, 40)), horizontal_widget]),
+            encoding="utf-8")
+        panel = [prefab_root, node("Panel", (2, 5, 11), (6,), size=(1600, 900)),
+                 node("ScrollViewDataList", (3,), (4,), size=(1560, 564), anchor=(0.5, 1)),
                  node("LayoutPlayerDeta", components=(8,), size=(1520, 102), anchor=(0.5, 1)),
                  {"__type__": "cc.ScrollView", "node": ref(2)},
-                 node("Sibling"), {"__type__": "cc.LuaBind", "node": ref(1),
-                                   "scriptPath": "Lua/Panel.lua", "variables": [ref(7)]},
+                 node("OrdinaryHost", size=(300, 200)), {"__type__": "cc.LuaBind", "node": ref(1),
+                                                       "scriptPath": "Lua/Panel.lua", "variables": [ref(7), ref(9), ref(13)]},
                  {"__type__": "cc.LuaVariable", "_node": ref(2), "name": "ScrollBinding", "type": 0},
                  {"__type__": "cc.Layout", "node": ref(3), "_N$layoutType": 2, "_resize": 1,
-                  "_N$verticalDirection": 1, "_N$spacingY": 4}]
+                  "_N$verticalDirection": 1, "_N$paddingTop": 12, "_N$spacingY": 4},
+                 {"__type__": "cc.LuaVariable", "_node": ref(5), "name": "OrdinaryBinding", "type": 0},
+                 node("StaticRow", size=(100, 20)),
+                 node("HorizontalHost", components=(12,), size=(300, 120), position=(350, 0)),
+                 {"__type__": "cc.Layout", "node": ref(11), "_N$layoutType": 1,
+                  "_N$paddingLeft": 10, "_N$spacingX": 5},
+                 {"__type__": "cc.LuaVariable", "_node": ref(11), "name": "HorizontalBinding", "type": 0}]
         panel_path = prefabs / "Panel.prefab"
-        for refs, expected_host in [({"content": ref(3)}, "LayoutPlayerDeta"),
-                                    ({"content": None, "_N$content": ref(3)}, "LayoutPlayerDeta"),
-                                    ({"content": ref(5)}, "ScrollViewDataList")]:
+        cases = [({"content": ref(3)}, "LayoutPlayerDeta", False, True),
+                 ({"content": None, "_N$content": ref(3)}, "LayoutPlayerDeta", True, True),
+                 ({"content": ref(3)}, "LayoutPlayerDeta", False, False),
+                 ({"content": ref(5)}, "ScrollViewDataList", False, True)]
+        for refs, expected_host, has_static_row, top_down in cases:
             panel[4] = {"__type__": "cc.ScrollView", "node": ref(2), **refs}
+            panel[3] = node("LayoutPlayerDeta", children=(10,) if has_static_row else (), components=(8,),
+                            size=(1520, 102), anchor=(0.5, 1 if top_down else 0.5),
+                            position=(0, 0 if top_down else -51))
+            panel[8]["_N$verticalDirection"] = int(top_down)
+            panel[8]["_N$paddingBottom"] = 0 if top_down else 16
             panel_path.write_text(json.dumps(panel), encoding="utf-8")
             output = subprocess.check_output([exe, "dynamic", str(panel_path)], encoding="utf-8")
             result = json.loads(output)
             actual = sorted((item["source"], item["name"], item["parent_var"], item["host_node_name"])
                             for item in result["dynamic_widgets"])
-            expected = [("AddPrefab", "WidgetPlayer", "ScrollBinding", "ScrollViewDataList"),
+            expected = [("AddPrefab", "WidgetCenter", "HorizontalBinding", "HorizontalHost"),
+                        ("AddPrefab", "WidgetCenter", "HorizontalBinding", "HorizontalHost"),
+                        ("AddPrefab", "WidgetCenter", "OrdinaryBinding", "OrdinaryHost"),
+                        ("AddPrefab", "WidgetOffset", "OrdinaryBinding", "OrdinaryHost"),
+                        ("AddPrefab", "WidgetPlayer", "ScrollBinding", expected_host),
+                        ("AddPrefabVar", "WidgetPlayer", "ScrollBinding", expected_host),
                         ("PrefabPool", "WidgetPlayer", "ScrollBinding", expected_host)]
             if actual != expected:
                 raise AssertionError(f"ScrollView {refs}: 预期 {expected}，实际 {actual}。{result.get('error', '')}")
+
+            geometry_by_id = {item["id"]: item for item in result["dynamic_widget_geometry"]}
+            if set(geometry_by_id) != {item["id"] for item in result["dynamic_widgets"]}:
+                raise AssertionError("动态控件记录和可见矩形不一致")
+            expected_bounds = {("AddPrefab", "WidgetCenter"): (750, 435, 100, 30),
+                               ("AddPrefab", "WidgetOffset"): (650, 435, 300, 30)}
             if expected_host == "LayoutPlayerDeta":
-                pool_id = next(item["id"] for item in result["dynamic_widgets"] if item["source"] == "PrefabPool")
-                row = next(item for item in result["dynamic_widget_geometry"] if item["id"] == pool_id)
-                expected_bounds = {"left": 40, "bottom": 348, "width": 1520, "height": 102}
-                actual_bounds = {key: row[key] for key in expected_bounds}
-                if actual_bounds != expected_bounds:
-                    raise AssertionError(f"玩家行没有贴齐滚动内容顶部: {actual_bounds} != {expected_bounds}")
+                first_bottom = 312 if has_static_row else 336  # 静态行高 20，追加动态行前再留 4 像素间距。
+                for index, source in enumerate(("PrefabPool", "AddPrefab", "AddPrefabVar")):
+                    bottom = first_bottom - index * 106 if top_down else 124 + index * 106
+                    expected_bounds[(source, "WidgetPlayer")] = (40, bottom, 1520, 102)
+            horizontal_bounds = []
+            for item in result["dynamic_widgets"]:
+                widget = (item["source"], item["name"])
+                geometry = geometry_by_id[item["id"]]
+                bounds = tuple(geometry[key] for key in ("left", "bottom", "width", "height"))
+                if item["parent_var"] == "HorizontalBinding":
+                    horizontal_bounds.append(bounds)
+                elif widget in expected_bounds and bounds != expected_bounds[widget]:
+                    raise AssertionError(f"{widget} 位置: 预期 {expected_bounds[widget]}，实际 {bounds}")
+            if horizontal_bounds != [(1010, 435, 100, 30), (1115, 435, 100, 30)]:
+                raise AssertionError(f"横向动态控件未按内边距和间距排列: {horizontal_bounds}")
 
 
 def main() -> int:
@@ -143,9 +190,9 @@ def main() -> int:
     failures = []
     n_widgets = 0
     try:
-        check_pool_scroll_content(exe)
+        check_dynamic_placement(exe)
     except (AssertionError, subprocess.CalledProcessError) as exc:
-        failures.append(f"[dynamic] PrefabPool 宿主: {exc}")
+        failures.append(f"[dynamic] 动态控件位置: {exc}")
     for rel in rels:
         abs_path = os.path.join(prefab_root, rel.replace("/", os.sep))
         if not os.path.isfile(abs_path):

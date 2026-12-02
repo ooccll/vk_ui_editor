@@ -12,6 +12,8 @@ double pyRound2(double value);
 
 // component_layout.apply_layout：Layout 组件排列该节点的活跃子节点
 void applyLayoutComponent(Node* node, bool writebackWidgets = true);
+// 运行时排列静态子节点以及按添加顺序挂载的动态子节点，保留 Widget 边距。
+void applyDynamicHostLayout(Node* node);
 // component_layout.refresh_layout_components：自底向上，让外层 Layout 看到内层容器尺寸
 void refreshLayoutComponents(Node* root, const std::set<int>* scheduledLayouts = nullptr);
 

@@ -60,7 +60,8 @@ Affine transformOf(const Node* node, const Affine& parent) {
 }
 
 // component_layout._basic_layout_bounds：把活跃后代的世界 AABB 反算回本节点局部空间
-bool basicLayoutBounds(Node* node, double& x0, double& x1, double& y0, double& y1) {
+bool basicLayoutBounds(Node* node, const std::vector<Node*>& children, bool includeDynamicChildren,
+                       double& x0, double& x1, double& y0, double& y1) {
     std::vector<Node*> ancestors;
     for (Node* current = node; current != nullptr; current = current->parent) {
         ancestors.push_back(current);
@@ -86,8 +87,13 @@ bool basicLayoutBounds(Node* node, double& x0, double& x1, double& y0, double& y
             }
         }
         for (Node* descendant : child->children) collect(descendant, transform);
+        if (includeDynamicChildren) {
+            for (const DynamicChild& dynamic : child->dynamicChildren) {
+                if (dynamic.node != nullptr) collect(dynamic.node, transform);
+            }
+        }
     };
-    for (Node* child : node->children) collect(child, matrix);
+    for (Node* child : children) collect(child, matrix);
     if (points.empty()) return false;
 
     double minX = points[0].first, maxX = points[0].first;
@@ -184,13 +190,21 @@ double pyRound2(double value) {
     return std::strtod(buffer, nullptr);
 }
 
-void applyLayoutComponent(Node* node, bool writebackWidgets) {
+static void applyLayout(Node* node, bool writebackWidgets, bool includeDynamicChildren) {
     Comp* component = node->getEnabledComponent("cc.Layout");
+    if (component == nullptr || !node->active) return;
+
     std::vector<Node*> children;
     for (Node* child : node->children) {
         if (child->active) children.push_back(child);
     }
-    if (component == nullptr || children.empty() || !node->active) return;
+    if (includeDynamicChildren) {
+        for (const DynamicChild& dynamic : node->dynamicChildren) {
+            if (dynamic.node != nullptr && dynamic.node->active) children.push_back(dynamic.node);
+        }
+    }
+    if (children.empty()) return;
+
     const ordered_json& data = component->json();
     const int kind = static_cast<int>(layoutValue(data, "layoutType"));
     const int resize = intOr(member(data, "_resize"), 0);
@@ -258,7 +272,7 @@ void applyLayoutComponent(Node* node, bool writebackWidgets) {
     if (kind == 0) {
         if (resize != 1) return;
         double x0, x1, y0, y1;
-        if (!basicLayoutBounds(node, x0, x1, y0, y1)) return;
+        if (!basicLayoutBounds(node, children, includeDynamicChildren, x0, x1, y0, y1)) return;
         const double oldWidth = node->width;
         const double oldHeight = node->height;
         x0 -= left;
@@ -419,6 +433,14 @@ void applyLayoutComponent(Node* node, bool writebackWidgets) {
         }
         cross += crossSize + (horizontal ? gapY : gapX);
     }
+}
+
+void applyLayoutComponent(Node* node, bool writebackWidgets) {
+    applyLayout(node, writebackWidgets, false);
+}
+
+void applyDynamicHostLayout(Node* node) {
+    applyLayout(node, false, true);
 }
 
 void refreshLayoutComponents(Node* root, const std::set<int>* scheduledLayouts) {

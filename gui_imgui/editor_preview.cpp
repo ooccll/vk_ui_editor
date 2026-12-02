@@ -679,6 +679,8 @@ void preparePreviewResources(Application& app, WorkspaceState& st, PreviewRender
         pr::InjectOptions inject;
         inject.previewFont = frame.po.previewFont;
         inject.showConditional = true;
+        inject.hiddenPreviewNodes = st.selection.hiddenNodes;
+        inject.forcedVisiblePreviewNodes = st.selection.forcedVisibleNodes;
         pr::injectDynamicWidgetsRecursive(frame.tree->root, (*frame.tree), frame.abs, inject);
         buildDynamicRows(st, pr::collectDynamicWidgetRecords(frame.tree->root), frame.abs);
         // 传当前隐藏集合：宿主不可见时其动态控件不出几何，画布上的名称标签/悬停框/选中框/命中

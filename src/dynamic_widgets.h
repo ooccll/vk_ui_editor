@@ -12,6 +12,8 @@ struct InjectOptions {
     // 与 Python log_fn 对应；为空表示不记录日志（不影响注入结果）
     std::function<void(const std::string&)> log;
     PreviewFontOverride previewFont;
+    std::set<int> hiddenPreviewNodes;
+    std::set<int> forcedVisiblePreviewNodes;
 };
 
 // 对应 core._inject_dynamic_widgets_recursive：自 prefab 根逐节点注入动态子控件。
