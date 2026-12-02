@@ -17,7 +17,6 @@
 namespace editor {
 
 static bool pasteNodeSnapshots(Application& app, WorkspaceState& st, int parent, const std::vector<inspector::NodeSnapshot>& snapshots);
-static void createChildNode(Application& app, WorkspaceState& st, int parentId);
 static void requestPasteMore(WorkspaceState& st, int parent);
 static void requestNodeMove(WorkspaceState& st, int nodeId, int target, inspector::NodeMovePlacement placement);
 static bool canStepPreviewSelection(const WorkspaceState& st, int id, int step);
@@ -82,14 +81,25 @@ static bool pasteNodeSnapshots(Application& app, WorkspaceState& st, int parent,
     return true;
 }
 
-static void createChildNode(Application& app, WorkspaceState& st, int parentId) {
+static void invalidateNodePaths(Application& app, WorkspaceState& st) {
+    auto update = [](WorkspaceState& view) {
+        view.selection.selPath.clear(); view.selection.selHit = -1; view.selection.treeHoverPath.clear(); view.selection.hoverCands.clear(); view.selection.hoverIdx = 0;
+        view.editing.ctxPath.clear(); view.editing.ctxRequest.clear(); view.panels.expandTreePath.clear(); view.panels.expandTreePending = false;
+        view.preview.previewInvalidated = true;
+    };
+    if (app.sessionReady) {
+        for (const auto& view : app.session.workspaces) if (view->editDocument == st.editDocument) update(*view);
+    } else update(st);
+}
+
+static void createChildNode(Application& app, WorkspaceState& st, int parentId, bool dragArea = false) {
     if (aiDocumentBusy(app, st)) { return; }
     if (!st.panels.inspectorUi.commitAll(*st.editDocument)) {
         st.logging.status = "创建节点失败：请先修正无效属性"; logLine(st, st.logging.status); return;
     }
-    const auto result = st.editDocument->createNode(parentId);
+    const auto result = dragArea ? st.editDocument->createDxDragArea(parentId) : st.editDocument->createNode(parentId);
     if (!result.error.empty()) { st.logging.status = "创建节点失败：" + result.error; logLine(st, st.logging.status); return; }
-    // Appending preserves other views' tree paths and selections. Reveal only in this view.
+    if (dragArea) invalidateNodePaths(app, st);
     singleNodeSelection(st, result.nodeId);
     st.selection.nodeSelectionAfterRemoval = -1;
     st.selection.selPath.clear(); st.selection.selHit = -1; st.search.selDyn = -1;
@@ -98,7 +108,8 @@ static void createChildNode(Application& app, WorkspaceState& st, int parentId) 
     st.panels.revealTreeSelection = true; st.preview.previewInvalidated = true;
     ImGui::ClearActiveID();
     broadcastDocumentChanges(app);
-    st.logging.status = "已创建子节点：New Node，保存后写回 prefab";
+    const auto name = st.editDocument->doc.arr[result.nodeId].value("_name", "");
+    st.logging.status = "已创建子节点：" + name + "，保存后写回 prefab";
     logLine(st, st.logging.status);
 }
 
@@ -112,14 +123,7 @@ void duplicateSelectedNode(Application& app, WorkspaceState& st, int nodeId) {
     const auto result = st.editDocument->duplicateNodes(ids);
     if (!result.error.empty()) { st.logging.status = "创建副本失败：" + result.error; logLine(st, st.logging.status); return; }
     // Sibling insertion changes paths; each shared view keeps its selected object ID.
-    auto update = [&](WorkspaceState& view) {
-        view.selection.selPath.clear(); view.selection.selHit = -1; view.selection.treeHoverPath.clear(); view.selection.hoverCands.clear(); view.selection.hoverIdx = 0;
-        view.editing.ctxPath.clear(); view.editing.ctxRequest.clear(); view.panels.expandTreePath.clear(); view.panels.expandTreePending = false;
-        view.preview.previewInvalidated = true;
-    };
-    if (app.sessionReady) {
-        for (const auto& view : app.session.workspaces) if (view->editDocument == st.editDocument) update(*view);
-    } else update(st);
+    invalidateNodePaths(app, st);
     broadcastDocumentChanges(app);
     st.logging.status = "已创建节点副本：" + name + "，保存后写回 prefab";
     logLine(st, st.logging.status);
@@ -398,14 +402,7 @@ void performNodeMove(Application& app, WorkspaceState& st) {
         for (int id : drop.order) order.push_back({id, nodeSelectionToken(st, id)});
     }
     if (!result.changed && !toReference) return;
-    auto update = [&](WorkspaceState& view) {
-        view.selection.selPath.clear(); view.selection.selHit = -1; view.selection.treeHoverPath.clear(); view.selection.hoverCands.clear(); view.selection.hoverIdx = 0;
-        view.editing.ctxPath.clear(); view.editing.ctxRequest.clear(); view.panels.expandTreePath.clear(); view.panels.expandTreePending = false;
-        view.preview.previewInvalidated = true;
-    };
-    if (app.sessionReady) {
-        for (const auto& view : app.session.workspaces) if (view->editDocument == st.editDocument) update(*view);
-    } else update(st);
+    invalidateNodePaths(app, st);
     repairNodeSelection(st); st.panels.revealTreeSelection = true;
     if (!request.step && request.placement == inspector::NodeMovePlacement::AsChild)
         st.panels.treeNodeOpen[request.targetToken] = true;
@@ -435,6 +432,10 @@ void nodeContextMenu(Application& app, WorkspaceState& st) {
     if (!temp) {
         if (ImGui::MenuItem("创建节点", nullptr, false, valid)) createChildNode(app, st, itemIndex);
         recordUiControl(st, "node-create");
+        if (st.editDocument->isDxProject()) {
+            if (ImGui::MenuItem("创建拖动区域（DragArea）", nullptr, false, valid)) createChildNode(app, st, itemIndex, true);
+            recordUiControl(st, "node-create-drag-area");
+        }
         if (ImGui::MenuItem("另存节点为prefab", nullptr, false, valid)) saveNodeAsPrefab(app, st, st.editing.ctxPath);
         recordUiControl(st, "node-save-prefab");
     }

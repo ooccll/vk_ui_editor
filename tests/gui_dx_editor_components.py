@@ -8,6 +8,8 @@ from tempfile import TemporaryDirectory
 
 import gui_inspector_edit as ui
 from gui_add_component import choose, fixture, open_menu
+from gui_dx_button import act, export_binary
+from gui_list_view import hover_click
 
 
 ALPHA = "cc.FollowGlobalUIAlpha"
@@ -39,6 +41,42 @@ def drag_fixture():
         {**data[2], "fileId": "handle"},
         {**data[2], "fileId": "target"},
     ]
+
+
+def test_drag_area(exe, creator_project):
+    data = drag_fixture()
+    data[4]["_name"], data[6]["_name"] = "DragArea", "DragArea2"
+    context = hover_click(3, "back") + hover_click(9, "node:1", button=1)
+    actions = context + hover_click(15, "node-create-drag-area")
+    actions += [act(23, "tree-checkpoint"), act(27, "undo"), act(31, "tree-checkpoint"),
+                act(35, "redo"), act(39, "save")]
+    report, _, after = ui.run(exe, "drag_area_create", actions, frames=45, data=data)
+    created, undone = (item["document"] for item in report["events"] if item["op"] == "tree-checkpoint")
+    assert undone == data
+    node_id = created[1]["_children"][0]["__id__"]
+    node = created[node_id]
+    assert node["_name"] == "DragArea3" and node["_parent"] == ui.ref(1)
+    assert report["nodeTree"]["open"]["1"] and f"node:{node_id}" in report["controls"]
+    assert node["_contentSize"] == {"__type__": "cc.Size", "width": 300, "height": 40}
+    button, extension, drag = (created[ref["__id__"]] for ref in node["_components"])
+    assert button["__type__"] == "cc.Button" and button["_N$transition"] == 0 and button["_N$target"] is None
+    assert extension["__type__"] == "cc.ButtonExt" and extension["clickSound"] == "" and not extension["_freedrag"]
+    assert drag["__type__"] == DRAG and drag["dragTarget"] is None and drag["_enabled"]
+    assert json.loads(after) == created and not report["dirty"]
+    if creator_project:
+        import _winapi
+        _winapi.CreateJunction(str(creator_project / "packages"), str(ui.PROJECT / "packages"))
+        engine = ui.PROJECT.parent / "engine"
+        engine.mkdir()
+        (engine / "package.json").write_text('{"version":"2.4.9"}', encoding="utf-8")
+        settings = ui.PROJECT / "settings"
+        settings.mkdir()
+        (settings / "creator-luacpp-support.json").write_text('{"path":"../../../JX3Native/ui"}', encoding="utf-8")
+        (ui.PROJECT.parents[2] / "JX3Native/ui").mkdir(parents=True)
+        bind = export_binary(created, "luaBind")
+        paths = {v["nodeName"]: v["nodePath"] for v in bind["variables"]}
+        assert paths["_dragHandle_1"] == "DragArea3" and "_dragTarget_1" not in paths
+        assert any(v["name"] == "_dragCount" and v["value"] == "1" for v in bind["constVariables"])
 
 
 def browse_prefab(exe, name, data, target=None):
@@ -102,6 +140,8 @@ def browse_prefab(exe, name, data, target=None):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
+    parser.add_argument("--creator-project", type=Path)
+    parser.add_argument("--drag-area-only", action="store_true")
     args = parser.parse_args()
     ui.OUT = ui.ROOT / "tests/out/gui_dx_editor_components"
     ui.OUT.mkdir(parents=True, exist_ok=True)
@@ -113,6 +153,12 @@ def main():
     with TemporaryDirectory(prefix="dx_editor_components_") as folder:
         root = Path(folder)
         setup(root, dx=True)
+        test_drag_area(args.exe, args.creator_project)
+        if args.drag_area_only:
+            setup(root, dx=False)
+            vk, before, after = run("vk_node_menu", hover_click(3, "back") + hover_click(9, "node:1", button=1))
+            assert "node-create" in vk["controls"] and "node-create-drag-area" not in vk["controls"] and before == after
+            return
 
         alpha, original, saved = run("alpha_save", choose(ALPHA) + ui.click(22, "3:/_enabled") + ui.click(28, "save"))
         saved_alpha = json.loads(saved)
@@ -167,6 +213,8 @@ def main():
         assert before == after and not blocked["dirty"] and "_components" not in blocked["document"][3]
 
         setup(root, dx=False)
+        vk, before, after = run("vk_node_menu", hover_click(3, "back") + hover_click(9, "node:1", button=1))
+        assert "node-create" in vk["controls"] and "node-create-drag-area" not in vk["controls"] and before == after
         vk, before, after = run("vk_menu", open_menu() + ui.text_edit(6, "component-search", ".", False))
         assert "component-search" in vk["controls"] and before == after and not vk["dirty"]
         assert "component-choice:cc.Button" in vk["controls"]

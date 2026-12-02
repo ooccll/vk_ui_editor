@@ -170,6 +170,7 @@ public:
     // 将节点及完整子树另存为一个独立的 Cocos Creator prefab；不改变当前文档。
     std::string saveNodeAsPrefab(int nodeId, const fs::path& path, bool overwrite = false) const;
     NodeCreateResult createNode(int parentId);
+    NodeCreateResult createDxDragArea(int parentId);
     NodePasteResult pasteNodes(int parentId, const std::vector<NodeSnapshot>& snapshots);
     std::string canDuplicateNode(int nodeId) const;
     NodePasteResult duplicateNode(int nodeId);

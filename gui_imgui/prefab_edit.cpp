@@ -1053,6 +1053,37 @@ NodeCreateResult EditDocument::createNode(int parentId) {
     const auto result = pasteNodeSnapshotsAt(parentId, {snapshot}, -1);
     return {result.error, result.roots.empty() ? -1 : result.roots.front()};
 }
+NodeCreateResult EditDocument::createDxDragArea(int parentId) {
+    if (!isDxProject()) return {"仅 DX 支持创建拖动区域", -1};
+    if (!nodeBelongsToPrefab(doc.arr, parentId)) return {"请选择当前预制中的父节点", -1};
+
+    const auto siblings = childIds(doc.arr, parentId);
+    std::set<std::string> names;
+    for (const int sibling : siblings) {
+        if (!validObject(sibling)) return {"父节点含无效的子节点引用", -1};
+        names.insert(pr::strOr(pr::member(doc.arr[sibling], "_name"), ""));
+    }
+    std::string name = "DragArea";
+    for (int suffix = 2; names.count(name); ++suffix) name = "DragArea" + std::to_string(suffix);
+
+    int node = -1;
+    const auto error = applyAtomic([&](EditDocument& staged) -> std::string {
+        const auto created = staged.createNode(parentId);
+        if (!created.error.empty()) return created.error;
+        node = created.nodeId;
+        if (auto message = staged.set(node, "/_name", name); !message.empty()) return message;
+        const ordered_json size = {{"__type__", "cc.Size"}, {"width", 300}, {"height", 40}};
+        if (auto message = staged.set(node, "/_contentSize", size); !message.empty()) return message;
+
+        if (auto message = staged.addComponent(node, "cc.Button"); !message.empty()) return message;
+        int extension = -1;
+        if (auto message = staged.addComponent(node, "cc.ButtonExt", &extension); !message.empty()) return message;
+        if (auto message = staged.set(extension, "/clickSound", ""); !message.empty()) return message;
+        if (auto message = staged.addComponent(node, dxcomponent::buttonDrag); !message.empty()) return message;
+        return siblings.empty() ? "" : staged.moveNode(node, siblings.front(), NodeMovePlacement::Before).error;
+    });
+    return {error, error.empty() ? node : -1};
+}
 NodePasteResult EditDocument::pasteNodes(int parentId, const std::vector<NodeSnapshot>& snapshots) {
     return pasteNodeSnapshotsAt(parentId, snapshots, -1);
 }
