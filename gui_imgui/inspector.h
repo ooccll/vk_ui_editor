@@ -345,6 +345,7 @@ private:
     bool wheelInPicker_ = false;
     bool wheelSlider_ = false, referenceOpacityFocused_ = false;
     EditDocument* document_ = nullptr;
+    uint64_t richTextWidthRequest_ = 0;
     SfxPanelState sfx_;
     AnimationPanelState animation_;
     std::string copyTipText_;
@@ -375,6 +376,7 @@ private:
     void drawProperties(int id, int depth = 0);
     void drawLabelExtWritingProperties(int id, int depth);
     void drawDxLabelOverflowOptions(int id, int depth);
+    void drawDxRichTextSizeMode(int id, const std::string& widthPath, double width);
     bool labelUsesBitmapFont(const ordered_json& label, const std::vector<Property>& fields);
     void drawSkew(int id, int depth);
     void drawWidget(int id);

@@ -585,6 +585,7 @@ void Inspector::invalidateTextures(const std::set<std::string>& paths, const std
 
 void Inspector::reset() {
     finishTextEdit();
+    richTextWidthRequest_ = 0;
     polygon_ = {};
     referenceDrafts_.clear(); referenceIdentity_.clear(); referenceOpacityFocused_ = false; wheelSlider_ = false;
     referenceDropChoice_ = ReferenceDropChoice{};
@@ -1539,6 +1540,7 @@ bool Inspector::commitAll(EditDocument& document) {
 }
 void Inspector::externalReloaded() {
     finishTextEdit(); actions_.clear();
+    richTextWidthRequest_ = 0;
     if(picker_.open || picker_.requested) closePicker(false);
     pssPicker_.close();
     std::string retained;
@@ -1695,6 +1697,7 @@ std::string Inspector::referenceName(const ordered_json& v) const {
 void Inspector::drawReferenceProperties(const std::string& identity, const ordered_json& values, float scale,
     const std::function<std::string(const std::string&, double)>& apply) {
     scale_ = scale;
+    richTextWidthRequest_ = 0;
     controlRects.clear(); propertyLabels.clear();
     if (referenceIdentity_ != identity) {
         referenceIdentity_ = identity; referenceDrafts_.clear(); referenceOpacityFocused_ = false; error.clear();
@@ -3114,6 +3117,45 @@ void Inspector::drawDxLabelOverflowOptions(int id, int depth) {
     }
 }
 
+void Inspector::drawDxRichTextSizeMode(int id, const std::string& widthPath, double width) {
+    const auto object = document_->objectToken(id);
+    if (width > 0 && richTextWidthRequest_ == object) richTextWidthRequest_ = 0;
+    const bool fixed = width > 0 || richTextWidthRequest_ == object;
+    const auto key = fieldId(id, "/richTextSizeMode");
+    const bool chinese = language_ == InspectorLanguage::Chinese;
+    const char* label = chinese ? "尺寸模式" : "Size Mode";
+    const char* natural = chinese ? "自然尺寸" : "Natural Size";
+    const char* fixedWidth = chinese ? "固定宽度、自动高度" : "Fixed Width, Auto Height";
+
+    ImGui::PushID(key.c_str());
+    ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+    ImGui::TextWrapped("%s", label);
+    record(key + ":label"); propertyLabels[key + ":label"] = label;
+    ImGui::TableSetColumnIndex(1);
+    ImGui::SetNextItemWidth(-1);
+    fitPropertyComboOptions(ImGui::CalcTextSize(fixedWidth).x);
+    const bool open = ImGui::BeginCombo("##value", fixed ? fixedWidth : natural);
+    if (open) {
+        if (ImGui::Selectable(natural, !fixed)) {
+            richTextWidthRequest_ = 0;
+            drafts_.erase(fieldId(id, widthPath));
+            if (width != 0) queue(id, widthPath, 0);
+        }
+        record(key + ":option:natural");
+        if (ImGui::Selectable(fixedWidth, fixed) && width <= 0) richTextWidthRequest_ = object;
+        record(key + ":option:fixed");
+        ImGui::EndCombo();
+    }
+    record(key); propertyLabels[key + ":value"] = fixed ? fixedWidth : natural;
+    if (richTextWidthRequest_ == object) {
+        const char* hint = chinese ? "请在最大宽度中填写大于 0 的数值。" : "Enter a Max Width greater than 0.";
+        ImGui::TextWrapped("%s", hint);
+        record(key + ":hint");
+        propertyLabels[key + ":hint"] = hint;
+    }
+    ImGui::PopID();
+}
+
 bool Inspector::dxButtonGroup(int id, const Property& p) {
     const auto path = "/" + p.key, key = fieldId(id, path);
     ImGui::PushID(key.c_str());
@@ -3487,6 +3529,8 @@ void Inspector::drawProperties(int id, int depth) {
             propertyLabels[fieldId(id, "/" + token(key)) + ":locked"] = "true";
         }
         auto displayed = propertyValue(o, p);
+        if (isDx_ && type == "cc.RichText" && p.name == "maxWidth")
+            drawDxRichTextSizeMode(id, "/" + token(key), pr::numOr(displayed, 0));
         if (type == "cc.Label" && p.name == "overflow") {
             displayed = labelOverflowForWritingMode(o, displayed);
             if (isDx_ && labelAutoEllipsisEnabled(o)) {
@@ -4885,7 +4929,10 @@ void Inspector::drawRemoveComponent(int nodeId) {
 void Inspector::draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale,
                      ComponentClipboard& clipboard, const std::shared_ptr<const pr::AssetIndex>& displayIndex) {
     displayIndex_ = displayIndex;
-    if (document_ != &document || drawnNode_ != nodeId) finishTextEdit();
+    if (document_ != &document || drawnNode_ != nodeId) {
+        finishTextEdit();
+        richTextWidthRequest_ = 0;
+    }
     if (!referenceIdentity_.empty()) {
         referenceDrafts_.clear(); referenceIdentity_.clear(); referenceOpacityFocused_ = false; error.clear();
     }
