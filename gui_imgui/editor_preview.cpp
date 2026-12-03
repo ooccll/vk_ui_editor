@@ -603,6 +603,7 @@ bool preparePreviewLayout(Application& app, WorkspaceState& st, PreviewRenderFra
     }
     frame.po = pr::PipelineOptions{};
     frame.po.dxLocale = st.preview.dxLocale;
+    frame.po.dxFontSizeOffset = st.preview.dxFontSizeOffset;
     if (frame.next == st.editDocument) frame.po.dxTogglePreview = activeDxTogglePreview(st);
     frame.po.dxLocalizationDependencies = &frame.dxLocalizationDependencies;
     if (st.hdProject) frame.po.diagnostics = &frame.layoutDiagnostics;

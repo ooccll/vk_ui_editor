@@ -1,6 +1,7 @@
 #pragma once
 #include "prefab_edit.h"
 #include "ai_property_info.h"
+#include "dx_layout.h"
 #include "dx_widget.h"
 #include <algorithm>
 #include <map>
@@ -50,7 +51,7 @@ inline ordered_json positionControl(const inspector::EditDocument& d, int object
         {"note","描述配置中的局部坐标约束；隐藏后重新激活仍会生效。祖先整体移动不等于接管本节点局部坐标；动画/Lua 运行时影响需另外查证。"}};
     auto add = [&](const char* axis, ordered_json control) { out[axis]["directEditable"] = false; out[axis]["controllers"].push_back(std::move(control)); };
     const int widget = component(d,node,"cc.Widget");
-    const bool dxProject = widget >= 0 && d.isDxProject();
+    const bool dxProject = d.isDxProject();
     const int alignFlags = widget >= 0 ? pr::widgetPositionAlignFlags(d.doc.arr[widget], dxProject) : 0;
     if (widget >= 0) {
         const auto& o = d.doc.arr[widget];
@@ -75,7 +76,11 @@ inline ordered_json positionControl(const inspector::EditDocument& d, int object
         auto c=ordered_json{{"kind","Layout"},{"object",ref(d,layout)},{"node",ref(d,parent)},
             {"path",nodePath(d.doc.arr,parent)},{"layoutType",kind},{"parameters",ordered_json::array()},
             {"hint","调整 spacing/padding/排列顺序；单项偏移可在检查绑定后增加容器，不能直接修改被排列轴的坐标"}};
-        for(const char* key:{"_N$layoutType","_resize","_N$spacingX","_N$spacingY","_N$paddingLeft","_N$paddingRight","_N$paddingTop","_N$paddingBottom","_N$horizontalDirection","_N$verticalDirection"}) c["parameters"].push_back(parameter(o,key));
+        for(const char* key:{"_N$layoutType","_resize","_N$spacingX","_N$spacingY","_N$paddingLeft","_N$paddingRight","_N$paddingTop","_N$paddingBottom","_N$horizontalDirection","_N$verticalDirection"}) c["parameters"].push_back(parameter(o,key,dxProject));
+        if (dxProject) {
+            if (kind == 1 || kind == 3) c["parameters"].push_back(parameter(o,pr::dxlayout::spacingModeX,true));
+            if (kind == 2 || kind == 3) c["parameters"].push_back(parameter(o,pr::dxlayout::spacingModeY,true));
+        }
         if(kind==1||kind==3)add("x",c);
         if(kind==2||kind==3)add("y",c);
     }

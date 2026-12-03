@@ -5,6 +5,7 @@
 #include "dx_button_tips.h"
 #include "dx_toggle.h"
 #include "dx_editor_components.h"
+#include "dx_layout.h"
 #include "dx_widget.h"
 #include "dx_text_catalog.h"
 #include "file_open_dialog.h"
@@ -68,16 +69,17 @@ bool isLabelExtWritingProperty(std::string_view name) {
     return name == "writingMode" || name == "columnDirection" || name == "verticalCharacterSpacing" ||
            name == "verticalColumnSpacing" || name == "verticalOverflow";
 }
-int layoutPropertyInt(const ordered_json& object, const char* name, int fallback) {
-    const auto value = propertyValue(object, propertyFor(object, name));
+int layoutPropertyInt(const ordered_json& object, const char* name, int fallback, bool dxProject = false) {
+    const auto value = propertyValue(object, propertyFor(object, name, dxProject));
     return value.is_number() ? value.get<int>() : fallback;
 }
-bool layoutPropertyVisible(const ordered_json& object, const Property& property) {
+bool layoutPropertyVisible(const ordered_json& object, const Property& property, bool dxProject) {
     if (objectType(object) != "cc.Layout") return true;
 
     const int type = layoutPropertyInt(object, "type", 0);
     const int resize = layoutPropertyInt(object, "resizeMode", 0);
     const std::string name = property.name.empty() ? property.key : property.name;
+    if (dxProject && name == "affectedByScale") return false;
     if (name == "cellSize") {
         return type == 3 && resize == 2; // GRID + CHILDREN
     }
@@ -91,10 +93,10 @@ bool layoutPropertyVisible(const ordered_json& object, const Property& property)
     if (name == "paddingTop" || name == "paddingBottom") {
         return showPadding && type != 1;
     }
-    if (name == "spacingX") {
+    if (name == "spacingX" || name == "spacingModeX") {
         return type == 1 || type == 3;
     }
-    if (name == "spacingY") {
+    if (name == "spacingY" || name == "spacingModeY") {
         return type == 2 || type == 3;
     }
     if (name == "verticalDirection") {
@@ -2038,10 +2040,15 @@ std::vector<int> Inspector::nodeReferenceCandidates(int id, const Property& p, i
     std::vector<int> candidates;
     for (int component : compIds(document_->doc.arr, node)) {
         if (!document_->validObject(component) || !isComponent(document_->doc.arr[component])) continue;
-        if (p.type == "cc.Component" || isAssignable(objectType(document_->doc.arr[component]), p.type))
+        if (p.type == "cc.Component" || isAssignable(objectType(document_->doc.arr[component]), p.type)) {
+            if (isDx_) {
+                const auto error = dxScrollbarReferenceError(document_->doc.arr, id, p.name, component);
+                if (!error.empty()) { reason = error; continue; }
+            }
             candidates.push_back(component);
+        }
     }
-    if (candidates.empty()) reason = "该节点没有匹配的组件：" + p.type;
+    if (candidates.empty() && reason.empty()) reason = "该节点没有匹配的组件：" + p.type;
     return candidates;
 }
 void Inspector::drawNodeReference(int id, const std::string& path, const Property& p,
@@ -3539,7 +3546,7 @@ void Inspector::drawProperties(int id, int depth) {
                 drawDxHoverAnimation(id, depth, fields);
             continue;
         }
-        if (!layoutPropertyVisible(o, p)) continue;
+        if (!layoutPropertyVisible(o, p, isDx_)) continue;
         if (type == "cc.Node") {
             if (p.name == "skewX") { drawSkew(id, depth); continue; }
             if (p.name == "skewY" || p.name == "is3DNode") continue;
@@ -3577,6 +3584,13 @@ void Inspector::drawProperties(int id, int depth) {
             if (p.name == "duration" && transition != 1 && transition != 3) continue;
         }
         if (p.readOnly && propertyValue(o, p).is_null()) continue;
+        if (isDx_ && type == "cc.Layout" && (p.name == "spacingX" || p.name == "spacingY")) {
+            const auto mode = p.name == "spacingX" ? pr::dxlayout::spacingModeX : pr::dxlayout::spacingModeY;
+            if (layoutPropertyInt(o, mode, pr::dxlayout::fixed, true) == pr::dxlayout::spaceAround) {
+                p.readOnly = true;
+                propertyLabels[fieldId(id, "/" + token(key)) + ":locked"] = "true";
+            }
+        }
         if (type == "cc.Layout" && p.name.rfind("padding", 0) == 0 &&
             (p.name == "paddingLeft" || p.name == "paddingRight" ||
              p.name == "paddingTop" || p.name == "paddingBottom")) {
@@ -4086,6 +4100,8 @@ void Inspector::legacyReferencePicker() {
         auto canSelectComponent = [&](int id) {
             if (!document_->validObject(id) || !isComponent(document_->doc.arr[id])) return false;
             const auto type = objectType(document_->doc.arr[id]);
+            if (isDx_ && !dxScrollbarReferenceError(document_->doc.arr, picker_.id, picker_.property.name, id).empty())
+                return false;
             if (expected.empty() || expected == "cc.Component") return true;
             return isAssignable(type, expected);
         };

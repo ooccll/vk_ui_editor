@@ -656,7 +656,7 @@ public:
             const LayoutTask& task = tasks_[id];
             if (task.kind == TaskKind::Layout) {
                 // 导出器持有 WidgetManager.isAligning，不通过编辑器监听器改写边距。
-                applyLayoutComponent(task.node->node, false);
+                applyLayoutComponent(task.node->node, false, true);
             } else if (task.kind == TaskKind::Widget) {
                 alignWidget(*task.node);
             } else {
@@ -1118,7 +1118,7 @@ void translateTree(Node* root, double dx, double dy) {
 // Ordinary widgets keep their existing traversal unless their fields participate
 // in cross-node alignment or size following.
 static void runLayoutPasses(Node* root, const Bounds& canvas, const std::function<void(Node*)>& textMeasure,
-                            SizeAnchorLayout* anchors, bool alignRootAfterText) {
+                            SizeAnchorLayout* anchors, bool alignRootAfterText, bool dxProject) {
     const auto* widgets = anchors ? &anchors->scheduledWidgets() : nullptr;
     const auto* layouts = anchors ? &anchors->scheduledLayouts() : nullptr;
     const auto alignRoot = [&] {
@@ -1135,7 +1135,7 @@ static void runLayoutPasses(Node* root, const Bounds& canvas, const std::functio
             layoutChildrenExcept(root, true, widgets);
             if (anchors) anchors->apply();
         }
-        refreshLayoutComponents(root, layouts);
+        refreshLayoutComponents(root, layouts, dxProject);
         refreshWorldBounds(root);
     }
 }
@@ -1167,7 +1167,7 @@ Bounds computeLayout(Node* root, double canvasW, double canvasH, bool cocosCanva
     Bounds canvas{0.0, 0.0, canvasW, canvasH};
     std::optional<SizeAnchorLayout> anchors;
     if (dxProject && needsDxWidgetOrder(root)) anchors.emplace(root, canvas, diagnostics);
-    runLayoutPasses(root, canvas, textMeasure, anchors ? &*anchors : nullptr, true);
+    runLayoutPasses(root, canvas, textMeasure, anchors ? &*anchors : nullptr, true, dxProject);
 
     if (anchors && finishGeometry) {
         finishGeometry();
@@ -1241,24 +1241,24 @@ void layoutDynamicRoot(Node* root, Node* parent, const std::function<void(Node*)
     const Bounds parentBounds{parent->absLeft, parent->absBottom, parent->absWidth, parent->absHeight};
     std::optional<SizeAnchorLayout> anchors;
     if (dxProject && needsDxWidgetOrder(root)) anchors.emplace(root, parentBounds, nullptr);
-    runLayoutPasses(root, parentBounds, textMeasure, anchors ? &*anchors : nullptr, false);
+    runLayoutPasses(root, parentBounds, textMeasure, anchors ? &*anchors : nullptr, false, dxProject);
     if (finishGeometry) {
         finishGeometry();
         if (anchors) anchors->apply();
     }
 }
 
-static bool reflowDynamicHosts(Node* node, const std::set<Node*>& scrollContents, bool& reflowed) {
+static bool reflowDynamicHosts(Node* node, const std::set<Node*>& scrollContents, bool dxProject, bool& reflowed) {
     if (!node->active) return false;
     bool childResized = false;
     for (Node* child : node->children) {
-        if (reflowDynamicHosts(child, scrollContents, reflowed)) childResized = true;
+        if (reflowDynamicHosts(child, scrollContents, dxProject, reflowed)) childResized = true;
     }
     if ((!childResized && node->dynamicChildren.empty()) || !node->getEnabledComponent("cc.Layout")) return false;
 
     const double width = node->width, height = node->height;
     const double anchorX = node->anchorX, anchorY = node->anchorY;
-    applyDynamicHostLayout(node);
+    applyDynamicHostLayout(node, dxProject);
     reflowed = true;
     if (scrollContents.count(node)) {
         // 内容大小变化时维持当前预览的滚动起点。
@@ -1272,9 +1272,9 @@ static bool reflowDynamicHosts(Node* node, const std::set<Node*>& scrollContents
     return node->width != width || node->height != height || node->anchorX != anchorX || node->anchorY != anchorY;
 }
 
-void refreshDynamicHostLayouts(Node* root, const std::set<Node*>& scrollContents) {
+void refreshDynamicHostLayouts(Node* root, const std::set<Node*>& scrollContents, bool dxProject) {
     bool reflowed = false;
-    reflowDynamicHosts(root, scrollContents, reflowed);
+    reflowDynamicHosts(root, scrollContents, dxProject, reflowed);
     if (!reflowed) return;
 
     refreshWorldBounds(root);

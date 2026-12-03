@@ -1,5 +1,6 @@
 // state_snapshot.cpp — 静态节点状态导出（对应 state_snapshot.py）
 #include "state_snapshot.h"
+#include "dx_layout.h"
 #include "math_match.h"
 #include "json_util.h"
 
@@ -129,6 +130,8 @@ const FieldSpec& fieldSpecFor(const std::string& type) {
             {"paddingBottom", {"_N$paddingBottom"}},
             {"spacingX", {"_N$spacingX"}},
             {"spacingY", {"_N$spacingY"}},
+            {"spacingModeX", {"_N$spacingModeX", "_spacingModeX"}},
+            {"spacingModeY", {"_N$spacingModeY", "_spacingModeY"}},
             {"verticalDirection", {"_N$verticalDirection"}},
             {"horizontalDirection", {"_N$horizontalDirection"}},
             {"affectedByScale", {"_N$affectedByScale"}},
@@ -174,6 +177,7 @@ ordered_json v2ComponentFields(const std::string& type, const ordered_json& data
                 break;
             }
         }
+        if (type == "cc.Layout" && dxlayout::isSpacingModeField(entry.first) && value.is_null()) continue;
         if (value.is_object()) {
             auto uit = value.find("__uuid__");
             if (uit != value.end() && uit->is_string()) {

@@ -78,6 +78,6 @@ enum class DynamicRootOrigin { ParentAnchor, ScrollContent, ListPreview };
 
 void layoutDynamicRoot(Node* root, Node* parent, const std::function<void(Node*)>& textMeasure,
                        bool dxProject, DynamicRootOrigin origin, const std::function<void()>& finishGeometry);
-void refreshDynamicHostLayouts(Node* root, const std::set<Node*>& scrollContents);
+void refreshDynamicHostLayouts(Node* root, const std::set<Node*>& scrollContents, bool dxProject);
 
 } // namespace pr

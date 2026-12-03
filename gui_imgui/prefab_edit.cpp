@@ -4,6 +4,7 @@
 #include "dx_button_tips.h"
 #include "dx_button_polygon.h"
 #include "dx_editor_components.h"
+#include "dx_layout.h"
 #include "dx_toggle.h"
 #include "dx_widget.h"
 #include "inspector_schema_data.h"
@@ -29,6 +30,8 @@ constexpr const char* kAutoTip = "autoTip";
 constexpr const char* kLabelFontScheme = "fontSchemeId";
 constexpr const char* kLabelColorScheme = "fontSchemeColorName";
 constexpr const char* kLabelUseNodeColor = "fontSchemeUseNodeColor";
+constexpr const char* kScrollViewType = "cc.ScrollView";
+constexpr const char* kScrollbarType = "cc.Scrollbar";
 
 bool isLabelOverflowOption(std::string_view key) {
     if (key.rfind("_N$", 0) == 0) key.remove_prefix(3);
@@ -152,6 +155,30 @@ Property fromJson(const ordered_json& j) {
     if (!p.integer && p.min == 0 && p.max == 1) p.wheelStep = 0.1;
     return p;
 }
+const std::vector<Property>& dxScrollbarProperties(std::string_view type) {
+    static const std::vector<Property> scrollViewFields = {
+        fromJson({{"name", "horizontalScrollBar"}, {"key", "_N$horizontalScrollBar"},
+            {"label", "Horizontal Scroll Bar"}, {"type", kScrollbarType},
+            {"tooltip", "水平滚动条。滚动条节点必须是该 ScrollView 的直接子节点。"}}),
+        fromJson({{"name", "verticalScrollBar"}, {"key", "_N$verticalScrollBar"},
+            {"label", "Vertical Scroll Bar"}, {"type", kScrollbarType},
+            {"tooltip", "垂直滚动条。滚动条节点必须是该 ScrollView 的直接子节点。"}}),
+    };
+    static const std::vector<Property> scrollbarFields = {
+        fromJson({{"name", "handleButton"}, {"label", "Handle Button"}, {"type", "cc.Button"},
+            {"tooltip", "交互滑块。图片及各状态在该 Button 中设置。"}}),
+        fromJson({{"name", "fixedHandleLength"}, {"label", "Fixed Handle Length"}, {"type", "Boolean"},
+            {"default", false}, {"tooltip", "保持预制中的滑块尺寸，不按内容比例缩放。"}}),
+        fromJson({{"name", "wheelScrollStep"}, {"label", "Wheel Scroll Step"}, {"type", "Number"},
+            {"default", 0}, {"tooltip", "每格滚轮移动的界面单位。0 使用原生默认步长。"}}),
+        fromJson({{"name", "decrementButton"}, {"label", "Decrement Button"}, {"type", "cc.Button"}}),
+        fromJson({{"name", "incrementButton"}, {"label", "Increment Button"}, {"type", "cc.Button"}}),
+        fromJson({{"name", "scrollStep"}, {"label", "Scroll Step"}, {"type", "Number"},
+            {"default", 0}, {"tooltip", "箭头单次滚动距离。0 表示一屏。"}}),
+    };
+    return type == kScrollViewType ? scrollViewFields : scrollbarFields;
+}
+
 const std::vector<Property>& widgetSizeProperties() {
     using namespace pr::dxwidget;
     static const std::vector<Property> fields = {
@@ -371,12 +398,17 @@ const std::vector<ComponentChoice>& componentCatalog(bool dxProject) {
         for (auto& choice : out) {
             if (choice.type == "cc.Widget") {
                 for (const auto& field : widgetSizeProperties()) choice.defaults[field.key] = field.fallback;
+            } else if (choice.type == "cc.Layout") {
+                choice.defaults[pr::dxlayout::spacingModeX] = pr::dxlayout::fixed;
+                choice.defaults[pr::dxlayout::spacingModeY] = pr::dxlayout::fixed;
             } else if (choice.type == kLabelExtType) {
                 choice.defaults[kLabelFontScheme] = 0;
             } else if (choice.type == "cc.Button") {
                 for (const auto& state : dxbutton::states) choice.defaults[state.scheme] = 0;
             } else if (choice.type == "cc.Toggle" || choice.type == "cc.ButtonExt") {
                 for (const auto& state : dxtoggle::fonts) choice.defaults[state.key] = 0;
+            } else if (choice.type == kScrollbarType) {
+                for (const auto& field : dxScrollbarProperties(choice.type)) choice.defaults[field.key] = field.fallback;
             }
         }
         const auto position = std::find_if(out.begin(), out.end(), [](const ComponentChoice& choice) {
@@ -472,6 +504,32 @@ bool isNodeAncestor(const ordered_json& objects, int ancestor, int node) {
     }
     return false;
 }
+
+} // namespace
+
+std::string dxScrollbarReferenceError(const ordered_json& objects, int owner, std::string_view field, int target) {
+    if (owner < 0 || owner >= int(objects.size())) return "引用字段已失效";
+    if (field.rfind("_N$", 0) == 0) field.remove_prefix(3);
+    else if (field.rfind('_', 0) == 0) field.remove_prefix(1);
+    const auto type = objectType(objects[owner]);
+    const bool track = type == kScrollViewType && (field == "horizontalScrollBar" || field == "verticalScrollBar");
+    const bool button = type == kScrollbarType &&
+        (field == "handleButton" || field == "decrementButton" || field == "incrementButton");
+    const bool sprite = type == kScrollbarType && field == "handle";
+    if (!track && !button && !sprite) return {};
+    const char* expected = track ? kScrollbarType : button ? "cc.Button" : "cc.Sprite";
+    if (target < 0 || target >= int(objects.size()) || !isAssignable(objectType(objects[target]), expected))
+        return std::string("需要组件引用：") + expected;
+    const int ownerNode = nodeOfComponent(objects, owner);
+    const int targetNode = nodeOfComponent(objects, target);
+    if (track && (ownerNode < 0 || parentNodeId(objects, targetNode) != ownerNode))
+        return "滚动条必须挂在当前 ScrollView 的直接子节点上";
+    if (!track && !isNodeAncestor(objects, ownerNode, targetNode))
+        return "滑块或箭头按钮必须挂在当前滚动条的子孙节点上";
+    return {};
+}
+
+namespace {
 
 std::string prepareComponents(const EditDocument& document, const ordered_json& objects, int nodeId, const std::string& requested,
                               std::vector<ordered_json>& added, bool copied = false) {
@@ -834,6 +892,16 @@ ComponentPasteResult prepareComponentPaste(const EditDocument& document, int nod
     }
     result.removedObjects = retireInternalObjects(next, retired);
     if (document.isDxProject()) {
+        for (auto& item : result.items) {
+            if (item.targetId < 0 || (item.type != kScrollViewType && item.type != kScrollbarType)) continue;
+            auto& object = next[item.targetId];
+            for (auto field = object.begin(); field != object.end(); ++field) {
+                if (!field->is_null() && !dxScrollbarReferenceError(next, item.targetId, field.key(), refId(*field)).empty()) {
+                    *field = nullptr;
+                    ++item.clearedReferences;
+                }
+            }
+        }
         if (std::any_of(result.items.begin(), result.items.end(), [](const auto& item) { return item.targetId >= 0; }))
             keepPrefabNotesLast(next, nodeId);
         const auto activeDrag = std::find_if(result.items.rbegin(), result.items.rend(), [&](const auto& item) {
@@ -1689,6 +1757,12 @@ std::vector<Property> properties(const ordered_json& o, PropertyList list, bool 
         }
         if (p.type == "cc.HorizontalAlign") p.enums = {{"LEFT", 0}, {"CENTER", 1}, {"RIGHT", 2}};
         if (p.type == "cc.VerticalAlign") p.enums = {{"TOP", 0}, {"CENTER", 1}, {"BOTTOM", 2}};
+        if (dxProject && t == "cc.Layout" && (p.name == "horizontalDirection" || p.name == "verticalDirection")) {
+            p.enums["CENTER"] = pr::dxlayout::center;
+            p.tooltip = p.name == "horizontalDirection"
+                ? "居中时从左到右排列。横向起排的网格各行独立居中，纵向起排的网格将所有列一起居中。"
+                : "居中时从上到下排列。纵向起排的网格各列独立居中，横向起排的网格将所有行一起居中。";
+        }
         const auto k = storageKey(o, p);
         for (const auto& s : {k, p.key, p.name, "_" + p.name, "_N$" + p.name}) used.insert(s);
         used.insert(p.aliases.begin(), p.aliases.end());
@@ -1698,6 +1772,7 @@ std::vector<Property> properties(const ordered_json& o, PropertyList list, bool 
     for (auto it = o.begin(); it != o.end(); ++it) {
         if (used.count(it.key()) || isInternalField(it.key())) continue;
         if (t == "cc.Widget" && pr::dxwidget::isSizeAnchorField(it.key())) continue;
+        if (t == "cc.Layout" && pr::dxlayout::isSpacingModeField(it.key())) continue;
         if (t == kSpriteExtType && it.key() == kBackgroundBlurKey) continue;
         if (t == kLabelExtType && isLabelSchemeField(it.key())) continue;
         if ((t == kLabelType || t == kLabelExtType) && isLabelOverflowOption(it.key())) continue;
@@ -1715,6 +1790,20 @@ std::vector<Property> properties(const ordered_json& o, PropertyList list, bool 
         out.push_back(std::move(p));
     }
     applyDisplayOrder(t, out, list);
+    if (dxProject && t == "cc.Layout") {
+        for (const auto axis : {'X', 'Y'}) {
+            const auto gap = std::string("spacing") + axis;
+            const auto after = std::find_if(out.begin(), out.end(), [&](const Property& p) { return p.name == gap; });
+            out.insert(after == out.end() ? after : std::next(after), fromJson({
+                {"name", std::string("spacingMode") + axis},
+                {"key", axis == 'X' ? pr::dxlayout::spacingModeX : pr::dxlayout::spacingModeY},
+                {"label", std::string("Spacing Mode ") + axis}, {"type", "SpacingMode"},
+                {"default", pr::dxlayout::fixed},
+                {"enum", {{"FIXED", pr::dxlayout::fixed}, {"SPACE_AROUND", pr::dxlayout::spaceAround}}},
+                {"tooltip", "固定使用设定间距。平均分布保留设定间距，再均分剩余空间，排列两端各留半份。"}
+            }));
+        }
+    }
     if (dxProject && t == "cc.Widget") {
         const auto& sizeFields = widgetSizeProperties();
         out.insert(out.end(), sizeFields.begin(), sizeFields.end());
@@ -1748,6 +1837,19 @@ std::vector<Property> properties(const ordered_json& o, PropertyList list, bool 
         if (list == PropertyList::All)
             out.push_back(fromJson({{"name", kLabelUseNodeColor}, {"type", "Boolean"}, {"default", false}}));
     }
+    if (dxProject && (t == kScrollViewType || t == kScrollbarType)) {
+        const auto& fields = dxScrollbarProperties(t);
+        for (const auto& field : fields) {
+            out.erase(std::remove_if(out.begin(), out.end(), [&](const Property& property) {
+                return property.name == field.name || property.key == field.key ||
+                    property.key == "_" + field.name || property.key == "_N$" + field.name;
+            }), out.end());
+        }
+        const auto previous = std::find_if(out.begin(), out.end(), [&](const Property& property) {
+            return property.name == (t == kScrollViewType ? "bounceDuration" : "handle");
+        });
+        out.insert(previous == out.end() ? previous : std::next(previous), fields.begin(), fields.end());
+    }
     if (t == "cc.Button") dxbutton::addProperties(out, dxProject);
     if (t == "cc.Toggle") dxtoggle::addProperties(out, dxProject, list == PropertyList::All);
     if (dxProject && t == "cc.ButtonExt") dxtoggle::addLegacyProperties(out, list == PropertyList::All);
@@ -1771,6 +1873,7 @@ Property propertyFor(const ordered_json& o, const std::string& key, bool dxProje
     p.readOnly = (!dxProject && (dxcomponent::displayName(type) || (type == "cc.Button" && dxbutton::ownsField(key)) ||
                  (type == "cc.Toggle" && dxtoggle::ownsField(key)) ||
                  (type == "cc.Widget" && pr::dxwidget::isSizeAnchorField(key)) ||
+                 (type == "cc.Layout" && pr::dxlayout::isSpacingModeField(key)) ||
                  (dxbutton::hasHoverAnimation(type) && dxbutton::hoverAnimationField(key)))) ||
                  (isInternalField(key) && key != "_name" && key != "_enabled") ||
                  (!dxProject && key == kBackgroundBlurKey && type == kSpriteExtType) ||
@@ -2107,6 +2210,9 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
     }
     const auto before = propertyValue(o, property);
     const auto type = objectType(o);
+    const bool dxScrollbar = (type == kScrollViewType || type == kScrollbarType) && isDxProject();
+    const bool dxScrollbarField = dxScrollbar && std::any_of(dxScrollbarProperties(type).begin(),
+        dxScrollbarProperties(type).end(), [&](const Property& field) { return field.name == property.name; });
     const bool turnOnDragMode = v == true &&
         ((type == dxcomponent::buttonDrag && property.name == "_enabled") ||
          (type == "cc.ButtonExt" && property.name == "freedrag")) && isDxProject();
@@ -2115,7 +2221,11 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
     const bool completeLabelString = labelString &&
         (!o.contains("_string") || o["_string"] != v || !o.contains("_N$string") || o["_N$string"] != v);
     if (before == v && !completeLabelString && dragPeer < 0) return "";
-    const std::string k = storageKey(o, property);
+    const std::string k = dxScrollbarField ? property.key : storageKey(o, property);
+    if (dxScrollbar && !v.is_null()) {
+        const auto error = dxScrollbarReferenceError(doc.arr, id, property.name, refId(v));
+        if (!error.empty()) return error;
+    }
     if (!widgetSizeTarget) {
         if (before.is_boolean() && !v.is_boolean()) return "需要布尔值";
         if (before.is_string() && !v.is_string()) return "需要字符串";
@@ -2285,7 +2395,8 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
         o[k] = v;
         if (k == "_active") activeChanges.insert(id);
         for (const auto& alias : std::vector<std::string>{property.key, property.name, "_" + property.name, "_N$" + property.name})
-            if (o.contains(alias) && alias != k && (o[alias].type() == v.type() || (o[alias].is_number() && v.is_number()))) o[alias] = v;
+            if (o.contains(alias) && alias != k && (dxScrollbarField || o[alias].type() == v.type() ||
+                (o[alias].is_number() && v.is_number()))) o[alias] = v;
         for (const auto& alias : property.aliases) if (o.contains(alias)) o[alias] = v;
         if ((objectType(o) == "cc.Label" || objectType(o) == "cc.RichText") && property.name == "font")
             o["_isSystemFontUsed"] = v.is_null();

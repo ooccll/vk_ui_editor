@@ -65,6 +65,9 @@ print("[list] freetype c=%d" % len(ft))
 worker = io.open("tools/ccreator_export.js", encoding="utf-8").read()
 io.open("gui_imgui/build/ccreator_worker_data.h", "w", encoding="utf-8", newline=nl).write(
     '#pragma once\ninline constexpr const char* kCcreatorWorkerSource = R"CCREWORKER(' + worker + ')CCREWORKER";\n')
+font_catalog = io.open("tools/dx_font_catalog.js", encoding="utf-8").read()
+io.open("gui_imgui/build/dx_font_catalog_data.h", "w", encoding="utf-8", newline=nl).write(
+    '#pragma once\ninline constexpr const char* kDxFontCatalogSource = R"DXFONTCATALOG(' + font_catalog + ')DXFONTCATALOG";\n')
 audit = io.open("tools/dx_resource_audit.py", encoding="utf-8").read()
 io.open("gui_imgui/build/dx_audit_data.h", "w", encoding="utf-8", newline=nl).write(
     '#pragma once\ninline constexpr const char* kDxAuditSource = R"DXAUDIT(' + audit + ')DXAUDIT";\n')
@@ -119,6 +122,7 @@ zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 "${CXX_FLAGS[@]}" -
     gui_imgui/editor_menu.cpp \
     gui_imgui/editor_svn.cpp gui_imgui/svn_collect.cpp gui_imgui/svn_commit.cpp \
     gui_imgui/editor_game_font.cpp \
+    gui_imgui/editor_dx_font_catalog.cpp \
     gui_imgui/editor_options.cpp \
     gui_imgui/editor_overlay.cpp \
     gui_imgui/editor_persistence.cpp \

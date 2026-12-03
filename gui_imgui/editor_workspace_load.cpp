@@ -153,6 +153,7 @@ void prepareLayout(LoadTask& task) {
     st.preview.visualProbeAtlas = std::make_unique<pr::AtlasCache>(*st.preview.visualProbeIndex);
     if (st.hdProject) options.textureDependencies = st.preview.visualProbeAtlas.get();
     options.dxLocale = st.preview.dxLocale;
+    options.dxFontSizeOffset = st.preview.dxFontSizeOffset;
     options.dxLocalizationDependencies = &st.preview.dxLocalizationDependencies;
     options.canvasW = st.canvas.previewCanvasWidth;
     options.canvasH = st.canvas.previewCanvasHeight;
@@ -493,6 +494,7 @@ void WorkspaceLoader::request(Application& app, WorkspaceState& st, bool foregro
     copy.canvas.previewCanvasWidthDraft = st.canvas.previewCanvasWidthDraft;
     copy.canvas.previewCanvasHeightDraft = st.canvas.previewCanvasHeightDraft;
     applyPreviewState(copy, buildPreviewStateJson(st));
+    if (!previewOnly || task->sameDocument) copy.preview.dxFontSizeOffset = st.preview.dxFontSizeOffset;
     copy.preview.centerContentByBounds = st.preview.centerContentByBounds;
     copy.canvas.moveToolEnabled = st.canvas.moveToolEnabled;
     copy.canvas.movePlacementReady = st.canvas.movePlacementReady && samePrefabPath(task->path, st.canvas.movePlacementPath);
@@ -563,6 +565,8 @@ static LoadRetryReason taskRetryReason(Application& app, const WorkspaceState& s
         return {"game-font", "游戏字体设置已变化"};
     if (st.preview.dxLocale != task.prepared->preview.dxLocale)
         return {"preview-locale", "预览语言已变化"};
+    if ((!task.previewOnly || task.sameDocument) && st.preview.dxFontSizeOffset != task.prepared->preview.dxFontSizeOffset)
+        return {"preview-font-size", "预览字号档位已变化"};
     if (!task.previewOnly && (st.search.directoryGeneration != task.directoryGeneration ||
         st.search.indexPath != task.inputIndexPath || workspaceSearchCatalogGeneration() != task.searchGeneration))
         return {"workspace-search", "预制目录或搜索索引已变化"};

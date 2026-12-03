@@ -149,11 +149,41 @@ def test_crud(exe, primary, tips):
     assert not result["dirty"] and binding["__type__"] == "cc.Localization" and binding["key"] == ADDED
 
     actions = maintenance(PRIMARY) + hover_click(34, PREFIX + "row:" + ADDED) + hover_click(41, PREFIX + "delete")
-    actions += hover_click(49, PREFIX + "confirm-delete")
+    actions += [act(48, "wait", ms=100)] + hover_click(51, PREFIX + "confirm-delete")
     deleted, before, after = run(exe, "dx_strings_delete_entry", actions)
     assert_no_prefab_edit(deleted, before, after)
     assert primary.read_bytes() == revised_primary
     assert PREFIX + "row:" + ADDED not in deleted["controls"]
+
+
+def test_project_references(exe, primary):
+    directory = ui.PROJECT / "assets" / "Prefab" / "Reference"
+    directory.mkdir(parents=True)
+    saved = fixture()
+    saved[8]["buttonTipsEnabled"] = False
+    saved[10]["buttonTipsTable"] = PRIMARY
+    saved[10]["buttonTipsKey"] = SHARED
+    external = directory / "Saved.prefab"
+    contents = json.dumps(saved, ensure_ascii=False)
+    external.write_text(contents, encoding="utf-8")
+    original = primary.read_bytes()
+    expected = {
+        PREFIX + "reference:assets/Prefab/Reference/Saved.prefab  /  " + node
+        for node in ("Caption", "Caption/Button", "Caption/Rich", "Caption/Toggle")
+    }
+    start = maintenance(PRIMARY) + hover_click(34, PREFIX + "row:" + SHARED)
+    actions = start + hover_click(41, PREFIX + "delete") + [act(50, "wait", ms=100)]
+    delete, before, after = run(exe, "dx_strings_project_delete_references", actions)
+    assert_no_prefab_edit(delete, before, after)
+    assert {key for key in delete["controls"] if key.startswith(PREFIX + "reference:")} == expected
+
+    actions = start + hover_click(41, PREFIX + "edit")
+    actions += ui.text_edit(48, PREFIX + "key", "NewSharedText", enter=False) + [act(62, "wait", ms=100)]
+    rename, before, after = run(exe, "dx_strings_project_rename_references", actions)
+    assert_no_prefab_edit(rename, before, after)
+    assert {key for key in rename["controls"] if key.startswith(PREFIX + "reference:")} == expected
+    assert primary.read_bytes() == original
+    assert external.read_text(encoding="utf-8") == contents
 
 
 def test_locale(exe, primary, product):
@@ -192,7 +222,7 @@ def test_vk(exe):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
-    parser.add_argument("--stage", choices=("usage", "crud", "locale", "vk"))
+    parser.add_argument("--stage", choices=("usage", "crud", "references", "locale", "vk"))
     args = parser.parse_args()
     with TemporaryDirectory(prefix="dx-localization-") as directory:
         root = Path(directory)
@@ -203,6 +233,8 @@ def main():
             test_usage(exe)
         if args.stage in (None, "crud"):
             test_crud(exe, primary, tips)
+        if args.stage in (None, "references"):
+            test_project_references(exe, primary)
         if args.stage in (None, "locale"):
             test_locale(exe, primary, root / "JX3Native/i18n/en_US/ui")
         if args.stage in (None, "vk"):

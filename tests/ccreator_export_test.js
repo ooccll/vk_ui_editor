@@ -200,6 +200,38 @@ function dxExportRegression() {
     return read(path.join(decoded, name + '.prefab.json'));
   }
 
+  if (fs.readFileSync(schema, 'utf8').includes('fixedHandleLength:bool')) {
+    const name = 'AuthoredScrollBars';
+    const prefab = path.join(assets, 'Samples', name + '.prefab');
+    const data = fixture([{__type__: 'cc.ScrollView', _N$content: ref(4),
+      horizontalScrollBar: ref(8), _N$verticalScrollBar: ref(12)}]);
+    const node = (name, parent, children, components) => ({...fixture()[1], _name: name,
+      _parent: ref(parent), _children: children.map(ref), _components: components.map(ref)});
+    data[1]._children = [ref(4), ref(5), ref(9)];
+    data.push(node('Content', 1, [], []), node('HorizontalTrack', 1, [6, 7], []),
+      node('InteractiveHandle', 5, [], [13]), node('Back', 5, [], [14]),
+      {__type__: 'cc.Scrollbar', node: ref(5), _N$handleButton: ref(13), decrementButton: ref(14),
+        fixedHandleLength: true, _scrollStep: 7, wheelScrollStep: 32},
+      node('VerticalTrack', 1, [10, 11], [12]), node('LegacyHandle', 9, [], [15]), node('Forward', 9, [], [16]),
+      {__type__: 'cc.Scrollbar', node: ref(9), _N$handle: ref(15), incrementButton: ref(16)},
+      {__type__: 'cc.Button', node: ref(6)}, {__type__: 'cc.Button', node: ref(7)},
+      {__type__: 'cc.Sprite', node: ref(10)}, {__type__: 'cc.Button', node: ref(11)});
+    data[5]._components = [ref(8)];
+    write(prefab, data);
+    const before = fs.readFileSync(prefab);
+    const exported = result({prefab});
+    for (const output of [read(exported.json_path), readBinary(exported, name)]) {
+      const horizontal = find(output, 'horizontalScrollBar'), vertical = find(output, 'verticalScrollBar');
+      check(horizontal.handlePath === 'InteractiveHandle' && horizontal.decrementButtonPath === 'Back' &&
+        horizontal.fixedHandleLength === true && horizontal.scrollStep === 7 && horizontal.wheelScrollStep === 32,
+      'DX native export preserves the authored horizontal scrollbar, including storage aliases');
+      check(vertical.handlePath === 'LegacyHandle' && vertical.incrementButtonPath === 'Forward' &&
+        (vertical.fixedHandleLength === false || vertical.fixedHandleLength === 0),
+      'DX native export preserves the vertical scrollbar and legacy Sprite handle');
+    }
+    check(fs.readFileSync(prefab).equals(before), 'DX native export leaves authored scrollbar settings unchanged');
+  }
+
   if (fs.existsSync(path.join(dxProject, core, 'parser/DragBindings.js'))) {
     const dragFile = path.join(assets, 'Samples', 'TargetDrag.prefab');
     const dragData = fixture([{__type__: 'cc.LuaBind', scriptPath: 'Lua/Test.lua', variables: [], variablesTable: [], constVariables: []}]);

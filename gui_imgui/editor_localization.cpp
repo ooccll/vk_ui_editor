@@ -2,6 +2,7 @@
 #include "dx_button_tips.h"
 #include "editor_ai_controller.h"
 #include "editor_context.h"
+#include "editor_search.h"
 #include "editor_test_driver.h"
 #include "editor_workspace.h"
 
@@ -48,6 +49,7 @@ void openPanel(WorkspaceState& st) {
     const auto context = documentContextPath(st);
     const auto paths = pr::detectProjectPaths(context.empty() ? st.prefabRoot : context);
     panel.root = u8path(paths.productUiRoot);
+    if (paths.isHd) panel.prefabRoot = paths.prefabRoot;
     panel.tables = pr::dxStringTables(panel.root, panel.status);
     if (panel.tables.empty()) {
         if (panel.status.empty()) panel.status = "未找到字符串表";
@@ -75,6 +77,94 @@ Usage currentUsage(const WorkspaceState& st) {
         ++used[{table, localization ? key : inspector::dxbutton::trim(key)}];
     }
     return used;
+}
+
+bool usesStoredString(const ordered_json& objects, int node, const std::string& table, const std::string& key) {
+    bool foundLocalization = false;
+    for (int id : compIds(objects, node)) {
+        const auto& component = objects[id];
+        const auto type = inspector::objectType(component);
+        if (!foundLocalization && type == inspector::dxbutton::localizationType &&
+            pr::member(component, "_enabled") != false) {
+            foundLocalization = true;
+            if (pr::member(component, "tablePath") == table && pr::member(component, "key") == key) return true;
+        } else if (type == "cc.Button" || type == "cc.Toggle") {
+            using inspector::dxbutton::trim;
+            if (trim(pr::strOr(pr::member(component, "buttonTipsTable"), "")) == table &&
+                trim(pr::strOr(pr::member(component, "buttonTipsKey"), "")) == key) return true;
+        }
+    }
+    return false;
+}
+
+Panel::ProjectReferences scanProjectReferences(const std::string& root, const std::string& table,
+                                               const std::string& key) {
+    Panel::ProjectReferences result;
+    std::error_code filesystemError;
+    if (root.empty() || (!fs::exists(u8path(root), filesystemError) && !filesystemError)) return result;
+    std::vector<ResultRow> rows;
+    if (!scanDirectoryRows(root, rows, result.error)) return result;
+    for (const auto& row : rows) {
+        try {
+            PrefabDoc prefab;
+            if (auto error = prefab.load(u8path(row.path)); !error.empty()) throw std::runtime_error(error);
+            for (int node = 0; node < int(prefab.arr.size()); ++node) {
+                if (isNode(prefab.arr[node]) && usesStoredString(prefab.arr, node, table, key)) {
+                    result.nodes.push_back("assets/Prefab/" + toSlashPath(row.relPath) + "  /  " + nodePath(prefab.arr, node));
+                }
+            }
+        } catch (const std::exception&) {
+            if (++result.unreadable == 1) result.error = "无法检查 " + toSlashPath(row.relPath);
+        }
+    }
+    std::sort(result.nodes.begin(), result.nodes.end());
+    return result;
+}
+
+bool drawProjectReferences(Application& app, WorkspaceState& st) {
+    auto& panel = st.dxLocalization;
+    if (!panel.references && !panel.referenceScan.valid()) {
+        auto scan = std::make_shared<std::packaged_task<Panel::ProjectReferences()>>(
+            [root = panel.prefabRoot, table = panel.table, key = panel.selected] {
+                return scanProjectReferences(root, table, key);
+            });
+        panel.referenceScan = scan->get_future();
+        app.jobs.launch([scan] { (*scan)(); });
+    }
+    if (panel.referenceScan.valid()) {
+        if (panel.referenceScan.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+            ImGui::TextUnformatted("正在检查工程内已保存预制的引用…");
+            return false;
+        }
+        try {
+            panel.references.emplace(panel.referenceScan.get());
+        } catch (const std::exception& error) {
+            panel.references.emplace();
+            panel.references->error = error.what();
+        }
+    }
+    const auto& result = *panel.references;
+    if (!result.error.empty()) {
+        if (result.unreadable) ImGui::TextWrapped("有 %zu 个预制无法检查。%s", result.unreadable, result.error.c_str());
+        else ImGui::TextWrapped("%s", result.error.c_str());
+    }
+    if (!result.nodes.empty()) {
+        ImGui::TextWrapped("已保存预制中有 %zu 个节点引用原 ID。继续后需要重新绑定。", result.nodes.size());
+        const float height = ImGui::GetTextLineHeightWithSpacing() * std::min<std::size_t>(result.nodes.size(), 7);
+        if (ImGui::BeginChild("##dx-string-references", ImVec2(0, height + 10 * app.theme.scale),
+                              ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar)) {
+            ImGuiListClipper clipper;
+            clipper.Begin(int(result.nodes.size()));
+            while (clipper.Step()) for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+                ImGui::TextUnformatted(result.nodes[i].c_str());
+                recordUiControl(st, "dx-strings-reference:" + result.nodes[i]);
+            }
+        }
+        ImGui::EndChild();
+    } else if (result.error.empty()) {
+        ImGui::TextUnformatted("工程内的已保存预制没有引用原 ID。");
+    }
+    return true;
 }
 
 std::string bindSelected(WorkspaceState& st) {
@@ -191,6 +281,8 @@ int resizeInput(ImGuiInputTextCallbackData* data) {
 
 void beginEdit(Panel& panel, Panel::Edit edit) {
     panel.edit = edit;
+    panel.references.reset();
+    panel.referenceScan = {};
     panel.status.clear();
     const auto key = edit == Panel::Edit::Add ? std::string{} : panel.selected;
     fill(panel.key, key);
@@ -215,17 +307,21 @@ void drawEdit(Application& app, WorkspaceState& st, const Usage& used) {
                                   ImGuiInputTextFlags_CallbackResize, resizeInput, &panel.text);
         recordUiControl(st, "dx-strings-text");
     }
-    if (panel.locale.empty() && (deleting || (panel.edit == Panel::Edit::Update && panel.key.data() != panel.selected))) {
+    const auto key = deleting ? std::string{} : inspector::dxbutton::trim(panel.key.data());
+    const bool checkReferences = panel.locale.empty() &&
+        (deleting || (panel.edit == Panel::Edit::Update && key != panel.selected));
+    bool referencesReady = true;
+    if (checkReferences) {
         const auto ref = used.find({panel.table, panel.selected});
         if (ref != used.end()) ImGui::TextWrapped("当前预制有 %zu 处使用原 ID。", ref->second);
-        ImGui::TextWrapped("引用原 ID 的预制需要重新绑定。");
+        referencesReady = drawProjectReferences(app, st);
     }
     if (!panel.status.empty()) ImGui::TextWrapped("%s", panel.status.c_str());
+    ImGui::BeginDisabled(!referencesReady);
     if (ImGui::Button(deleting ? "确认删除" : "保存词条")) {
         const auto edit = deleting ? pr::DxStringEdit::Delete :
             panel.edit == Panel::Edit::Add ? pr::DxStringEdit::Add : pr::DxStringEdit::Update;
         const std::string oldKey = panel.edit == Panel::Edit::Add ? "" : panel.selected;
-        const auto key = deleting ? std::string{} : inspector::dxbutton::trim(panel.key.data());
         const auto value = deleting ? std::string{} : std::string(panel.text.data());
         if (auto updated = pr::editDxStringTableSource(*panel.source, edit, oldKey, key, value, panel.status)) {
             panel.source = std::move(updated);
@@ -238,6 +334,7 @@ void drawEdit(Application& app, WorkspaceState& st, const Usage& used) {
         }
     }
     recordUiControl(st, deleting ? "dx-strings-confirm-delete" : "dx-strings-apply");
+    ImGui::EndDisabled();
     ImGui::SameLine();
     if (ImGui::Button("取消")) {
         panel.edit = Panel::Edit::None;

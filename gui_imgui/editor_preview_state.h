@@ -103,6 +103,7 @@ struct PreviewState {
     pr::RenderOptions previewRenderOptions;
     pr::Image lastImage;                // 最近一次渲染结果（保存 PNG 用）
     std::string dxLocale;
+    int dxFontSizeOffset = 0;
     std::vector<pr::DxLocalizationDependency> dxLocalizationDependencies;
     ULONGLONG dxLocalizationCheckAfter = 0;
     bool injectLua = false;     // chk_lua（Lua 动态Widget）

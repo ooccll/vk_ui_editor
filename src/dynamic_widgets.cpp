@@ -268,7 +268,7 @@ void injectDynamicWidgetsRecursive(Node* root, PrefabTree& holder, const std::st
     ctx.holder = &holder;
     injectRecursive(root, ctx);
     const ScopedPreviewLayoutVisibility visibility(holder, opt.hiddenPreviewNodes, opt.forcedVisiblePreviewNodes);
-    refreshDynamicHostLayouts(root, ctx.scrollContents);
+    refreshDynamicHostLayouts(root, ctx.scrollContents, ctx.paths.isHd);
 }
 
 ordered_json collectDynamicWidgetRecords(Node* root) {

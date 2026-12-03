@@ -176,6 +176,8 @@ struct DxTextPreview {
     void apply(Node* node);
     void applyLabelScheme(Node& node);
     bool applyFontScheme(Node& node, const Comp& owner, int schemeId, const DxTextCatalog& catalog);
+    void applyInteractionScheme(PrefabTree& tree, const Comp& owner, const char* field);
+    void applyButtonSchemes(PrefabTree& tree);
     void applyToggleScheme(PrefabTree& tree, const DxToggleVisual& visual);
     void applyLocalization(Node& node);
 };
@@ -223,6 +225,7 @@ bool DxTextPreview::applyFontScheme(Node& node, const Comp& owner, int schemeId,
     std::string error;
     DxFontSchemeOptions fontOptions;
     fontOptions.locale = options.dxLocale;
+    fontOptions.fontOffset = options.dxFontSizeOffset;
     auto style = catalog.resolveScheme(schemeId, fontOptions, error);
     if (!style) {
         report(node, owner, "label-font-scheme", error);
@@ -250,31 +253,45 @@ bool DxTextPreview::applyFontScheme(Node& node, const Comp& owner, int schemeId,
     return true;
 }
 
-void DxTextPreview::applyToggleScheme(PrefabTree& tree, const DxToggleVisual& visual) {
-    const auto* owner = visual.toggle;
-    if (member(owner->json(), "labelTransTarget").is_null()) {
-        if (const auto* legacy = visual.owner->getComponent("cc.ButtonExt")) owner = legacy;
-    }
-    const auto& data = owner->json();
+void DxTextPreview::applyInteractionScheme(PrefabTree& tree, const Comp& owner, const char* field) {
+    const auto& data = owner.json();
     auto* label = referencedNode(tree, member(data, "labelTransTarget"));
     if (!label || !label->label()) return;
-    const char* const fields[] = {"normalFontSchemeId", "hoverFontSchemeId", "pressedFontSchemeId", "disabledFontSchemeId"};
-    const auto phase = static_cast<size_t>(visual.state.interaction);
-    const auto* field = visual.state.checked && visual.state.interaction != DxToggleInteraction::Disabled
-        ? "checkedNormalFontSchemeId" : fields[phase];
     const auto readScheme = [&](const char* name) {
         const auto& id = member(data, name);
         return id.is_number_integer() && id >= 0 && id <= std::numeric_limits<int>::max() ? id.get<int>() : -1;
     };
     int schemeId = readScheme(field);
-    if (schemeId < 0) schemeId = readScheme(fields[0]);
+    if (schemeId < 0) schemeId = readScheme("normalFontSchemeId");
     if (schemeId < 0) return;
     const auto* catalog = getCatalog();
     if (!catalog) {
-        report(*label, *owner, "label-font-scheme", catalogError);
-    } else if (applyFontScheme(*label, *owner, schemeId, *catalog)) {
+        report(*label, owner, "label-font-scheme", catalogError);
+    } else if (applyFontScheme(*label, owner, schemeId, *catalog)) {
         label->labelSchemeColor = label->labelFontScheme->color;
     }
+}
+
+void DxTextPreview::applyButtonSchemes(PrefabTree& tree) {
+    for (const auto& node : tree.storage) {
+        const auto* button = node->getEnabledComponent("cc.Button");
+        if (!button || node->getEnabledComponent("cc.Toggle")) continue;
+        const auto& interactable = firstNonNull(button->json(), "_N$interactable", "interactable");
+        const bool disabled = !interactable.is_null() && !truthy(interactable);
+        applyInteractionScheme(tree, *button, disabled ? "disabledFontSchemeId" : "normalFontSchemeId");
+    }
+}
+
+void DxTextPreview::applyToggleScheme(PrefabTree& tree, const DxToggleVisual& visual) {
+    const auto* owner = visual.toggle;
+    if (member(owner->json(), "labelTransTarget").is_null()) {
+        if (const auto* legacy = visual.owner->getComponent("cc.ButtonExt")) owner = legacy;
+    }
+    const char* const fields[] = {"normalFontSchemeId", "hoverFontSchemeId", "pressedFontSchemeId", "disabledFontSchemeId"};
+    const auto phase = static_cast<size_t>(visual.state.interaction);
+    const auto* field = visual.state.checked && visual.state.interaction != DxToggleInteraction::Disabled
+        ? "checkedNormalFontSchemeId" : fields[phase];
+    applyInteractionScheme(tree, *owner, field);
 }
 
 void DxTextPreview::applyLocalization(Node& node) {
@@ -431,6 +448,7 @@ void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
     if (dxProject) {
         DxTextPreview preview{index, opt, refresh, u8path(index.paths().productUiRoot)};
         preview.apply(root);
+        preview.applyButtonSchemes(tree);
         for (const auto& toggle : toggles) preview.applyToggleScheme(tree, toggle);
     }
 

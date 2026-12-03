@@ -240,6 +240,11 @@ function createOfflineDb(project, resources, defaults, cache = '') {
     r.prepared = true;
     return r.imported;
   }
+  const dxScrollbarKeys = {
+    'cc.ScrollView': ['_N$content', '_N$horizontalScrollBar', '_N$verticalScrollBar'],
+    'cc.Scrollbar': ['_N$handle', 'handleButton', 'fixedHandleLength', 'wheelScrollStep',
+      'decrementButton', 'incrementButton', 'scrollStep']
+  };
   function normalize(filename) {
     // The root prefab is opened by path, so it may never pass through uuidToFspath.
     if (byPath.has(path.resolve(filename).toLowerCase())) sourceRecord(filename);
@@ -286,6 +291,15 @@ function createOfflineDb(project, resources, defaults, cache = '') {
           if (Object.hasOwn(o, stored)) o[key] = o[stored];
           else if (Object.hasOwn(o, key)) o[stored] = o[key];
         }
+      }
+      if (isDx && Object.hasOwn(dxScrollbarKeys, o.__type__)) {
+        for (const stored of dxScrollbarKeys[o.__type__]) {
+          if (Object.hasOwn(o, stored)) continue;
+          const key = stored.startsWith('_N$') ? stored.slice(3) : stored;
+          const alias = ['_' + key, '_N$' + key, key].find(name => Object.hasOwn(o, name));
+          if (alias) o[stored] = o[alias];
+        }
+        if (o.__type__ === 'cc.ScrollView' && Object.hasOwn(o, '_N$content')) o.content = o._N$content;
       }
       const defs = defaultMap.get(o.__type__);
       if (defs) for (const [key, value] of Object.entries(defs)) if (!Object.hasOwn(o, key)) o[key] = copy(value);

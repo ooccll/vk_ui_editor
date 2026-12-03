@@ -320,6 +320,10 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
                 recordUiControl(st, "dx-ui-resource-audit");
                 scanFilterRequested = ImGui::MenuItem("资源扫描过滤");
                 recordUiControl(st, "dx-resource-scan-filter");
+                if (ImGui::MenuItem("字体方案")) requestDxFontCatalog(app, st, false);
+                recordUiControl(st, "dx-font-schemes");
+                if (ImGui::MenuItem("公共颜色库")) requestDxFontCatalog(app, st, true);
+                recordUiControl(st, "dx-font-colors");
                 ImGui::EndMenu();
             }
         } else atlas::menu([&](const char* name) { recordUiControl(st, name); }, atlasProjectRoot(st));

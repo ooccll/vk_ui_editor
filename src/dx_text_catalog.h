@@ -84,6 +84,6 @@ bool readDxTextCatalog(const std::filesystem::path& productUiRoot, DxTextCatalog
 
 // Shares an immutable snapshot across the inspector and preview workers.
 std::shared_ptr<const DxTextCatalog> dxTextCatalogFor(const std::filesystem::path& productUiRoot,
-                                                     std::string& error);
+                                                     std::string& error, bool forceRefresh = false);
 
 } // namespace pr

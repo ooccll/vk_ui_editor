@@ -63,6 +63,7 @@ struct Application {
     AiUiState ai;
     BackgroundJobs jobs;
     ResourceAuditState resourceAudit;
+    DxFontCatalogPanel dxFontCatalog;
     struct {
         pr::ProjectPaths paths;
         pr::DxResourceScanStatus status;

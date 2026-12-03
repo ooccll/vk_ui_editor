@@ -330,7 +330,7 @@ bool readDxTextCatalog(const fs::path& productUiRoot, DxTextCatalog& out, std::s
     return true;
 }
 
-std::shared_ptr<const DxTextCatalog> dxTextCatalogFor(const fs::path& productUiRoot, std::string& error) {
+std::shared_ptr<const DxTextCatalog> dxTextCatalogFor(const fs::path& productUiRoot, std::string& error, bool forceRefresh) {
     if (productUiRoot.empty()) {
         error = "未找到 DX 资源目录";
         return {};
@@ -349,7 +349,7 @@ std::shared_ptr<const DxTextCatalog> dxTextCatalogFor(const fs::path& productUiR
     std::lock_guard<std::mutex> lock(mutex);
     auto& entry = products[productUiRoot.lexically_normal()];
     const auto now = Clock::now();
-    if (now >= entry.checkAfter) {
+    if (forceRefresh || now >= entry.checkAfter) {
         entry.checkAfter = now + std::chrono::seconds(1);
         try {
             std::map<fs::path, Revision> revisions;
@@ -364,7 +364,7 @@ std::shared_ptr<const DxTextCatalog> dxTextCatalogFor(const fs::path& productUiR
             std::error_code statusError;
             const auto fontStamp = fs::last_write_time(productUiRoot / "Fonts", statusError);
             if (!statusError) revisions.emplace("Fonts", Revision{fontStamp, 0});
-            if (entry.revisions != revisions) {
+            if (forceRefresh || entry.revisions != revisions) {
                 auto catalog = std::make_shared<DxTextCatalog>();
                 entry.catalog = readDxTextCatalog(productUiRoot, *catalog, entry.error) ? catalog : nullptr;
                 entry.revisions = std::move(revisions);

@@ -51,6 +51,7 @@ struct PipelineOptions {
     std::vector<Diagnostic>* diagnostics = nullptr;
     PreviewFontOverride previewFont;
     std::string dxLocale;  // Empty selects the DX source language.
+    int dxFontSizeOffset = 0;
     // Optional snapshots for detecting external edits after this layout pass.
     std::vector<DxLocalizationDependency>* dxLocalizationDependencies = nullptr;
     AtlasCache* textureDependencies = nullptr;

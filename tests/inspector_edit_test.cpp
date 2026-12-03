@@ -702,6 +702,70 @@ static void persistentUuidChecks() {
           "branch activation regenerates empty identifiers and preserves existing identifiers");
 }
 
+void dxScrollbarChecks(const fs::path& folder) {
+    const auto project = folder / "project_hd";
+    EditDocument doc;
+    doc.createEmpty(project);
+    const int root = rootId(doc.doc.arr);
+    const int track = doc.createNode(root).nodeId;
+    const int slider = doc.createNode(track).nodeId;
+    const int arrow = doc.createNode(track).nodeId;
+    const int outside = doc.createNode(root).nodeId;
+    int scroll = -1, bar = -1, handle = -1, arrowButton = -1, unrelatedButton = -1;
+    check(doc.addComponent(root, "cc.ScrollView", &scroll).empty() &&
+        doc.addComponent(track, "cc.Scrollbar", &bar).empty() &&
+        doc.addComponent(slider, "cc.Button", &handle).empty() &&
+        doc.addComponent(arrow, "cc.Button", &arrowButton).empty() &&
+        doc.addComponent(outside, "cc.Button", &unrelatedButton).empty(), "create DX scrollbar and controls");
+    const auto visible = [&](int id, const char* field, const char* type) {
+        const auto properties = doc.listProperties(id, inspector::PropertyList::Inspector);
+        return std::any_of(properties.begin(), properties.end(), [&](const auto& property) {
+            return property.name == field && property.type == type;
+        });
+    };
+    check(doc.set(scroll, "/horizontal", false).empty() &&
+        visible(scroll, "horizontalScrollBar", "cc.Scrollbar") && visible(scroll, "verticalScrollBar", "cc.Scrollbar"),
+        "both binding slots are visible in the DX generic ScrollView inspector");
+    check(visible(bar, "handleButton", "cc.Button") && visible(bar, "decrementButton", "cc.Button") &&
+        visible(bar, "incrementButton", "cc.Button") && visible(bar, "fixedHandleLength", "Boolean") &&
+        visible(bar, "scrollStep", "Number") && visible(bar, "wheelScrollStep", "Number"),
+        "DX Scrollbar exposes the six authored fields with their Creator types");
+    check(doc.doc.arr[bar]["handleButton"].is_null() && doc.doc.arr[bar]["decrementButton"].is_null() &&
+        doc.doc.arr[bar]["incrementButton"].is_null() && doc.doc.arr[bar]["fixedHandleLength"] == false &&
+        doc.doc.arr[bar]["scrollStep"] == 0 && doc.doc.arr[bar]["wheelScrollStep"] == 0,
+        "DX Scrollbar serializes Creator defaults for new components");
+    check(!doc.set(scroll, "/verticalScrollBar", mkRef(handle)).empty() &&
+        !doc.set(bar, "/handleButton", mkRef(unrelatedButton)).empty() &&
+        !doc.set(bar, "/handleButton", 42).empty(), "invalid component types, scopes and value shapes are rejected");
+    check(doc.set(scroll, "/verticalScrollBar", mkRef(bar)).empty() &&
+        doc.set(bar, "/handleButton", mkRef(handle)).empty() &&
+        doc.set(bar, "/decrementButton", mkRef(arrowButton)).empty() &&
+        doc.set(bar, "/fixedHandleLength", true).empty() && doc.set(bar, "/scrollStep", 4.5).empty() &&
+        doc.set(bar, "/wheelScrollStep", 18).empty(), "edit and bind DX scrollbar properties");
+    check(doc.undo() && doc.value(bar, "/wheelScrollStep") == 0 && doc.redo() &&
+        doc.value(bar, "/wheelScrollStep") == 18, "DX scrollbar edits support undo and redo");
+    inspector::ComponentSnapshot component;
+    check(doc.copyComponent(track, bar, component).empty(), "copy authored scrollbar component");
+    const auto pasted = doc.pasteComponents(outside, {component});
+    check(pasted.error.empty() && pasted.items.size() == 1 && pasted.items.front().targetId >= 0 &&
+        pasted.items.front().clearedReferences == 2 && doc.value(pasted.items.front().targetId, "/scrollStep") == 4.5,
+        "paste preserves scrollbar settings and clears out-of-scope references");
+    inspector::NodeSnapshot subtree;
+    check(doc.copyNode(track, subtree).empty(), "copy scrollbar subtree with its controls");
+    const auto copied = doc.pasteNodes(root, {subtree});
+    check(copied.error.empty() && copied.roots.size() == 1, "paste the scrollbar subtree");
+    const int copiedTrack = copied.roots.front();
+    const int copiedBar = compIds(doc.doc.arr, copiedTrack).front();
+    check(parentNodeId(doc.doc.arr, nodeOfComponent(doc.doc.arr, refId(doc.value(copiedBar, "/handleButton")))) == copiedTrack,
+        "subtree paste remaps the handle to the copied scrollbar track");
+    const auto filename = project / "ScrollBarEdit.prefab";
+    check(doc.saveAs(filename, true).empty() && doc.load(filename).empty() &&
+        doc.doc.arr[scroll]["_N$verticalScrollBar"] == mkRef(bar) &&
+        doc.doc.arr[bar]["handleButton"] == mkRef(handle) && doc.doc.arr[bar]["decrementButton"] == mkRef(arrowButton) &&
+        doc.doc.arr[bar]["fixedHandleLength"] == true && doc.doc.arr[bar]["scrollStep"] == 4.5,
+        "save and reload both new and legacy scrollbar properties without rewriting reference types");
+}
+
 int main() {
     try {
         persistentUuidChecks();
@@ -712,6 +776,7 @@ int main() {
         widgetSizeFollowChecks(folder);
         buttonTargetDragChecks(folder);
         editorPrefabNoteChecks(folder);
+        dxScrollbarChecks(folder);
         canvasCreationChecks(folder);
         labelSerializationChecks(folder);
         materialInitializationChecks(folder);
