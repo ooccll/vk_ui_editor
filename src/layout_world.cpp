@@ -577,6 +577,7 @@ bool needsDxWidgetOrder(Node* node, bool includeSizeAnchors = true) {
 struct LayoutAccess {
     unsigned containerRead = 0, containerWrite = 0, childRead = 0, childWrite = 0;
     bool readsDescendants = false;
+    unsigned marginCrossSize = 0, marginCrossPosition = 0;
 };
 
 LayoutAccess layoutAccess(const Comp& layout) {
@@ -597,7 +598,9 @@ LayoutAccess layoutAccess(const Comp& layout) {
     }
     const unsigned containerWrite = container ? (kind == 3 ? kSize & ~containerRead : size) : 0;
     return {containerRead, containerWrite, resizeChildren ? 0 : size,
-            position | (resizeChildren ? size : 0), false};
+            position | (resizeChildren ? size : 0), false,
+            kind == 1 ? kHeight : (kind == 2 ? kWidth : 0),
+            kind == 1 ? kPositionY : (kind == 2 ? kPositionX : 0)};
 }
 
 struct LayoutNode {
@@ -777,22 +780,34 @@ private:
         if (entry.access.containerWrite & fields) depend(id, entry.task(TaskKind::Layout));
         if (node != root_ && node->parent != nullptr) {
             const LayoutNode& parent = nodes_.at(node->parent->idx);
-            if (parent.access.childWrite & fields) depend(id, parent.task(TaskKind::Layout));
+            const auto& access = parent.access;
+            if ((access.childWrite & fields) || ((access.marginCrossPosition & fields) &&
+                layoutOwnsCellCrossPosition(*parent.node, *entry.node, access.marginCrossSize == kHeight))) {
+                depend(id, parent.task(TaskKind::Layout));
+            }
         }
     }
 
     void addLayoutInputs(size_t id, const LayoutNode& entry) {
-        addWriters(id, entry.node, entry.access.containerRead);
-        if (entry.access.childRead == 0) return;
+        const auto& access = entry.access;
+        addWriters(id, entry.node, access.containerRead);
+        if (access.childRead == 0 && access.marginCrossSize == 0) return;
+        unsigned crossSize = 0;
         std::vector<Node*> children = entry.node->children;
         for (size_t i = 0; i < children.size(); ++i) {
             Node* child = children[i];
             if (!child->active) continue;
-            addWriters(id, child, entry.access.childRead);
-            if (entry.access.readsDescendants) {
+            unsigned childRead = access.childRead;
+            if (access.marginCrossSize && layoutOwnsCellCrossPosition(*entry.node, *child, access.marginCrossSize == kHeight)) {
+                crossSize = access.marginCrossSize;
+                childRead |= crossSize;
+            }
+            addWriters(id, child, childRead);
+            if (access.readsDescendants) {
                 children.insert(children.end(), child->children.begin(), child->children.end());
             }
         }
+        addWriters(id, entry.node, crossSize);
     }
 
     void addCrossInputs(size_t id, const LayoutNode& entry, unsigned outputs) {

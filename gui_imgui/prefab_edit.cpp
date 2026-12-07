@@ -4,6 +4,7 @@
 #include "dx_button_tips.h"
 #include "dx_button_polygon.h"
 #include "dx_editor_components.h"
+#include "dx_hover_tips.h"
 #include "dx_layout.h"
 #include "dx_toggle.h"
 #include "dx_widget.h"
@@ -17,6 +18,7 @@
 #include <cmath>
 #include <functional>
 #include <ctime>
+#include <limits>
 #include <set>
 
 namespace inspector {
@@ -113,6 +115,19 @@ void completeLabelStringAliases(ordered_json& objects) {
     for (auto& object : objects) if (needsLabelStringAlias(object))
         object["_N$string"] = object["_string"];
 }
+bool needsHoverTipAlignmentUpdate(const ordered_json& object) {
+    if (pr::member(object, "buttonTipsAlignment") != 0) return false;
+    const auto& type = pr::member(object, "__type__");
+    return type == "cc.Button" || type == "cc.Toggle";
+}
+void completeHoverTipAlignments(ordered_json& objects) {
+    for (auto& object : objects) if (needsHoverTipAlignmentUpdate(object))
+        object["buttonTipsAlignment"] = pr::normalizeDxHoverTipAlignment(0);
+}
+void prepareSaveSnapshot(ordered_json& objects, bool dxProject) {
+    completeLabelStringAliases(objects);
+    if (dxProject) completeHoverTipAlignments(objects);
+}
 const ordered_json& schema() {
     static const auto data = [] {
         auto metadata = ordered_json::parse(kInspectorSchemaJson);
@@ -123,7 +138,8 @@ const ordered_json& schema() {
                 {{"name", "key"}, {"label", "词条 ID"}, {"type", "String"}, {"default", ""}}
             })}
         };
-        for (const auto type : {dxcomponent::buttonDrag, dxcomponent::followAlpha, dxcomponent::loadPrefab})
+        for (const auto type : {dxcomponent::buttonDrag, dxcomponent::followAlpha, dxcomponent::loadPrefab,
+                                pr::dxlayout::cellMarginType})
             metadata[type] = {{"parent", "cc.Component"}, {"disallowMultiple", true}, {"fields", ordered_json::array()}};
         metadata[dxcomponent::buttonDrag]["requireComponent"] = "cc.Button";
         metadata[dxcomponent::buttonDrag]["fields"].push_back({
@@ -134,6 +150,15 @@ const ordered_json& schema() {
             {"name", "prefabPath"}, {"label", "预制路径"}, {"type", "String"}, {"default", ""},
             {"tooltip", "相对于当前工程 assets 的路径，仅用作编辑器标注。"}
         });
+        auto& margins = metadata[pr::dxlayout::cellMarginType]["fields"];
+        const auto addMargin = [&](const char* key, const char* label, const char* tooltip) {
+            margins.push_back({{"name", key + 3}, {"key", key}, {"label", label}, {"tooltip", tooltip},
+                {"type", "Number"}, {"default", 0}, {"min", 0}, {"max", std::numeric_limits<float>::max()}});
+        };
+        addMargin(pr::dxlayout::marginLeft, "Left", "在子节点左侧预留的空间，单位为像素。");
+        addMargin(pr::dxlayout::marginRight, "Right", "在子节点右侧预留的空间，单位为像素。");
+        addMargin(pr::dxlayout::marginTop, "Top", "在子节点上方预留的空间，单位为像素。");
+        addMargin(pr::dxlayout::marginBottom, "Bottom", "在子节点下方预留的空间，单位为像素。");
         return metadata;
     }();
     return data;
@@ -415,10 +440,11 @@ const std::vector<ComponentChoice>& componentCatalog(bool dxProject) {
             return choice.type == "cc.LuaBind";
         });
         out.insert(position, {dxbutton::localizationType, "Localization 多语言", "Lua组件", {{"tablePath", ""}, {"key", ""}}});
-        for (const auto type : {dxcomponent::buttonDrag, dxcomponent::followAlpha, dxcomponent::loadPrefab}) {
+        for (const auto type : {dxcomponent::buttonDrag, dxcomponent::followAlpha, dxcomponent::loadPrefab,
+                                pr::dxlayout::cellMarginType}) {
             auto defaults = ordered_json::object();
             for (const auto& field : schema().at(type).at("fields"))
-                defaults[field.at("name").get<std::string>()] = field.at("default");
+                defaults[field.value("key", field.at("name").get<std::string>())] = field.at("default");
             if (std::string_view(type) == dxcomponent::loadPrefab) defaults["_objFlags"] = 16; // cc.Object.Flags.EditorOnly
             out.push_back({type, dxcomponent::displayName(type), "DX组件", std::move(defaults)});
         }
@@ -1115,7 +1141,7 @@ std::string EditDocument::saveNodeAsPrefab(int nodeId, const fs::path& path, boo
             }
         }
         if (!validateNodeGraph(result, graphError)) return "导出 prefab 图无效：" + graphError;
-        completeLabelStringAliases(result);
+        prepareSaveSnapshot(result, isDxProject());
         std::string error;
         if (!writeFileBin(absolute, dumpPrefab(result), error)) return error;
         return {};
@@ -1673,6 +1699,8 @@ ComponentRemoval EditDocument::removeComponent(int nodeId, int componentId) {
 std::string storageKey(const ordered_json& object, const Property& p) {
     if (!p.key.empty() && p.key[0] == '@') return p.key;
     if (pr::dxwidget::isSizeAnchorField(p.name) && objectType(object) == "cc.Widget") return p.key;
+    if (p.key != p.name && pr::dxlayout::isCellMarginField(p.key) && objectType(object) == pr::dxlayout::cellMarginType)
+        return p.key;
     for (const auto& k : std::vector<std::string>{p.key, "_" + p.name, "_N$" + p.name, p.name})
         if (object.contains(k)) return k;
     for (const auto& k : p.aliases) if (object.contains(k)) return k;
@@ -1685,6 +1713,12 @@ ordered_json propertyValue(const ordered_json& o, const Property& p) {
     if (p.name == kAutoEtc && objectType(o) == kLabelType) return labelAutoEllipsisEnabled(o);
     if (p.name == kAutoTip && objectType(o) == kLabelType)
         return pr::firstNonNull(o, "_autoTip", "_N$autoTip", kAutoTip) == true;
+    if (p.name == "buttonTipsAlignment" && p.enums.is_object() && needsHoverTipAlignmentUpdate(o))
+        return pr::normalizeDxHoverTipAlignment(0);
+    if (p.key != p.name && pr::dxlayout::isCellMarginField(p.key) && objectType(o) == pr::dxlayout::cellMarginType) {
+        const auto& value = pr::firstNonNull(o, p.key.c_str(), p.name.c_str());
+        return value.is_number() ? value : p.fallback;
+    }
     const std::string key = storageKey(o, p);
     const int mask = flagMask(key);
     if (mask) return (o.value(flagsKey(key), 0) & mask) != 0;
@@ -2069,14 +2103,26 @@ std::string EditDocument::load(const fs::path& p) {
     dirtyAll = true;
     return "";
 }
+void EditDocument::completeSavedHoverTipAlignments() {
+    if (std::none_of(doc.arr.begin(), doc.arr.end(), needsHoverTipAlignmentUpdate)) return;
+    completeHoverTipAlignments(doc.arr);
+    // Zero and three denote the same direction. Apply the change to history so undoing
+    // an unrelated edit does not make an equivalent direction look like an unsaved change.
+    for (auto& state : undoHistory_) completeHoverTipAlignments(state.objects);
+    for (auto& state : redoHistory_) completeHoverTipAlignments(state.objects);
+    if (historyDepth_) completeHoverTipAlignments(historyBefore_.objects);
+}
 std::string EditDocument::save() {
     lastHistoryMergeGroup_ = 0;
     if (isUntitled()) return "未命名预制需要先选择保存位置";
-    if (!modified && std::none_of(doc.arr.begin(), doc.arr.end(), needsLabelStringAlias)) return "";
+    const bool dxProject = isDxProject();
+    if (!modified && std::none_of(doc.arr.begin(), doc.arr.end(), [&](const ordered_json& object) {
+        return needsLabelStringAlias(object) || (dxProject && needsHoverTipAlignmentUpdate(object));
+    })) return "";
     ordered_json snapshot;
     auto err = compactSaveSnapshot(doc.arr, snapshot);
     if (!err.empty()) return err;
-    completeLabelStringAliases(snapshot);
+    prepareSaveSnapshot(snapshot, dxProject);
     PrefabDoc output = doc;
     output.arr = std::move(snapshot);
     const auto bytes = output.serialize();
@@ -2085,6 +2131,7 @@ std::string EditDocument::save() {
     if (!readFileBin(doc.path, now, err)) return err;
     if (now != sourceBytes) return "源 prefab 已被外部修改，未覆盖文件；请保留修改并处理冲突";
     if (!writeFileBin(doc.path, bytes, err)) return err;
+    if (dxProject) completeSavedHoverTipAlignments();
     saved = doc.arr; sourceBytes = bytes; modified = false;
     return "";
 }
@@ -2117,12 +2164,14 @@ std::string EditDocument::saveAs(const fs::path& path, bool overwrite) {
     ordered_json snapshot;
     const auto compactError = compactSaveSnapshot(doc.arr, snapshot);
     if (!compactError.empty()) return compactError;
-    completeLabelStringAliases(snapshot);
+    const bool dxProject = isDxProject();
+    prepareSaveSnapshot(snapshot, dxProject);
     PrefabDoc output = doc;
     output.arr = std::move(snapshot);
     const auto bytes = output.serialize();
     std::string error;
     if (!writeFileBin(absolute, bytes, error)) return error;
+    if (dxProject) completeSavedHoverTipAlignments();
     doc.path = absolute; saved = doc.arr; sourceBytes = bytes; modified = false; untitled_ = false;
     return {};
 }

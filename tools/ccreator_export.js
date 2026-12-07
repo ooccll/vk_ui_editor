@@ -77,6 +77,9 @@ function metadataIndexPath(cache, project, resources) {
 function createOfflineDb(project, resources, defaults, cache = '') {
   const assets = path.join(project, 'assets'), records = new Map(), byPath = new Map(), locations = new Map();
   const isDx = path.basename(fs.realpathSync(project)) === 'project_hd';
+  const schema = path.join(project, 'packages', 'creator-luacpp-support', 'CreatorReader.fbs');
+  const modernTipDirections = isDx && fs.existsSync(schema) &&
+    /enum\s+ButtonTipsAlignment\s*:\s*\w+\s*\{\s*AUTO\s*=\s*1\b/.test(fs.readFileSync(schema, 'utf8'));
   const virtualFiles = new Map(), normalized = new Map(), loadedSources = new Map();
   const conflicts = new Map(), usedConflicts = new Map();
   const loadedMetadata = new Map(), metadataFailures = new Map();
@@ -292,6 +295,9 @@ function createOfflineDb(project, resources, defaults, cache = '') {
           else if (Object.hasOwn(o, key)) o[stored] = o[key];
         }
       }
+      // Only zero is unambiguously from the old enum. Other old values overlap the current enum.
+      if (modernTipDirections && o.buttonTipsAlignment === 0 &&
+          (o.__type__ === 'cc.Button' || o.__type__ === 'cc.Toggle')) o.buttonTipsAlignment = 3;
       if (isDx && Object.hasOwn(dxScrollbarKeys, o.__type__)) {
         for (const stored of dxScrollbarKeys[o.__type__]) {
           if (Object.hasOwn(o, stored)) continue;

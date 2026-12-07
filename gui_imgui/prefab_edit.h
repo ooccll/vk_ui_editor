@@ -238,6 +238,7 @@ private:
     int primaryCanvas_ = -1;
     void claimPrimaryCanvas(const std::vector<int>& candidates, bool fitNode);
     void refreshObjectTokens(bool reset = false, bool instantiate = false);
+    void completeSavedHoverTipAlignments();
     void updateDirty(bool hierarchyActivated = false);
     // 把「被修改对象 id」折算成拥有它的节点 id 记入 dirtyNodeIds；无法定位则置 dirtyAll。
     void markDirtyId(int id);

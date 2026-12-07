@@ -784,6 +784,63 @@ void reportCanvasHoverBatch(WorkspaceState& st, CanvasFrame& frame) {
     }
 }
 
+ImVec2 dxHoverTipPosition(const DxButtonHoverTip& tip, ImVec2 sourceMin, ImVec2 sourceMax,
+                         ImVec2 safeMin, ImVec2 safeMax, ImVec2 size, float scale) {
+    using Direction = pr::DxHoverTipAlignment;
+    const float margin = 10.0f * scale;
+    const ImVec2 min(safeMin.x + margin, safeMin.y + margin);
+    const ImVec2 max(std::max(min.x, safeMax.x - margin - size.x),
+                     std::max(min.y, safeMax.y - margin - size.y));
+    const auto clamped = [&](double x, double y) {
+        return ImVec2(float(std::clamp(x, double(min.x), double(max.x))),
+                      float(std::clamp(y, double(min.y), double(max.y))));
+    };
+    if (tip.position == pr::DxHoverTipPosition::Fixed) {
+        const auto overlaps = [&](ImVec2 at) {
+            return at.x < sourceMax.x && at.x + size.x > sourceMin.x &&
+                   at.y < sourceMax.y && at.y + size.y > sourceMin.y;
+        };
+        const auto fixed = clamped(safeMax.x - 52.0f * scale - size.x, safeMax.y - 90.0f * scale - size.y);
+        if (!overlaps(fixed)) return fixed;
+        const ImVec2 alternatives[] = {{fixed.x, sourceMin.y - size.y}, {fixed.x, sourceMax.y},
+            {sourceMin.x - size.x, fixed.y}, {sourceMax.x, fixed.y}};
+        for (const auto& candidate : alternatives) {
+            const auto at = clamped(candidate.x, candidate.y);
+            if (!overlaps(at)) return at;
+        }
+        return fixed;
+    }
+
+    constexpr int axes[][2] = {{-1,-1}, {0,-1}, {1,-1}, {-1,0}, {1,0}, {-1,1}, {0,1}, {1,1}, {0,0}};
+    constexpr Direction autoDirections[] = {Direction::BottomRight, Direction::TopRight, Direction::BottomLeft,
+        Direction::TopLeft, Direction::RightCenter, Direction::LeftCenter, Direction::BottomCenter, Direction::TopCenter};
+    const float gap = 12.0f * scale;
+    const auto coordinate = [&](int axis, float sourceStart, float sourceEnd, float length, float offset) {
+        const double at = axis < 0 ? sourceStart - length - gap : axis > 0 ? sourceEnd + gap
+            : (sourceStart + sourceEnd - length) * 0.5f;
+        return at + double(offset) * scale;
+    };
+    ImVec2 best;
+    double bestOverflow = std::numeric_limits<double>::infinity();
+    const auto testDirection = [&](Direction direction) {
+        const auto& axis = axes[int(direction) - int(Direction::TopLeft)];
+        const double x = coordinate(axis[0], sourceMin.x, sourceMax.x, size.x, tip.offset.x);
+        const double y = coordinate(axis[1], sourceMin.y, sourceMax.y, size.y, tip.offset.y);
+        const double overflow = std::max(double(min.x) - x, 0.0) + std::max(x - max.x, 0.0) +
+            std::max(double(min.y) - y, 0.0) + std::max(y - max.y, 0.0);
+        if (overflow < bestOverflow) {
+            bestOverflow = overflow;
+            best = clamped(x, y);
+        }
+        return overflow == 0;
+    };
+    if (tip.direction != Direction::Auto && testDirection(tip.direction)) return best;
+    for (auto direction : autoDirections) {
+        if (testDirection(direction)) break;
+    }
+    return best;
+}
+
 bool drawCanvasContentTip(Application& app, WorkspaceState& st, const CanvasFrame& frame) {
     if (!st.hdProject || !frame.hovered || frame.inTopRuler || frame.inLeftRuler || frame.inRulerCorner ||
         frame.moveInteraction || frame.guideInteraction || st.canvas.moveDrag || st.canvas.guideDragAxis ||
@@ -795,21 +852,50 @@ bool drawCanvasContentTip(Application& app, WorkspaceState& st, const CanvasFram
     const auto* fullText = hoverTip ? &hoverTip->text :
         labelFullTextTipAt(st, hit.itemIndex, st.automation.lastHoverDocX, st.automation.lastHoverDocY);
     if (!fullText) return false;
-    if (hoverTip && hoverTip->anchor) {
-        const auto& p = *hoverTip->anchor;
-        ImGui::SetNextWindowPos(ImVec2(frame.imgOrg.x + p.x * st.canvas.zoom, frame.imgOrg.y + p.y * st.canvas.zoom),
-                                ImGuiCond_Always, hoverTip->pivot);
+    const auto* end = fullText->data() + fullText->size();
+    float wrapWidth = 360.0f * app.theme.scale;
+    if (hoverTip) {
+        const auto toScreen = [&](ImVec2 p) {
+            return ImVec2(frame.imgOrg.x + p.x * st.canvas.zoom, frame.imgOrg.y + p.y * st.canvas.zoom);
+        };
+        const auto canvasEnd = toScreen(ImVec2(float(st.preview.imgW), float(st.preview.imgH)));
+        ImVec2 safeMin(std::max(frame.viewPos.x, frame.imgOrg.x), std::max(frame.viewPos.y, frame.imgOrg.y));
+        ImVec2 safeMax(std::min(frame.viewMax.x, canvasEnd.x), std::min(frame.viewMax.y, canvasEnd.y));
+        if (safeMin.x >= safeMax.x || safeMin.y >= safeMax.y) {
+            safeMin = frame.viewPos;
+            safeMax = frame.viewMax;
+        }
+        const auto padding = ImGui::GetStyle().WindowPadding;
+        const float scale = float(st.preview.previewRenderOptions.scale) * st.canvas.zoom;
+        const ImVec2 available(std::max(1.0f, safeMax.x - safeMin.x - 20.0f * scale),
+                               std::max(1.0f, safeMax.y - safeMin.y - 20.0f * scale));
+        wrapWidth = std::clamp(available.x - 2.0f * padding.x, 1.0f, 400.0f * app.theme.scale);
+        const auto textSize = ImGui::CalcTextSize(fullText->data(), end, false, wrapWidth);
+        const ImVec2 size(std::min(available.x, textSize.x + 2.0f * padding.x),
+                          std::min(available.y, textSize.y + 2.0f * padding.y));
+        const bool followMouse = hoverTip->position == pr::DxHoverTipPosition::FollowMouse;
+        const auto sourceMin = followMouse ? frame.mouse : toScreen(hoverTip->sourceMin);
+        const auto sourceMax = followMouse ? frame.mouse : toScreen(hoverTip->sourceMax);
+#ifdef EDITOR_ENABLE_GUI_TESTS
+        st.automation.testControls["button-hover-tip-source"] = ImVec4(sourceMin.x, sourceMin.y, sourceMax.x, sourceMax.y);
+#endif
+        ImGui::SetNextWindowPos(dxHoverTipPosition(*hoverTip, sourceMin, sourceMax, safeMin, safeMax, size, scale),
+                                ImGuiCond_Always);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), available);
     }
 
     if (ImGui::BeginTooltip()) {
-        ImGui::PushTextWrapPos(360.0f * app.theme.scale);
-        ImGui::TextUnformatted(fullText->data(), fullText->data() + fullText->size());
+        ImGui::PushTextWrapPos(hoverTip ? ImGui::GetCursorPosX() + wrapWidth : wrapWidth);
+        ImGui::TextUnformatted(fullText->data(), end);
         ImGui::PopTextWrapPos();
-        ImGui::EndTooltip();
 #ifdef EDITOR_ENABLE_GUI_TESTS
-        if (hoverTip) st.automation.buttonHoverTip = *fullText;
-        else st.automation.labelFullTextTip = *fullText;
+        if (hoverTip) {
+            st.automation.buttonHoverTip = *fullText;
+            const auto p = ImGui::GetWindowPos(), size = ImGui::GetWindowSize();
+            st.automation.testControls["button-hover-tip"] = ImVec4(p.x, p.y, p.x + size.x, p.y + size.y);
+        } else st.automation.labelFullTextTip = *fullText;
 #endif
+        ImGui::EndTooltip();
     }
     return true;
 }

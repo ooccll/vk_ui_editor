@@ -77,6 +77,13 @@ def close(actual, expected, message):
     assert abs(actual - expected) < 1e-6, (message, actual, expected)
 
 
+def add_component(data, source_id, component_type, **fields):
+    data[source_id]["_components"].append(ref(len(data)))
+    component = {"__type__": component_type, "node": ref(source_id), "_enabled": True, **fields}
+    data.append(component)
+    return component
+
+
 def test_dx_arrangement(exe):
     project = OUT / "Tools/CocosCreator/project_hd"
     project.mkdir(parents=True, exist_ok=True)
@@ -153,6 +160,81 @@ def test_dx_arrangement(exe):
     nested_layout = run(exe, "page_view_child_layout_can_distribute", data, folder)
     close(position(nested_layout, 2)["x"], -71.25, "another layout inside PageView can distribute")
     close(position(nested_layout, 3)["x"], 66.25, "average distribution adds equal space")
+
+
+def test_dx_cell_margins(exe):
+    folder = OUT / "Tools/CocosCreator/project_hd/assets/Fixtures"
+    data = fixture(1, children=[("A", 0, 42, 40, 20), ("B", 0, -6, 30, 10)])
+    layout = data[4]
+    layout["_N$spacingModeX"] = 1
+    margin = add_component(data, 2, "cc.LayoutCellMargin", **{
+        "_N$marginLeft": 8, "marginLeft": 99, "marginRight": 6, "_N$marginTop": 7,
+    })
+    result = run(exe, "cell_margin_row", data, folder)
+    assert position(result, 2) == {"x": -112, "y": 23, "z": 0}
+    assert position(result, 3) == {"x": -66, "y": -6, "z": 0}
+    vk = run(exe, "vk_ignores_cell_margin", data)
+    assert position(vk, 2) == {"x": -120, "y": 42, "z": 0}
+
+    layout["_N$horizontalDirection"] = 2
+    result = run(exe, "cell_margin_keeps_center", data, folder)
+    close(position(result, 2)["x"], -21.5, "cell margins disable space around, while CENTER still works")
+    layout["_N$horizontalDirection"] = 1
+    result = run(exe, "cell_margin_rtl", data, folder)
+    close(position(result, 2)["x"], 104, "RTL uses the right margin first")
+    close(position(result, 3)["x"], 56, "RTL includes both margins before the second cell")
+
+    layout["_N$horizontalDirection"] = 0
+    add_component(data, 2, "cc.Widget", _alignFlags=1, _top=0, _isAbsTop=True)
+    result = run(exe, "cell_margin_row_widget", data, folder)
+    close(position(result, 2)["y"], 40, "vertical Widget anchor owns the row's cross axis")
+    margin["_enabled"] = False
+    result = run(exe, "disabled_cell_margin_keeps_space_around", data, folder)
+    close(position(result, 2)["x"], -71.25, "an inactive component does not disable space around")
+
+    data = fixture(2, resize=2, width=120, height=200,
+                   children=[("A", -70, 0, 40, 20), ("B", 19, 0, 30, 10)])
+    add_component(data, 2, "cc.LayoutCellMargin", **{
+        "_N$marginTop": 12, "_N$marginBottom": 3, "_N$marginLeft": 6, "_N$marginRight": 1e100,
+    })
+    result = run(exe, "cell_margin_column_resize_children", data, folder)
+    assert size(result, 2)["height"] == size(result, 3)["height"] == 74
+    assert position(result, 2) == {"x": -24, "y": 41, "z": 0}
+    assert position(result, 3) == {"x": 19, "y": -43, "z": 0}
+
+    data = fixture(3, resize=1, width=110, height=100,
+                   children=[("A", 0, 0, 30, 10), ("B", 0, 0, 40, 20), ("C", 0, 0, 50, 30)])
+    add_component(data, 2, "cc.LayoutCellMargin", marginLeft=6, marginRight=5, marginTop=3, marginBottom=4)
+    result = run(exe, "cell_margin_grid_wrap_resize", data, folder)
+    assert size(result, 1) == {"width": 110, "height": 111}
+    for index, (x, y) in enumerate([(-24, 37.5), (-25, 11.5), (-20, -20.5)], 2):
+        assert position(result, index) == {"x": x, "y": y, "z": 0}
+
+    data = fixture(1, width=200, children=[("A", 0, 90, 30, 10)])
+    add_component(data, 2, "cc.LayoutCellMargin", marginTop=5)
+    root, follower, target = len(data), len(data) + 1, len(data) + 2
+    data[0]["data"] = ref(root)
+    data[1]["_parent"] = ref(root)
+    data.extend([node("Root", children=(1, follower, target)), node("Follower", parent=root, width=10, height=10),
+                 node("SizeTarget", parent=root, width=20, height=40)])
+    add_component(data, 1, "cc.Widget", _alignFlags=0, sizeAnchorTarget=ref(target),
+                  sizeAnchorHeight=True, sizeAnchorHeightOffset=80)
+    add_component(data, 2, "cc.Widget", _alignFlags=0, sizeAnchorTarget=ref(target), sizeAnchorHeight=True)
+    add_component(data, follower, "cc.Widget", _alignFlags=4, _target=ref(2), _bottom=0, _isAbsBottom=True)
+    result = run(exe, "cell_margin_widget_dependencies", data, folder)
+    assert size(result, 1)["height"] == 120 and size(result, 2)["height"] == 40
+    close(position(result, 2)["y"], 25, "clamp sees final child and container sizes")
+    close(position(result, follower)["y"], 10, "cross-node Widget sees the clamped position")
+
+    data = fixture(1, children=[("A", 0, 42, 40, 20)])
+    add_component(data, 2, "cc.LayoutCellMargin", marginLeft=8, marginTop=7)
+    root = len(data)
+    data[0]["data"] = ref(root)
+    data[1]["_parent"] = ref(root)
+    data.append(node("PageView", children=(1,)))
+    add_component(data, root, "cc.PageView", **{"_N$content": ref(1)})
+    result = run(exe, "page_view_content_ignores_cell_margin", data, folder)
+    assert position(result, 2) == {"x": -120, "y": 42, "z": 0}
 
 
 def main():
@@ -277,7 +359,8 @@ def main():
         widget = next(c for c in result['2']['components'] if c['type'] == 'cc.Widget')
         close(widget['left'], 10 if absolute else 10 / 300, "Layout writes Widget margin in its original unit")
     test_dx_arrangement(args.exe)
-    print("PASS cc.Layout resize matrix and DX centering/distribution behavior")
+    test_dx_cell_margins(args.exe)
+    print("PASS cc.Layout resize matrix, DX arrangement, and cell margins")
 
 
 if __name__ == "__main__":

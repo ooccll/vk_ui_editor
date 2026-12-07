@@ -107,6 +107,29 @@ bool layoutPropertyVisible(const ordered_json& object, const Property& property,
     }
     return true;
 }
+bool cellMarginsOverrideSpacing(const ordered_json& objects, int layoutId) {
+    if (layoutPropertyInt(objects[layoutId], "type", 0) == 0) return false;
+    const int owner = nodeOfComponent(objects, layoutId);
+    if (owner < 0) return false;
+    for (int node = owner, visited = 0; node >= 0 && node < int(objects.size()) && visited < int(objects.size());
+         node = parentNodeId(objects, node), ++visited) {
+        if (pr::member(objects[node], "_active") == false) return false;
+        if (node == owner) continue;
+        for (int comp : compIds(objects, node)) {
+            if (objectType(objects[comp]) == "cc.PageView" &&
+                refId(pr::firstNonNull(objects[comp], "_N$content", "_content", "content")) == owner)
+                return false;
+        }
+    }
+    for (int child : childIds(objects, owner)) {
+        if (pr::member(objects[child], "_active") == false) continue;
+        for (int comp : compIds(objects, child)) {
+            if (objectType(objects[comp]) == pr::dxlayout::cellMarginType && pr::dxlayout::cellMargins(objects[comp]).any())
+                return true;
+        }
+    }
+    return false;
+}
 float luaVariableNameOffset(size_t count, float scale) {
     const auto lastIndex = "[" + std::to_string(count > 0 ? count - 1 : 0) + "]";
     return ImGui::CalcTextSize("-").x + 2 * ImGui::GetStyle().FramePadding.x +
@@ -3487,6 +3510,7 @@ void Inspector::drawProperties(int id, int depth) {
     }
     if (type == "cc.LabelExt") drawLabelExtWritingProperties(id, depth);
     bool layoutPaddingHeader = false;
+    const bool marginsOverrideSpacing = isDx_ && type == "cc.Layout" && cellMarginsOverrideSpacing(document_->doc.arr, id);
     for (auto& p : fields) {
         if (type == "cc.LabelExt" && isLabelExtWritingProperty(p.name)) continue;
         if (isDx_ && type == "cc.LabelExt" && (p.name == "fontSchemeId" || p.name == "fontSchemeColorName")) {
@@ -3586,10 +3610,15 @@ void Inspector::drawProperties(int id, int depth) {
         if (p.readOnly && propertyValue(o, p).is_null()) continue;
         if (isDx_ && type == "cc.Layout" && (p.name == "spacingX" || p.name == "spacingY")) {
             const auto mode = p.name == "spacingX" ? pr::dxlayout::spacingModeX : pr::dxlayout::spacingModeY;
-            if (layoutPropertyInt(o, mode, pr::dxlayout::fixed, true) == pr::dxlayout::spaceAround) {
+            if (!marginsOverrideSpacing && layoutPropertyInt(o, mode, pr::dxlayout::fixed, true) == pr::dxlayout::spaceAround) {
                 p.readOnly = true;
                 propertyLabels[fieldId(id, "/" + token(key)) + ":locked"] = "true";
             }
+        }
+        if (marginsOverrideSpacing && pr::dxlayout::isSpacingModeField(key)) {
+            p.readOnly = true;
+            p.tooltip = "子节点设置了外边距，当前按固定间距排列。外边距全部归零或禁用后可继续选择平均分布。";
+            propertyLabels[fieldId(id, "/" + token(key)) + ":locked"] = "true";
         }
         if (type == "cc.Layout" && p.name.rfind("padding", 0) == 0 &&
             (p.name == "paddingLeft" || p.name == "paddingRight" ||
@@ -5075,7 +5104,9 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
         record(std::to_string(id) + ":section");
         const auto headerMin = ImGui::GetItemRectMin(), headerMax = ImGui::GetItemRectMax();
         if (id == newComponent_) { ImGui::SetScrollHereY(0.1f); newComponent_ = -1; }
-        const auto headerTip = component ? propertyFor(ordered_json{{"__type__", "cc.Component"}}, "@header").tooltip : "";
+        const auto headerTip = objectType(document.doc.arr[id]) == pr::dxlayout::cellMarginType
+            ? "挂在 Layout 的直接子节点上，为四边预留空间。禁用组件可暂时取消外边距。"
+            : component ? propertyFor(ordered_json{{"__type__", "cc.Component"}}, "@header").tooltip : "";
         itemTooltip(headerTip.empty() ? title : headerTip, scale_);
         if (component) {
             const auto pos = ImGui::GetCursorScreenPos();

@@ -1,4 +1,5 @@
 #pragma once
+#include "dx_hover_tips.h"
 #include "prefab_edit.h"
 #include <algorithm>
 #include <sstream>
@@ -102,11 +103,18 @@ inline void addTipProperties(std::vector<Property>& fields) {
     for (const auto& k : {"buttonTipsTable","buttonTipsKey"}) fields.push_back(field(k,"多语言","String",""));
     auto content = field("buttonTipsText","内容","String",""); content.multiline = true;
     fields.push_back(content);
-    auto position = field("buttonTipsPosition","显示位置","Integer",1);
-    position.enums = {{"鼠标旁边",1},{"跟随鼠标",2},{"固定地点",3},{"按方向",0}};
+    using Position = pr::DxHoverTipPosition;
+    using Direction = pr::DxHoverTipAlignment;
+    auto position = field("buttonTipsPosition", "显示位置", "Integer", int(Position::MouseSide));
+    position.enums = {{"鼠标旁边", int(Position::MouseSide)}, {"跟随鼠标", int(Position::FollowMouse)},
+        {"固定位置", int(Position::Fixed)}, {"按方向", int(Position::ByDirection)}};
     fields.push_back(position);
-    auto direction = field("buttonTipsAlignment","方向","Integer",0);
-    direction.enums = {{"中上",0},{"右上",4},{"右中",3},{"右下",5},{"中下",1},{"左下",6},{"左中",2},{"左上",7}};
+    auto direction = field("buttonTipsAlignment", "方向", "Integer", int(Direction::Auto));
+    direction.enums = {{"自动", int(Direction::Auto)}, {"左上", int(Direction::TopLeft)},
+        {"中上", int(Direction::TopCenter)}, {"右上", int(Direction::TopRight)},
+        {"左中", int(Direction::LeftCenter)}, {"右中", int(Direction::RightCenter)},
+        {"左下", int(Direction::BottomLeft)}, {"中下", int(Direction::BottomCenter)},
+        {"右下", int(Direction::BottomRight)}, {"居中", int(Direction::Middle)}};
     fields.push_back(direction);
     for (const auto* axis : {"X","Y"}) {
         const auto key = std::string("buttonTipsOffset") + axis, label = std::string(axis) + " 偏移";

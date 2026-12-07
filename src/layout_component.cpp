@@ -1,6 +1,7 @@
 // layout_component.cpp — Layout 组件排列与 Widget 写回（对应 component_layout.py）
 #include "layout_component.h"
 #include "dx_layout.h"
+#include "dx_widget.h"
 #include "math_match.h"
 #include "json_util.h"
 #include "layout_trace.h"
@@ -186,28 +187,36 @@ struct LayoutAxis {
     double Node::*size;
     double Node::*anchor;
     double Node::*position;
+    double dxlayout::CellMargins::*before;
+    double dxlayout::CellMargins::*after;
     const char* sizeName;
     const char* positionName;
     bool forward;
-    double leading;
-    double padding;
+    double lowPadding;
+    double highPadding;
     double gap;
     bool centered;
     bool around;
 
+    double padding() const { return lowPadding + highPadding; }
     bool distributes() const { return centered || around; }
 };
 
 LayoutAxis dxLayoutAxis(const ordered_json& data, bool horizontal) {
+    using Margins = dxlayout::CellMargins;
     const double low = layoutValue(data, horizontal ? "paddingLeft" : "paddingBottom");
     const double high = layoutValue(data, horizontal ? "paddingRight" : "paddingTop");
     const int direction = static_cast<int>(layoutValue(
         data, horizontal ? "horizontalDirection" : "verticalDirection", horizontal ? 0 : 1));
     const bool forward = horizontal ? direction != 1 : direction == 0;
+    const auto lowMargin = horizontal ? &Margins::left : &Margins::bottom;
+    const auto highMargin = horizontal ? &Margins::right : &Margins::top;
     return {
         horizontal ? &Node::width : &Node::height, horizontal ? &Node::anchorX : &Node::anchorY,
-        horizontal ? &Node::posX : &Node::posY, horizontal ? "width" : "height", horizontal ? "x" : "y",
-        forward, forward ? low : high, low + high, layoutValue(data, horizontal ? "spacingX" : "spacingY"),
+        horizontal ? &Node::posX : &Node::posY,
+        forward ? lowMargin : highMargin, forward ? highMargin : lowMargin,
+        horizontal ? "width" : "height", horizontal ? "x" : "y",
+        forward, low, high, layoutValue(data, horizontal ? "spacingX" : "spacingY"),
         direction == dxlayout::center,
         layoutValue(data, horizontal ? "spacingModeX" : "spacingModeY") == dxlayout::spaceAround
     };
@@ -219,6 +228,19 @@ bool isPageViewContent(const Node& node) {
         if (pageView && refId(firstNonNull(pageView->json(), "content", "_N$content")) == node.idx) return true;
     }
     return false;
+}
+
+dxlayout::CellMargins layoutCellMargins(Node& node) {
+    const Comp* component = node.getEnabledComponent(dxlayout::cellMarginType);
+    return component ? dxlayout::cellMargins(component->json()) : dxlayout::CellMargins{};
+}
+
+bool cellCrossPositionIsControlled(Node& child, bool horizontal, const dxlayout::CellMargins& margins) {
+    const bool hasCrossMargin = horizontal ? margins.top || margins.bottom : margins.left || margins.right;
+    if (!hasCrossMargin) return false;
+    const Comp* widget = child.widget();
+    const int crossFlags = horizontal ? 0b000111 : 0b111000;
+    return !widget || (widgetPositionAlignFlags(widget->json(), true) & crossFlags) == 0;
 }
 
 struct LayoutDistribution {
@@ -239,8 +261,8 @@ void placeLayoutItem(const LayoutAxis& axis, const Node& container, Node& child,
     const double containerSize = container.*(axis.size);
     const double containerAnchor = container.*(axis.anchor);
     const double position = axis.forward
-        ? -containerAnchor * containerSize + axis.leading + offset + anchor * extent
-        : (1.0 - containerAnchor) * containerSize - axis.leading - offset - (1.0 - anchor) * extent;
+        ? -containerAnchor * containerSize + axis.lowPadding + offset + anchor * extent
+        : (1.0 - containerAnchor) * containerSize - axis.highPadding - offset - (1.0 - anchor) * extent;
     double& current = child.*(axis.position);
     traceLayoutWrite(child.idx, axis.positionName, "layout", "cc.Layout", component.sourceIndex,
                      "layoutType", current, position);
@@ -253,14 +275,35 @@ void resizeLayoutAxis(const LayoutAxis& axis, Node& node, double size, const Com
     current = size;
 }
 
+void clampCellCrossPosition(const Node& parent, Node& child, const LayoutAxis& axis,
+                            const Comp& component, const dxlayout::CellMargins& margins, bool horizontal) {
+    if (!cellCrossPositionIsControlled(child, horizontal, margins)) return;
+    const double parentExtent = parent.*(axis.size);
+    const double parentAnchor = parent.*(axis.anchor);
+    const double childExtent = child.*(axis.size);
+    const double childAnchor = child.*(axis.anchor);
+    const double lowMargin = horizontal ? margins.bottom : margins.left;
+    const double highMargin = horizontal ? margins.top : margins.right;
+    const double low = -parentAnchor * parentExtent + axis.lowPadding + lowMargin + childAnchor * childExtent;
+    const double high = (1.0 - parentAnchor) * parentExtent - axis.highPadding - highMargin - (1.0 - childAnchor) * childExtent;
+    double& position = child.*(axis.position);
+    // An oversized cell is pinned to the top edge of a row or the left edge of a column.
+    const double clamped = horizontal ? std::min(high, std::max(low, position)) : std::max(low, std::min(high, position));
+    traceLayoutWrite(child.idx, axis.positionName, "layout", "cc.Layout", component.sourceIndex,
+                     "layoutType", position, clamped);
+    position = clamped;
+}
+
 void applyDistributedLayout(Node& node, const std::vector<Node*>& children, const Comp& component,
-                            int kind, int resize, const LayoutAxis& x, const LayoutAxis& y, bool writebackWidgets) {
+                            int kind, int resize, const LayoutAxis& x, const LayoutAxis& y,
+                            bool withMargins, bool writebackWidgets) {
     const auto& data = component.json();
     const bool grid = kind == 3;
     const bool horizontal = kind == 1 || (grid && layoutValue(data, "startAxis") == 0);
-    const auto& main = horizontal ? x : y;
-    const auto& cross = horizontal ? y : x;
-    double available = node.*(main.size) - main.padding;
+    auto main = horizontal ? x : y;
+    auto cross = horizontal ? y : x;
+    if (withMargins) main.around = cross.around = false;
+    double available = node.*(main.size) - main.padding();
 
     struct Line {
         size_t begin;
@@ -270,16 +313,28 @@ void applyDistributedLayout(Node& node, const std::vector<Node*>& children, cons
     };
     std::vector<Line> lines;
     const auto& cell = firstNonNull(data, "_N$cellSize", "_cellSize");
+    std::vector<dxlayout::CellMargins> margins;
+    double totalMainMargins = 0.0;
+    if (withMargins) {
+        margins.reserve(children.size());
+        for (Node* child : children) {
+            const auto edges = layoutCellMargins(*child);
+            totalMainMargins += edges.*(main.before) + edges.*(main.after);
+            margins.push_back(edges);
+        }
+    }
+    const dxlayout::CellMargins zeroMargins;
     for (size_t index = 0; index < children.size(); ++index) {
         Node& child = *children[index];
+        const auto& edges = withMargins ? margins[index] : zeroMargins;
         if (resize == 2) {
             const double target = grid ? numOr(member(cell, main.sizeName), 40.0)
-                : (available - (children.size() - 1) * main.gap) / children.size();
+                : (available - totalMainMargins - (children.size() - 1) * main.gap) / children.size();
             resizeLayoutAxis(main, child, std::max(0.0, target), component, grid ? "_N$cellSize" : "_resize");
             if (grid) resizeLayoutAxis(cross, child, std::max(0.0, numOr(member(cell, cross.sizeName), 40.0)),
                                        component, "_N$cellSize");
         }
-        const double extent = child.*(main.size);
+        const double extent = edges.*(main.before) + child.*(main.size) + edges.*(main.after);
         // Determine each line using the configured gap before distributing any free space.
         if (lines.empty() || (grid && lines.back().length + main.gap + extent > available))
             lines.push_back({index, index});
@@ -287,38 +342,50 @@ void applyDistributedLayout(Node& node, const std::vector<Node*>& children, cons
         if (line.end != line.begin) line.length += main.gap;
         line.length += extent;
         line.end = index + 1;
-        if (grid) line.thickness = std::max(line.thickness, child.*(cross.size));
+        if (grid) {
+            const double thickness = edges.*(cross.before) + child.*(cross.size) + edges.*(cross.after);
+            line.thickness = std::max(line.thickness, thickness);
+        }
     }
 
     double blockSize = (lines.size() - 1) * cross.gap;
     for (const auto& line : lines) blockSize += line.thickness;
     if (resize == 1) {
         if (grid) {
-            resizeLayoutAxis(cross, node, blockSize + cross.padding, component, "_resize");
+            resizeLayoutAxis(cross, node, blockSize + cross.padding(), component, "_resize");
         } else {
             available = lines.front().length;
-            resizeLayoutAxis(main, node, available + main.padding, component, "_resize");
+            resizeLayoutAxis(main, node, available + main.padding(), component, "_resize");
         }
     }
 
-    const auto block = distribute(cross, node.*(cross.size) - cross.padding, blockSize, lines.size());
+    const auto block = distribute(cross, node.*(cross.size) - cross.padding(), blockSize, lines.size());
     double crossOffset = block.start;
     for (const auto& line : lines) {
         const auto run = distribute(main, available, line.length, line.end - line.begin);
         double offset = run.start;
         for (size_t index = line.begin; index < line.end; ++index) {
             Node& child = *children[index];
+            const auto& edges = withMargins ? margins[index] : zeroMargins;
             const double oldX = child.posX, oldY = child.posY;
-            placeLayoutItem(main, node, child, offset, component);
-            if (grid) placeLayoutItem(cross, node, child, crossOffset, component);
+            placeLayoutItem(main, node, child, offset + edges.*(main.before), component);
+            if (grid) {
+                placeLayoutItem(cross, node, child, crossOffset + edges.*(cross.before), component);
+            } else if (withMargins) {
+                clampCellCrossPosition(node, child, cross, component, edges, horizontal);
+            }
             if (writebackWidgets) writebackWidgetOffsets(&child, oldX, oldY);
-            offset += child.*(main.size) + run.gap;
+            offset += edges.*(main.before) + child.*(main.size) + edges.*(main.after) + run.gap;
         }
         crossOffset += line.thickness + block.gap;
     }
 }
 
 } // namespace
+
+bool layoutOwnsCellCrossPosition(const Node& parent, Node& child, bool horizontal) {
+    return child.active && cellCrossPositionIsControlled(child, horizontal, layoutCellMargins(child)) && !isPageViewContent(parent);
+}
 
 double pyRound2(double value) {
     // printf 的 %f 对精确二进制值做正确舍入、平局取偶，与 Python round(x, 2) 同口径
@@ -348,8 +415,11 @@ static void applyLayout(Node* node, bool writebackWidgets, bool includeDynamicCh
     if (dxProject && kind >= 1 && kind <= 3) {
         const auto x = dxLayoutAxis(data, true);
         const auto y = dxLayoutAxis(data, false);
-        if (((kind != 2 && x.distributes()) || (kind != 1 && y.distributes())) && !isPageViewContent(*node)) {
-            applyDistributedLayout(*node, children, *component, kind, resize, x, y, writebackWidgets);
+        const bool withMargins = std::any_of(children.begin(), children.end(), [](Node* child) {
+            return layoutCellMargins(*child).any();
+        });
+        if ((withMargins || (kind != 2 && x.distributes()) || (kind != 1 && y.distributes())) && !isPageViewContent(*node)) {
+            applyDistributedLayout(*node, children, *component, kind, resize, x, y, withMargins, writebackWidgets);
             return;
         }
     }

@@ -10,6 +10,9 @@ namespace pr {
 // （与文本测量的 toFixed 半上舍入是两套不同规则，不可混用）
 double pyRound2(double value);
 
+// DX 列表有生效的外边距且 Widget 未挂靠该轴时，约束子节点的交叉轴位置。
+bool layoutOwnsCellCrossPosition(const Node& parent, Node& child, bool horizontal);
+
 // component_layout.apply_layout：Layout 组件排列该节点的活跃子节点
 void applyLayoutComponent(Node* node, bool writebackWidgets, bool dxProject);
 // 运行时排列静态子节点以及按添加顺序挂载的动态子节点，保留 Widget 边距。

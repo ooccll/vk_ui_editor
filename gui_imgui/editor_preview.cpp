@@ -1278,15 +1278,26 @@ std::optional<DxButtonHoverTip> dxButtonHoverTipAt(const WorkspaceState& st, int
             if (auto text = pr::resolveDxString(root, table, key, preview.dxLocale, error)) tip.text = std::move(*text);
         }
         if (tip.text.empty()) continue;
-        if (pr::intOr(pr::member(data, "buttonTipsPosition"), 1) == 0) {
-            static constexpr float points[][2] = {{.5f,0},{.5f,1},{0,.5f},{1,.5f},{1,0},{1,1},{0,1},{0,0}};
-            const auto& point = points[std::clamp(pr::intOr(pr::member(data, "buttonTipsAlignment"), 0), 0, 7)];
-            const double dx = pr::numOr(pr::member(data, "buttonTipsOffsetX"), 0);
-            const double dy = pr::numOr(pr::member(data, "buttonTipsOffsetY"), 0);
-            tip.anchor = ImVec2(float((node->absLeft + point[0] * node->absWidth + dx) * scale),
-                float(preview.imgH - (node->absBottom + (1 - point[1]) * node->absHeight + dy) * scale));
-            tip.pivot = ImVec2(1 - point[0], 1 - point[1]);
+        using Position = pr::DxHoverTipPosition;
+        using Direction = pr::DxHoverTipAlignment;
+        const int position = pr::intOr(pr::member(data, "buttonTipsPosition"), int(Position::MouseSide));
+        if (position >= int(Position::ByDirection) && position <= int(Position::Fixed))
+            tip.position = static_cast<Position>(position);
+        if (tip.position == Position::ByDirection) {
+            const int direction = pr::normalizeDxHoverTipAlignment(
+                pr::intOr(pr::member(data, "buttonTipsAlignment"), int(Direction::Auto)));
+            if (direction >= int(Direction::Auto) && direction <= int(Direction::Middle))
+                tip.direction = static_cast<Direction>(direction);
+            const auto offset = [&](const char* name) {
+                const auto value = float(pr::numOr(pr::member(data, name), 0));
+                return std::isfinite(value) ? value : 0.0f;
+            };
+            tip.offset = ImVec2(offset("buttonTipsOffsetX"), -offset("buttonTipsOffsetY"));
         }
+        tip.sourceMin = ImVec2(float(node->absLeft * scale),
+            float(preview.imgH - (node->absBottom + node->absHeight) * scale));
+        tip.sourceMax = ImVec2(float((node->absLeft + node->absWidth) * scale),
+            float(preview.imgH - node->absBottom * scale));
         return tip;
     }
     return std::nullopt;

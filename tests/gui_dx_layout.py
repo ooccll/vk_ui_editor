@@ -6,9 +6,48 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import gui_inspector_edit as ui
+from gui_add_component import choose, open_menu
 from gui_ai_commands import action
 from gui_list_view import hover_click
 from layout_component_parity import fixture
+
+
+def test_cell_margin(exe, scroll, spacing_x, mode_x):
+    component_type = "cc.LayoutCellMargin"
+    fields = tuple("_N$margin" + side for side in ("Left", "Right", "Top", "Bottom"))
+    data = fixture(1)
+    added, before, after = ui.run(exe, "dx_cell_margin_add", choose(component_type, start=8),
+                                  data=data, inspect=2, frames=35)
+    assert before == after and added["dirty"]
+    margin = added["document"][5]
+    assert data[2]["_components"] == [] and added["document"][2]["_components"] == [ui.ref(5)]
+    assert margin["__type__"] == component_type and margin["node"] == ui.ref(2) and margin["_enabled"]
+    assert [margin[key] for key in fields] == [0] * 4
+    assert {"5:/" + key for key in fields} <= added["controls"].keys()
+
+    steps = [scroll] + ui.text_edit(11, "5:/" + fields[0], "14.5") + [action(24, "save")]
+    edited, _, after = ui.run(exe, "dx_cell_margin_save", steps, data=added["document"], inspect=2, frames=34)
+    saved = json.loads(after)
+    assert saved[5][fields[0]] == 14.5 and not edited["dirty"]
+    assert [saved[5][key] for key in fields[1:]] == [0] * 3
+
+    invalid, before, after = ui.run(exe, "dx_cell_margin_invalid",
+        [scroll] + ui.text_edit(11, "5:/" + fields[0], "-1"), data=saved, inspect=2, frames=24)
+    assert invalid["document"][5][fields[0]] == 14.5 and before == after and invalid["error"]
+
+    duplicate, before, after = ui.run(exe, "dx_cell_margin_single_instance", choose(component_type, start=8),
+                                      data=saved, inspect=2, frames=35)
+    assert duplicate["document"][2]["_components"] == [ui.ref(5)] and before == after and not duplicate["dirty"]
+
+    saved[4]["_N$spacingModeX"] = 1
+    spacing, before, after = ui.run(exe, "dx_cell_margin_fixed_spacing", [scroll], data=saved, frames=14)
+    assert before == after and not spacing["dirty"]
+    assert spacing["propertyLabels"][mode_x + ":locked"] == "true"
+    assert spacing_x + ":locked" not in spacing["propertyLabels"]
+    saved[5]["_enabled"] = False
+    spacing, _, _ = ui.run(exe, "dx_disabled_cell_margin", [scroll], data=saved, frames=14)
+    assert spacing["propertyLabels"][spacing_x + ":locked"] == "true"
+    assert mode_x + ":locked" not in spacing["propertyLabels"]
 
 
 def main():
@@ -65,10 +104,16 @@ def main():
         layout = next(item for item in created["document"] if item["__type__"] == "cc.Layout")
         assert layout["_N$spacingModeX"] == layout["_N$spacingModeY"] == 0
 
+        test_cell_margin(exe, scroll, spacing_x, mode_x)
+
         open_project(False)
         vk, before, after = ui.run(exe, "vk_layout_existing_fields", [scroll], data=json.loads(saved), frames=14)
         assert before == after and scale in vk["controls"]
         assert mode_x not in vk["controls"] and mode_y not in vk["controls"]
+        search = open_menu() + ui.text_edit(8, "component-search", "Layout Cell Margin", enter=False)
+        vk, before, after = ui.run(exe, "vk_no_cell_margin", search, data=fixture(1), inspect=2, frames=24)
+        assert before == after and "component-search" in vk["controls"]
+        assert "component-choice:cc.LayoutCellMargin" not in vk["controls"]
 
 
 if __name__ == "__main__":

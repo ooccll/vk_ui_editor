@@ -1,4 +1,5 @@
 #pragma once
+#include "dx_hover_tips.h"
 #include "editor_types.h"
 namespace editor {
 void invalidateViewTexturePreview(WorkspaceState& view);
@@ -18,8 +19,10 @@ bool setPreviewView(Application& app, WorkspaceState& st, const GpuPreview::View
 const std::string* labelFullTextTipAt(const WorkspaceState& st, int nodeId, float docX, float docY);
 struct DxButtonHoverTip {
     std::string text;
-    std::optional<ImVec2> anchor;
-    ImVec2 pivot;
+    pr::DxHoverTipPosition position = pr::DxHoverTipPosition::MouseSide;
+    pr::DxHoverTipAlignment direction = pr::DxHoverTipAlignment::Auto;
+    ImVec2 sourceMin, sourceMax;
+    ImVec2 offset;
 };
 std::optional<DxButtonHoverTip> dxButtonHoverTipAt(const WorkspaceState& st, int nodeId, float docX, float docY);
 void updateHoverFrameAnimation(Application& app, WorkspaceState& st, const ImVec2* mouse,

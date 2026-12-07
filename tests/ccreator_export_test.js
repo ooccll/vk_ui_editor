@@ -200,6 +200,62 @@ function dxExportRegression() {
     return read(path.join(decoded, name + '.prefab.json'));
   }
 
+  const schemaText = fs.readFileSync(schema, 'utf8');
+  if (schemaText.includes('alignment:ButtonTipsAlignment = AUTO')) {
+    const alignments = [
+      [undefined, 1, 1], [0, 3, 'TOP_CENTER'], [1, 1, 1], [2, 2, 'TOP_LEFT'],
+      [3, 3, 'TOP_CENTER'], [4, 4, 'TOP_RIGHT'], [5, 5, 'LEFT_CENTER'], [6, 6, 'RIGHT_CENTER'],
+      [7, 7, 'BOTTOM_LEFT'], [8, 8, 'BOTTOM_CENTER'], [9, 9, 'BOTTOM_RIGHT'], [10, 10, 'MIDDLE'],
+    ];
+    for (const type of ['Button', 'Toggle']) {
+      const name = type + 'HoverTips';
+      const prefab = path.join(assets, 'Samples', name + '.prefab');
+      for (const [source, exported, decodedEnum] of alignments) {
+        write(prefab, fixture([{
+          __type__: 'cc.' + type, buttonTipsEnabled: true, buttonTipsText: 'DX 悬停提示',
+          buttonTipsPosition: 0, buttonTipsAlignment: source, buttonTipsOffsetX: -2, buttonTipsOffsetY: 7,
+        }]));
+        const before = fs.readFileSync(prefab), output = result({prefab});
+        const tips = find(read(output.json_path), 'tips'), binaryTips = find(readBinary(output, name), 'tips');
+        check(tips.alignment === exported && binaryTips.alignment === decodedEnum &&
+          binaryTips.content === 'DX 悬停提示' && binaryTips.offsetX === -2 && binaryTips.offsetY === 7,
+        type + ' exports the current HoverTips direction and preserves its text and offsets');
+        check(fs.readFileSync(prefab).equals(before), 'legacy HoverTips export does not rewrite the prefab');
+      }
+    }
+  }
+
+  if (schemaText.includes('layoutMargin:LayoutMargin')) {
+    const name = 'LayoutCellMargin';
+    const prefab = path.join(assets, 'Samples', name + '.prefab');
+    const source = path.join(assets, 'Samples', 'LayoutCellSource.prefab');
+    const uuid = '40000000-0000-4000-8000-000000000002';
+    const type = 'cc.LayoutCellMargin';
+    write(source, fixture([{__type__: 'cc.Label', _string: '引用项', _isSystemFontUsed: true},
+      {__type__: type, _N$marginLeft: 4, _N$marginTop: 6, _N$marginRight: 8, _N$marginBottom: 10}]));
+    write(source + '.meta', {uuid, importer: 'prefab'});
+    const data = fixture([{__type__: 'cc.Layout', _N$layoutType: 1}]);
+    data[1]._children = [ref(4), ref(6), ref(8)];
+    const item = (name, components) => ({...fixture()[1], _name: name, _parent: ref(1), _components: components});
+    const linked = {...item('Linked', []), _prefab: ref(9)};
+    delete linked._components;
+    data.push(item('Cell', [ref(5)]), {__type__: type, node: ref(4), _N$marginLeft: 2.5, marginLeft: 18,
+      marginTop: 3, _N$marginRight: 7, marginBottom: 11},
+    item('Disabled', [ref(7)]), {__type__: type, node: ref(6), _enabled: false, _N$marginLeft: 26},
+    linked, {__type__: 'cc.PrefabInfo', root: ref(8), asset: {__uuid__: uuid}, fileId: 'nested-margin'});
+    write(prefab, data);
+    const before = fs.readFileSync(prefab), output = result({prefab});
+    for (const tree of [read(output.json_path), readBinary(output, name)]) {
+      const [cell, disabled, nested] = tree.root.children;
+      check(JSON.stringify(find(cell, 'layoutMargin')) === JSON.stringify({left: 2.5, top: 3, right: 7, bottom: 11}),
+        'DX exports all four margins and honors the native storage key when both forms exist');
+      check(!find(disabled, 'layoutMargin'), 'disabled DX margin is omitted');
+      check(nested.object_type === 'Label' && JSON.stringify(find(nested, 'layoutMargin')) ===
+        JSON.stringify({left: 4, top: 6, right: 8, bottom: 10}), 'linked DX prefab inherits the margins on its source root');
+    }
+    check(fs.readFileSync(prefab).equals(before), 'DX margin export leaves the source prefab unchanged');
+  }
+
   if (fs.readFileSync(schema, 'utf8').includes('fixedHandleLength:bool')) {
     const name = 'AuthoredScrollBars';
     const prefab = path.join(assets, 'Samples', name + '.prefab');

@@ -122,6 +122,7 @@ def test_tips():
     toggle = "2:/buttonTipsEnabled"
     key = "2:/buttonTipsKey"
     position = "2:/buttonTipsPosition"
+    direction = "2:/buttonTipsAlignment"
     start = hover_click(5,toggle) + [act(10,"scroll",y=1500)]
     actions = start + ui.text_edit(15,"2:/buttonTipsText","手填提示",enter=False)
     actions += hover_click(25,position) + hover_click(33,position+":option:按方向") + [act(38,"scroll",y=2500)]
@@ -132,6 +133,22 @@ def test_tips():
     if NATIVE:
         tips = export_binary(manual,"tips")
         assert tips["content"] == "手填提示" and tips["offsetX"] == 12 and tips["position"] == 0, tips
+        assert tips["alignment"] == 1, tips
+    legacy = json.loads(after)
+    legacy[2]["buttonTipsAlignment"] = 0
+    show_direction = [act(3, "scroll", y=2500)]
+    report, before, after = run("tips_legacy_read", show_direction, legacy)
+    assert before == after and report["propertyLabels"][direction + ":value"] == "中上"
+    report, _, after = run("tips_legacy_save", [act(7, "save")], legacy)
+    assert json.loads(after)[2]["buttonTipsAlignment"] == 3 and report["document"][2]["buttonTipsAlignment"] == 3
+    if NATIVE:
+        assert export_binary(legacy, "tips")["alignment"] == "TOP_CENTER"
+    choose_middle = show_direction + hover_click(9, direction)
+    choose_middle += ui.wheel(14, direction + ":option:左中", -6) + hover_click(20, direction + ":option:居中")
+    report, _, after = run("tips_choose_middle", choose_middle + [act(27, "save")], manual)
+    assert json.loads(after)[2]["buttonTipsAlignment"] == 10, report["propertyLabels"]
+    if NATIVE:
+        assert export_binary(json.loads(after), "tips")["alignment"] == "MIDDLE"
     actions = [act(3,"scroll",y=1450)] + hover_click(8,key+":choose") + hover_click(17,key+":entry:Register")
     actions += [act(24,"undo"),act(26,"tree-checkpoint"),act(30,"redo"),act(34,"save")]
     report, _, after = run("tips_localized",actions,manual)
@@ -143,7 +160,7 @@ def test_tips():
     assert report["propertyLabels"][key+":content"]=="注册\n账号"
     if NATIVE:
         tips = export_binary(localized,"tips")
-        assert tips["content"] == "注册\n账号" and tips["textRef"]["key"]=="Register", tips
+        assert tips["content"] == "手填提示" and tips["textRef"]["key"]=="Register", tips
     actions = [act(3,"scroll",y=1450)] + hover_click(8,key+":clear") + [act(17,"save")]
     report, _, after = run("tips_clear",actions,localized)
     assert json.loads(after)[2]["buttonTipsKey"] == "" and json.loads(after)[2]["buttonTipsText"]=="手填提示"
@@ -156,6 +173,49 @@ def test_tips():
     actions = [act(3,"scroll",y=1450)] + hover_click(8,key+":choose") + hover_click(17,key+":entry:Register")
     report, before, after = run("tips_table_limit",actions,full)
     assert "5" in report["error"] and report["document"] == full and before == after
+
+
+def test_tip_placement():
+    def capture(kind, position, direction, x=.5, offset_x=0, offset_y=0):
+        root = ui.node("Root", children=(2,))
+        root["_contentSize"].update(width=720, height=440)
+        button = {"__type__": "cc." + kind, "node": ui.ref(2), "_enabled": True,
+                  "buttonTipsEnabled": True, "buttonTipsText": "Fallback tip",
+                  "buttonTipsTable": "Scheme/Case/string_ui.txt", "buttonTipsKey": "Missing",
+                  "buttonTipsPosition": position, "buttonTipsAlignment": direction,
+                  "buttonTipsOffsetX": offset_x, "buttonTipsOffsetY": offset_y}
+        label = ui.label(2, kind)
+        label["_N$overflow"] = 1
+        data = [{"__type__": "cc.Prefab", "data": ui.ref(1)}, root,
+                ui.node(kind, parent=1, components=(3, 4)), button, label]
+        actions = hover_click(3, "menu-view") + hover_click(9, "menu-move-tool")
+        actions += [act(16, "hover", target="preview-view", x=x, y=.5)]
+        report, before, after = run(f"{kind}_tip_{position}_{direction}_{x}_{offset_x}_{offset_y}", actions, data)
+        assert before == after and report["buttonHoverTip"] == "Fallback tip", report.get("previewHoverName")
+        controls = report["controls"]
+        return controls["button-hover-tip"], controls["button-hover-tip-source"], controls["preview-view"]
+
+    def center(rect):
+        return (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2
+
+    automatic, source, _ = capture("Button", 0, 1)
+    assert automatic[0] > source[2] and automatic[1] > source[3], (automatic, source)
+    centered, source, _ = capture("Button", 0, 10, offset_x=16, offset_y=16)
+    offset_x = center(centered)[0] - center(source)[0]
+    offset_y = center(source)[1] - center(centered)[1]
+    assert offset_x > 3 and abs(offset_x - offset_y) < 3, (centered, source)
+    above, source, _ = capture("Button", 0, 0)
+    assert above[3] < source[1] and abs(center(above)[0] - center(source)[0]) < 3, (above, source)
+
+    side_left, _, _ = capture("Toggle", 1, 10, x=.47)
+    side_right, _, _ = capture("Toggle", 1, 10, x=.53)
+    assert side_left == side_right, (side_left, side_right)
+    follow_left, _, _ = capture("Toggle", 2, 10, x=.47)
+    follow_right, _, _ = capture("Toggle", 2, 10, x=.53)
+    assert follow_right[0] - follow_left[0] > 10 and follow_left[1] == follow_right[1], (follow_left, follow_right)
+    fixed, source, view = capture("Toggle", 3, 10)
+    assert fixed[0] > center(view)[0] and fixed[1] > center(view)[1], (fixed, view)
+    assert fixed[0] >= source[2] or fixed[1] >= source[3], (fixed, source)
 
 
 def canvas_click(frame,x,y,button=0):
@@ -374,7 +434,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
     parser.add_argument("--creator-project", type=Path, help="Use this DX project's original exporter and FlatBuffers schema")
-    parser.add_argument("--stage", choices=["label","sfx","tips","polygon","normal","hover"], help="Run one stage of the integration")
+    parser.add_argument("--stage", choices=["label","sfx","tips","tip-placement","polygon","normal","hover"], help="Run one stage of the integration")
     args = parser.parse_args()
     NATIVE = args.creator_project
     EXE = args.exe.resolve()
@@ -407,7 +467,7 @@ def main():
             engine = ui.PROJECT.parent / "engine"
             engine.mkdir()
             (engine / "package.json").write_text('{"version":"2.4.9"}')
-        for name, test in (("label",test_label),("sfx",test_sfx),("tips",test_tips),("polygon",test_polygon),
+        for name, test in (("label",test_label),("sfx",test_sfx),("tips",test_tips),("tip-placement",test_tip_placement),("polygon",test_polygon),
                            ("normal",test_normal_preview),("hover",test_hover_animation)):
             if args.stage in (None,name):
                 test()

@@ -240,7 +240,8 @@ def test_export(data):
     assert next(find(exported, "fontSchemes")) == dict(normalId=10, hoverId=11, pressedId=12, disabledId=13)
     assert next(find(exported, "stateSFX"))["slots"] == ["Fx0", "Fx1", "Fx2", "Fx3", "", "Fx4", "Fx5", "Fx6", "Fx7", ""]
     tips = next(find(exported, "tips"))
-    assert tips["content"] == BASE_TIP and tips["textRef"] == {"tablePath": TABLE, "key": TIP_KEY}
+    assert tips["content"] == data[2]["buttonTipsText"]
+    assert tips["textRef"] == {"tablePath": TABLE, "key": TIP_KEY}
 
 
 def test_vk(exe, data):
