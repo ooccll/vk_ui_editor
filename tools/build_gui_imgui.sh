@@ -98,6 +98,7 @@ zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 "${CXX_FLAGS[@]}" -
     gui_imgui/editor_ai_panel.cpp \
     gui_imgui/editor_ai_text.cpp \
     gui_imgui/editor_automation.cpp \
+    gui_imgui/editor_dx_scroll.cpp \
     gui_imgui/editor_canvas.cpp \
     gui_imgui/editor_canvas_gizmo.cpp \
     gui_imgui/editor_context.cpp \

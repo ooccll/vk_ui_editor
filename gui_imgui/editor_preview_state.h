@@ -38,7 +38,23 @@ struct HoverFramePlayback {
     double started = 0;
 };
 
+struct ScrollPreview {
+    struct Bar {
+        int view, track, handle, decrement, increment;
+        bool vertical, interactive, wheelAxis;
+        double offset, limit, page, arrowStep, wheelStep;
+    };
+    bool enabled = false;
+    int drag = -1;
+    double grabOffset = 0;
+    uint64_t revision = 0;
+    std::weak_ptr<inspector::EditDocument> document;
+    std::map<int, double> offsets;
+    std::vector<Bar> bars;
+};
+
 struct PreviewState {
+    ScrollPreview scroll;
     HoverFramePlayback hoverFrames;
     std::weak_ptr<inspector::EditDocument> togglePreviewDocument;
     uint64_t togglePreviewToken = 0;

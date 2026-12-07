@@ -191,6 +191,17 @@ CanvasZoomRequest drawCanvasToolbar(Application& app, WorkspaceState& st, bool p
     ImGui::SetCursorPosX(std::max(toolbarLeft + leftReserve, toolbarRight - rightReserve - toolbarGroupWidth));
     ImGui::SetNextItemWidth(displayOptsWidth);
     if (ImGui::BeginCombo("##displayopts", "显示选项")) {
+        if (st.hdProject && st.editDocument->hasDocument()) {
+            if (drawCheckbox("滚动交互预览", &st.preview.scroll.enabled)) {
+                auto& scroll = st.preview.scroll;
+                if (scroll.enabled) {
+                    scroll.document = st.editDocument;
+                    scroll.revision = st.editDocument->revision;
+                } else scroll = {};
+                renderPrefab(app, st, st.currentAbs);
+            }
+            recordUiControl(st, "dx-scroll-preview");
+        }
         // 「Lua 动态Widget」一个开关同时管两件事：注入动态子控件 + 画它们的填充/边框
         // （原独立的「动态控件填充/边框」已并入此开关，用户要求）
         if (drawCheckbox("Lua 动态Widget", &st.preview.injectLua)) {
@@ -1332,7 +1343,16 @@ void drawCanvasPanel(Application& app, WorkspaceState& st, float availH, bool fl
         if (canvasSize.x > 1.0f && canvasSize.y > 1.0f) {
             auto frame = prepareCanvasFrame(app, st, canvasPos, canvasSize);
             updateCanvasZoom(st, frame, zoomRequest);
-            updateCanvasGuides(app, st, frame);
+            bool consumed = false;
+            if (st.hdProject && st.preview.scroll.enabled && st.preview.hasImage) {
+                const double x = (frame.mouse.x - frame.imgOrg.x) / st.canvas.zoom;
+                const double y = st.preview.imgH - (frame.mouse.y - frame.imgOrg.y) / st.canvas.zoom;
+                const bool inside = !st.canvas.clipToCanvas || (x >= 0 && y >= 0 && x <= st.preview.imgW && y <= st.preview.imgH);
+                consumed = updateDxScrollPreview(app, st, inside && frame.hovered && !frame.inTopRuler &&
+                    !frame.inLeftRuler && !frame.inRulerCorner, x, y);
+            }
+            if (consumed) frame.guideInteraction = true;
+            else updateCanvasGuides(app, st, frame);
             updateCanvasSelection(st, frame);
             drawCanvasContent(app, st, frame, overlay);
         }

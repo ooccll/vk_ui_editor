@@ -681,6 +681,19 @@ bool preparePreviewLayout(Application& app, WorkspaceState& st, PreviewRenderFra
         refresh.atlas = frame.atlas;
         pr::refreshDxLabelEllipsis(frame.tree->root, *frame.indexRef, refresh);
     }
+    auto& scroll = st.preview.scroll;
+    if (scroll.enabled) {
+        if (!st.hdProject || scroll.document.lock() != frame.next) {
+            scroll = {};
+        } else {
+            if (scroll.revision != frame.next->revision) {
+                scroll.offsets.clear();
+                scroll.drag = -1;
+                scroll.revision = frame.next->revision;
+            }
+            applyDxScrollPreview(scroll, *frame.tree);
+        }
+    }
     return true;
 }
 
@@ -1236,6 +1249,11 @@ static bool insideTipMasks(const PreviewState& preview, pr::Node& node, double x
         if (inside == pr::truthy(pr::firstNonNull(data, "_N$inverted", "_inverted"))) return false;
     }
     return true;
+}
+
+bool hitsPreviewControl(const PreviewState& preview, pr::Node& node, double x, double y) {
+    return hitsHoverFrameControl(node, preview.previewRenderOptions, {}, x, y) &&
+           insideTipMasks(preview, node, x, y);
 }
 
 const std::string* labelFullTextTipAt(const WorkspaceState& st, int nodeId, float docX, float docY) {

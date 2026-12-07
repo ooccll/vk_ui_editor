@@ -2,6 +2,9 @@
 #include "dx_hover_tips.h"
 #include "editor_types.h"
 namespace editor {
+void applyDxScrollPreview(ScrollPreview& state, pr::PrefabTree& tree);
+bool updateDxScrollPreview(Application& app, WorkspaceState& st, bool hovered, double x, double y);
+bool hitsPreviewControl(const PreviewState& preview, pr::Node& node, double x, double y);
 void invalidateViewTexturePreview(WorkspaceState& view);
 void invalidateViewResourcePreview(WorkspaceState& view, bool keepPicker = false);
 void invalidateResourcePreviews(Application& app, WorkspaceState& fallback, bool keepActivePicker = false);
