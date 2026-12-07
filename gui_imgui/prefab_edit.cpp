@@ -207,6 +207,10 @@ const std::vector<Property>& dxScrollbarProperties(std::string_view type) {
 const std::vector<Property>& widgetSizeProperties() {
     using namespace pr::dxwidget;
     static const std::vector<Property> fields = {
+        fromJson({{"name", "targetType"}, {"key", positionType}, {"label", "位置目标类型"}, {"default", 0},
+                  {"type", "Integer"}, {"enum", {{"节点", 0}, {"全屏", 1}}}}),
+        fromJson({{"name", "sizeAnchorTargetType"}, {"key", sizeType}, {"label", "尺寸目标类型"}, {"default", 0},
+                  {"type", "Integer"}, {"enum", {{"节点", 0}, {"全屏", 1}}}}),
         fromJson({{"name", target}, {"label", "尺寸目标"}, {"type", "cc.Node"}, {"default", nullptr}}),
         fromJson({{"name", width}, {"label", "跟随宽度"}, {"type", "Boolean"}, {"default", false}}),
         fromJson({{"name", height}, {"label", "跟随高度"}, {"type", "Boolean"}, {"default", false}}),

@@ -38,6 +38,9 @@ Node* widgetTargetNode(Node* node, bool allowRootTarget = false);
 bool widgetTargetBounds(Node* node, Bounds& out);
 void widgetTargetScale(Node* node, double& sx, double& sy);
 // Cross-target AABB in the source parent's local coordinates.
+inline constexpr int dxDesignWidth = 1280, dxDesignHeight = 960;
+bool usesDxFullscreen(Node* node);
+bool dxWidgetFullscreenBounds(const Node& node, Bounds& out, double& unitsX, double& unitsY);
 bool dxWidgetProjectedTargetBounds(const Node& node, const Node& target, const ordered_json& widget, Bounds& out);
 // _resolve_widget_offset：绝对(px) 或百分比（乘目标跨度）
 double resolveWidgetOffset(double rawValue, bool isAbs, double targetSpan);

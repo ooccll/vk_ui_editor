@@ -51,7 +51,13 @@ std::string MovePlan::prepare(const inspector::EditDocument& document, pr::Node&
     if (flags & 56) baseX = node.posX - (node.parent ? 0 : placement.x);
     if (flags & 7) baseY = node.posY - (node.parent ? 0 : placement.y);
     if (!std::isfinite(baseX) || !std::isfinite(baseY)) return "节点布局位置无效";
-    if (flags && (node.parent || (dx && refId(pr::member(data, "_target")) >= 0))) {
+    if (flags && dx && pr::dxwidget::fullscreen(data, pr::dxwidget::positionType)) {
+        pr::Bounds projected;
+        if (!pr::dxWidgetFullscreenBounds(node, projected, targetScaleX, targetScaleY))
+            return "全屏挂靠的父节点变换不可逆";
+        targetWidth = projected.width * targetScaleX;
+        targetHeight = projected.height * targetScaleY;
+    } else if (flags && (node.parent || (dx && refId(pr::member(data, "_target")) >= 0))) {
         auto* target = pr::widgetTargetNode(&node, dx);
         if (!target) return "Widget Target 无效";
         targetWidth = target->width; targetHeight = target->height;

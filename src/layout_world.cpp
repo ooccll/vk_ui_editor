@@ -561,6 +561,7 @@ bool needsDxWidgetOrder(Node* node, bool includeSizeAnchors = true) {
     if (widget) {
         if (includeSizeAnchors && sizeAnchorAxes(*widget)) return true;
         const auto& data = widget->json();
+        if (dxwidget::fullscreen(data, dxwidget::positionType) && widgetPositionAlignFlags(data, true)) return true;
         const auto& reference = member(data, "_target");
         if (!reference.is_null() && widgetPositionAlignFlags(data, true)) {
             const int targetId = refId(reference);
@@ -611,6 +612,7 @@ struct LayoutNode {
     Node* positionTarget = nullptr;
     bool activeInHierarchy = false;
     bool positionEnabled = true;
+    bool fullscreenPosition = false, fullscreenSize = false;
     std::optional<WidgetCrossPaths> crossPaths;
     unsigned sizeAxes = 0;
     int flags = 0;
@@ -734,7 +736,9 @@ private:
     void resolveTargets(LayoutNode& entry) {
         if (entry.widget == nullptr) return;
         const ordered_json& data = entry.widget->json();
-        if (entry.sizeAxes != 0) {
+        entry.fullscreenPosition = dxwidget::fullscreen(data, dxwidget::positionType);
+        entry.fullscreenSize = dxwidget::fullscreen(data, dxwidget::sizeType);
+        if (entry.sizeAxes != 0 && !entry.fullscreenSize) {
             const ordered_json& target = member(data, dxwidget::target);
             entry.sizeTarget = lookupTarget(entry, target);
             if (entry.sizeTarget == nullptr && diagnostics_ != nullptr) {
@@ -747,6 +751,7 @@ private:
                         {"followsHeight", (entry.sizeAxes & kHeight) != 0}});
             }
         }
+        if (entry.fullscreenPosition) return;
         const ordered_json& target = member(data, "_target");
         entry.positionTarget = target.is_null() ? entry.node->parent : lookupTarget(entry, target);
         entry.positionEnabled = target.is_null() || entry.positionTarget != nullptr;
@@ -843,7 +848,12 @@ private:
             addLayoutInputs(id, entry);
             return;
         }
-        if (task.kind == TaskKind::Width || task.kind == TaskKind::Height) {
+        const bool isSize = task.kind == TaskKind::Width || task.kind == TaskKind::Height;
+        if (isSize ? entry.fullscreenSize : entry.fullscreenPosition) {
+            for (auto* parent = entry.node->parent; parent; parent = parent->parent)
+                addWriters(id, parent, kPosition);
+        }
+        if (isSize) {
             const unsigned axis = task.kind == TaskKind::Width ? kWidth : kHeight;
             addWriters(id, entry.sizeTarget, axis);
             if (entry.access.containerWrite & axis) depend(id, entry.task(TaskKind::Layout));
@@ -891,7 +901,7 @@ private:
             const LayoutTask& task = tasks_[id];
             for (size_t dependency : task.dependencies) consumers[dependency].push_back(id);
             if (includeSizeAnchors && task.kind != TaskKind::Layout && task.node->sizeAxes != 0) select(id);
-            if (task.kind == TaskKind::Widget && (task.node->crossPaths || !task.node->positionEnabled)) select(id);
+            if (task.kind == TaskKind::Widget && (task.node->fullscreenPosition || task.node->crossPaths || !task.node->positionEnabled)) select(id);
         }
         // 先收集跨节点挂靠、尺寸跟随及其写入的消费者。额外的前置任务只是读入，
         // 不能沿前置任务继续扩大消费者范围，否则会纳入共用祖先的无关分支。
@@ -971,7 +981,7 @@ private:
         if (!entry.positionEnabled) return;
         Node* node = entry.node;
         Node* target = entry.positionTarget;
-        if (entry.crossPaths) {
+        if (entry.fullscreenPosition || entry.crossPaths) {
             alignCrossWidget(entry);
         } else if (node->parent != nullptr && target != nullptr) {
             alignWidgetInParentSpace(node, target, *entry.widget, entry.flags);
@@ -986,11 +996,14 @@ private:
         const Comp& widget = *entry.widget;
         const auto& data = widget.json();
         Bounds bounds;
-        if (!projectedWidgetBounds(*node, *entry.positionTarget, data, *entry.crossPaths, bounds)) {
+        double unitsX = 1, unitsY = 1;
+        const bool valid = entry.fullscreenPosition ? dxWidgetFullscreenBounds(*node, bounds, unitsX, unitsY)
+            : projectedWidgetBounds(*node, *entry.positionTarget, data, *entry.crossPaths, bounds);
+        if (!valid) {
             if (diagnostics_ != nullptr && invalidCrossBounds_.insert(node->idx).second) {
                 report(entry, widget, "widget-cross-target-invalid-bounds", "_target",
                        "[Widget] 跨节点挂靠的目标外框无效: " + node->name,
-                       {{"targetSourceObjectIndex", entry.positionTarget->idx}});
+                       {{"targetSourceObjectIndex", entry.positionTarget ? entry.positionTarget->idx : -1}});
             }
             return;
         }
@@ -1039,31 +1052,39 @@ private:
                 else node->worldAnchorY = canvas_.bottom + canvas_.height * 0.5 + position;
             }
         };
-        const auto margin = [&](const char* key, const char* absolute, double span) {
-            return resolveWidgetOffset(numOr(member(data, key), 0), alignFlag(data, absolute, true), span);
+        const auto margin = [&](const char* key, const char* absolute, double span, double units) {
+            const bool isAbsolute = alignFlag(data, absolute, true);
+            return resolveWidgetOffset(numOr(member(data, key), 0), isAbsolute, span) / (isAbsolute ? units : 1);
         };
         alignAxis(true, kLeft, kRight, kHCenter, bounds.left, bounds.width, node->anchorX,
                   node->effectiveScaleX(), node->posX, node->width,
-                  margin("_left", "_isAbsLeft", bounds.width), margin("_right", "_isAbsRight", bounds.width),
-                  margin("_horizontalCenter", "_isAbsHorizontalCenter", bounds.width));
+                  margin("_left", "_isAbsLeft", bounds.width, unitsX), margin("_right", "_isAbsRight", bounds.width, unitsX),
+                  margin("_horizontalCenter", "_isAbsHorizontalCenter", bounds.width, unitsX));
         alignAxis(false, kBottom, kTop, kVCenter, bounds.bottom, bounds.height, node->anchorY,
                   node->effectiveScaleY(), node->posY, node->height,
-                  margin("_bottom", "_isAbsBottom", bounds.height), margin("_top", "_isAbsTop", bounds.height),
-                  margin("_verticalCenter", "_isAbsVerticalCenter", bounds.height));
+                  margin("_bottom", "_isAbsBottom", bounds.height, unitsY), margin("_top", "_isAbsTop", bounds.height, unitsY),
+                  margin("_verticalCenter", "_isAbsVerticalCenter", bounds.height, unitsY));
         refreshPath(node);
     }
 
     void updateSize(LayoutNode& entry, bool width) {
-        if (entry.sizeTarget == nullptr) return;
+        if (!entry.fullscreenSize && entry.sizeTarget == nullptr) return;
         const char* field = width ? dxwidget::widthOffset : dxwidget::heightOffset;
         const ordered_json& value = member(entry.widget->json(), field);
         const double offset = numOr(value, 0.0);
-        const double size = (width ? entry.sizeTarget->width : entry.sizeTarget->height) + offset;
+        double size;
+        if (entry.fullscreenSize) {
+            Bounds bounds;
+            double unitsX, unitsY;
+            const double scale = std::abs(width ? entry.node->effectiveScaleX() : entry.node->effectiveScaleY());
+            if (!(scale > 0) || !dxWidgetFullscreenBounds(*entry.node, bounds, unitsX, unitsY)) return;
+            size = ((width ? bounds.width : bounds.height) + offset / (width ? unitsX : unitsY)) / scale;
+        } else size = (width ? entry.sizeTarget->width : entry.sizeTarget->height) + offset;
         if ((!value.is_null() && !value.is_number()) || !std::isfinite(size)) {
             if (diagnostics_ != nullptr && invalidSizes_.emplace(entry.node->idx, width).second) {
                 report(entry, *entry.widget, "widget-size-anchor-invalid-size", field,
                        "[Widget] 尺寸跟随无法计算有限数值: " + entry.node->name,
-                       {{"targetSourceObjectIndex", entry.sizeTarget->idx}, {"offset", value}});
+                       {{"targetSourceObjectIndex", entry.sizeTarget ? entry.sizeTarget->idx : -1}, {"offset", value}});
             }
             return;
         }
@@ -1076,6 +1097,46 @@ private:
 };
 
 } // namespace
+
+bool usesDxFullscreen(Node* node) {
+    if (!node || !node->active) return false;
+    if (const Comp* widget = node->widget()) {
+        const auto& data = widget->json();
+        if (dxwidget::fullscreen(data, dxwidget::positionType) ||
+            (dxwidget::fullscreen(data, dxwidget::sizeType) && sizeAnchorAxes(*widget))) return true;
+    }
+    return std::any_of(node->children.begin(), node->children.end(), usesDxFullscreen);
+}
+
+bool dxWidgetFullscreenBounds(const Node& node, Bounds& out, double& unitsX, double& unitsY) {
+    std::vector<const Node*> parents;
+    const Node* canvas = nullptr;
+    for (const Node* current = &node; current; current = current->parent) {
+        if (current != &node) parents.push_back(current);
+        if (std::any_of(current->comps.begin(), current->comps.end(), [](const Comp& c) {
+            return c.type == "cc.Canvas" && c.enabled();
+        })) canvas = current;
+    }
+    const auto transform = widgetPathTransform(parents);
+    Linear inverse;
+    if (!invertLinear(transform.basis, inverse)) return false;
+    unitsX = std::hypot(transform.basis.a, transform.basis.b);
+    unitsY = std::hypot(transform.basis.c, transform.basis.d);
+    // In prefab mode Creator measures from the design frame's lower-left corner.
+    double left = 0, bottom = 0;
+    if (canvas) {
+        std::vector<const Node*> path;
+        for (auto* current = canvas; current; current = current->parent) path.push_back(current);
+        const auto center = widgetPathTransform(path);
+        left = center.x - dxDesignWidth * 0.5;
+        bottom = center.y - dxDesignHeight * 0.5;
+    }
+    const double x = left + dxDesignWidth * 0.5 - transform.x, y = bottom + dxDesignHeight * 0.5 - transform.y;
+    const double w = std::abs(inverse.a) * dxDesignWidth + std::abs(inverse.c) * dxDesignHeight;
+    const double h = std::abs(inverse.b) * dxDesignWidth + std::abs(inverse.d) * dxDesignHeight;
+    out = {inverse.a * x + inverse.c * y - w / 2, inverse.b * x + inverse.d * y - h / 2, w, h};
+    return std::isfinite(out.left) && std::isfinite(out.bottom) && std::isfinite(w) && std::isfinite(h);
+}
 
 bool dxWidgetProjectedTargetBounds(const Node& node, const Node& target, const ordered_json& widget, Bounds& out) {
     const auto paths = widgetCrossPaths(node, target);
@@ -1200,7 +1261,13 @@ Bounds computeLayout(Node* root, double canvasW, double canvasH, bool cocosCanva
     // 居中可见；整屏面板的根节点本就等于画布大小，只是有动画节点向外溢出（例：PanelLeftBag 的
     // 根节点正好 1600×900、联合包围盒 2110×1100），此时画布本身就是取景框，平移只会把可见的
     // 那一部分推出画布。
-    if (placement) {
+    if (dxProject && usesDxFullscreen(root) && !root->getEnabledComponent("cc.Canvas")) {
+        // The prefab design frame starts at scene (0,0). Move the viewport origin
+        // without changing the authored local transform used by Widget projection.
+        root->worldAnchorX = root->posX + (canvasW - dxDesignWidth) * 0.5 + (placement ? placement->x : 0);
+        root->worldAnchorY = root->posY + (canvasH - dxDesignHeight) * 0.5 + (placement ? placement->y : 0);
+        refreshWorldBounds(root);
+    } else if (placement) {
         translateTree(root, placement->x, placement->y);
     } else if (centerContentByBounds) {
         // renderer._build_viewport 的 _root_matches_canvas_size 分支：根节点自身尺寸等于画布尺寸

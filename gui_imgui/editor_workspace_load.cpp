@@ -155,6 +155,7 @@ void prepareLayout(LoadTask& task) {
     options.dxLocale = st.preview.dxLocale;
     options.dxFontSizeOffset = st.preview.dxFontSizeOffset;
     options.dxLocalizationDependencies = &st.preview.dxLocalizationDependencies;
+    options.dxDesignViewport = st.hdProject;
     options.canvasW = st.canvas.previewCanvasWidth;
     options.canvasH = st.canvas.previewCanvasHeight;
     options.cocosCanvas = st.preview.cocosCanvas;
@@ -190,8 +191,9 @@ void prepareResources(LoadTask& task) {
     st.preview.previewTextRaster = pr::createTextRaster(task.textBackend, task.error);
     if (!st.preview.previewTextRaster) return;
     auto& ro = st.preview.previewRenderOptions;
-    ro.canvasWidth = st.canvas.previewCanvasWidth;
-    ro.canvasHeight = st.canvas.previewCanvasHeight;
+    const bool fullscreen = st.hdProject && pr::usesDxFullscreen(st.preview.previewTree->root);
+    ro.canvasWidth = fullscreen ? pr::dxDesignWidth : st.canvas.previewCanvasWidth;
+    ro.canvasHeight = fullscreen ? pr::dxDesignHeight : st.canvas.previewCanvasHeight;
     ro.showBackground = st.preview.showBackground; ro.showText = !st.preview.noText;
     ro.sprites = st.preview.sprites;
     ro.lua = !st.hdProject && st.preview.injectLua;
@@ -202,14 +204,14 @@ void prepareResources(LoadTask& task) {
     // Prewarming never starts a native SFX process or advances an animation.
     ro.sfxExternalFrame = true;
     st.preview.skeleton = pr::collectSliceSkeleton(st.preview.previewTree->root,
-        st.canvas.previewCanvasHeight, st.preview.visualProbeIndex.get());
+        ro.canvasHeight, st.preview.visualProbeIndex.get());
     int order = 0; std::vector<int> path{0};
     collectHits(st.preview.skeleton, path, order, st.selection.hits, st, true);
-    st.preview.imgW = st.canvas.previewCanvasWidth;
-    st.preview.imgH = st.canvas.previewCanvasHeight;
+    st.preview.imgW = ro.canvasWidth;
+    st.preview.imgH = ro.canvasHeight;
     pr::Viewport viewport;
-    viewport.imgW = st.canvas.previewCanvasWidth;
-    viewport.imgH = st.canvas.previewCanvasHeight;
+    viewport.imgW = ro.canvasWidth;
+    viewport.imgH = ro.canvasHeight;
     collectPreviewRects(*st.preview.previewTree->root, viewport, st.preview.previewTree->byIdx,
                         *st.preview.visualProbeIndex, st.preview.lastNodeRects, st.preview.contentBounds);
     int selected = st.restoreWorkspace.is_object() ? st.restoreWorkspace.value("selected", -1) : -1;

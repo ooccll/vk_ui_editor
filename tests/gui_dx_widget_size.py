@@ -1,6 +1,7 @@
 """Exercise the DX Widget size target through the inspector and the CLI state pipeline."""
 import argparse
 import json
+import math
 import os
 import subprocess
 from pathlib import Path
@@ -124,6 +125,28 @@ def test_layout(exe, dx, vk):
     calculated = state(data)
     size(calculated, 2, 160, 40)
     size(calculated, 3, 155, 60)
+    data = fixture()
+    widget = data[5]
+    widget.update({"_N$targetType": 1, "_alignFlags": 45, "_target": ref(3)})
+    calculated = state(data)
+    size(calculated, 2, 1280, 960)
+    assert calculated[2]["position"]["x"] == 640 and calculated[2]["position"]["y"] == 480
+    widget.update({"_N$targetType": 0, "_target": None, "_alignFlags": 8, "_left": 10,
+                   "_N$sizeAnchorTargetType": 1, "sizeAnchorWidth": True, "sizeAnchorHeight": True})
+    calculated = state(data)
+    size(calculated, 2, 1280, 960)
+    assert calculated[2]["position"]["x"] == -200 + 10 + 640
+    widget.update({"_N$targetType": 1, "_N$sizeAnchorTargetType": 0, "sizeAnchorTarget": ref(3)})
+    calculated = state(data)
+    size(calculated, 2, 80, 60)
+    assert calculated[2]["position"]["x"] == 50
+    widget.update({"_N$sizeAnchorTargetType": 1, "_alignFlags": 0, "sizeAnchorWidthOffset": 20})
+    data[1]["_trs"]["array"][7:9] = [2, 2]
+    data[2]["_trs"]["array"][7] = -2
+    size(state(data), 2, 325, 480)
+    data[1]["_eulerAngles"]["z"] = 90
+    rotated = state(data)[2]["contentSize"]
+    assert math.isclose(rotated["width"], 245) and math.isclose(rotated["height"], 640), rotated
     print("PASS DX and VK layout, independent axes, dependency chain, stretch, cycle and Layout")
 
 
@@ -176,6 +199,16 @@ def test_inspector(exe, dx, vk):
     assert not control["width"]["directEditable"] and not control["height"]["directEditable"]
     controller, = control["height"]["controllers"]
     assert controller["target"]["id"] == 3
+    def select_screen(frame, key):
+        return hover_click(frame, key) + hover_click(frame + 5, key + ":option:全屏")
+    position_type, size_type = "5:/_N$targetType", "5:/_N$sizeAnchorTargetType"
+    toggled, _, screen_file = run("dx_fullscreen", [scroll] + select_screen(8, position_type) +
+        select_screen(20, size_type) + [action(33, "undo"), action(36, "redo"), action(40, "save")], saved)
+    screen = json.loads(screen_file)
+    assert screen[5]["_N$targetType"] == screen[5]["_N$sizeAnchorTargetType"] == 1, toggled["error"]
+    shown, before, after = run("dx_fullscreen_reopen", [scroll], screen)
+    assert before == after and target + ":choose" not in shown["controls"]
+    assert "5:/_target:choose" not in shown["controls"] and target + ":warning" not in shown["controls"]
     cleared, _, after = run("dx_clear_disable", [scroll] + hover_click(8, height) +
         hover_click(16, target + ":clear") + [action(23, "save")], saved)
     assert not cleared["dirty"] and not cleared["error"]

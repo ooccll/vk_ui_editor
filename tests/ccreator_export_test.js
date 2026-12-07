@@ -201,6 +201,18 @@ function dxExportRegression() {
   }
 
   const schemaText = fs.readFileSync(schema, 'utf8');
+  {
+    const name = 'FullscreenWidget';
+    const prefab = path.join(assets, 'Samples', name + '.prefab');
+    write(prefab, fixture([{__type__: 'cc.Widget', _N$targetType: 1, _N$sizeAnchorTargetType: 1,
+      _alignFlags: 8, sizeAnchorWidth: true, sizeAnchorHeight: true}]));
+    if (schemaText.includes('targetType:WidgetTargetType')) {
+      const widget = find(readBinary(result({prefab}), name), 'widget');
+      check(widget.targetType === 'Fullscreen' && widget.sizeAnchor.targetType === 'Fullscreen',
+        'both fullscreen targets survive binary readback');
+    } else fails(() => result({prefab}), 'r7137');
+  }
+
   if (schemaText.includes('alignment:ButtonTipsAlignment = AUTO')) {
     const alignments = [
       [undefined, 1, 1], [0, 3, 'TOP_CENTER'], [1, 1, 1], [2, 2, 'TOP_LEFT'],

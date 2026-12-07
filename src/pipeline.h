@@ -33,6 +33,7 @@ struct PipelineOptions {
     double canvasH = 900.0;
     // 与参考实现 state_diff._prepare_state 一致：始终按 cocos_canvas=True 计算
     bool cocosCanvas = true;
+    bool dxDesignViewport = false;
     // 仅预览用：按整棵树的内容包围盒居中（见 computeLayout 的说明）。默认 false，
     // CLI / 状态 / 对拍路径保持参考实现的「锚点居中」口径。
     bool centerContentByBounds = false;

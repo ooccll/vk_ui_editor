@@ -4,6 +4,12 @@
 
 namespace pr::dxwidget {
 
+inline constexpr char positionType[] = "_N$targetType";
+inline constexpr char sizeType[] = "_N$sizeAnchorTargetType";
+inline bool fullscreen(const ordered_json& widget, const char* key) {
+    return intOr(member(widget, key), 0) == 1;
+}
+
 inline constexpr char target[] = "sizeAnchorTarget";
 inline constexpr char width[] = "sizeAnchorWidth";
 inline constexpr char height[] = "sizeAnchorHeight";
@@ -17,7 +23,7 @@ inline bool enabled(const ordered_json& widget, const char* axis) {
 inline bool isSizeAnchorField(std::string_view key) {
     if (key.rfind("_N$", 0) == 0) key.remove_prefix(3);
     else if (!key.empty() && key.front() == '_') key.remove_prefix(1);
-    return key == target || key == width || key == height || key == widthOffset || key == heightOffset;
+    return key == "targetType" || key == "sizeAnchorTargetType" || key == target || key == width || key == height || key == widthOffset || key == heightOffset;
 }
 
 inline constexpr int top = 1;

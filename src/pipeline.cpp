@@ -488,7 +488,16 @@ void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
         const auto canvas = computeLayout(root, opt.canvasW, opt.canvasH, opt.cocosCanvas, textMeasure,
                                           centerByBounds, opt.previewPlacement, index.paths().isHd,
                                           opt.diagnostics, finishGeometry);
-        if (opt.widgetCanvas) *opt.widgetCanvas = canvas;
+        Bounds displayedCanvas = canvas;
+        if (dxProject && opt.dxDesignViewport && usesDxFullscreen(root)) {
+            const double dx = (dxDesignWidth - opt.canvasW) * 0.5, dy = (dxDesignHeight - opt.canvasH) * 0.5;
+            root->worldAnchorX += dx;
+            root->worldAnchorY += dy;
+            refreshWorldBounds(root);
+            displayedCanvas.left += dx;
+            displayedCanvas.bottom += dy;
+        }
+        if (opt.widgetCanvas) *opt.widgetCanvas = displayedCanvas;
     }
 
     refreshDxLabelEllipsis(root, index, refresh);

@@ -62,6 +62,8 @@ inline ordered_json positionControl(const inspector::EditDocument& d, int object
             auto c = ordered_json{{"kind","Widget"},{"object",ref(d,widget)},{"node",ref(d,node)},
                 {"parameters",ordered_json::array()},{"target",parameter(o,"target")},
                 {"hint","修改启用的边距/居中偏移，保留原对齐方式和 px/百分比单位"}};
+            if (dxProject && pr::dxwidget::fullscreen(o,pr::dxwidget::positionType))
+                c["target"] = "Fullscreen";
             for (int i=axis*3; i<axis*3+3; ++i) if (alignFlags & masks[i]) {
                 auto p=parameter(o,keys[i]); const auto unit=parameter(o,units[i]);
                 p["unit"] = unit["value"] == false ? "percentRatio" : "px"; p["unitProperty"]=unit;
@@ -95,16 +97,18 @@ inline ordered_json positionControl(const inspector::EditDocument& d, int object
         const auto& o = d.doc.arr[widget];
         const auto& sizeTarget = pr::member(o, pr::dxwidget::target);
         const int targetId = refId(sizeTarget);
+        const bool screenSize = dxProject && pr::dxwidget::fullscreen(o,pr::dxwidget::sizeType);
         const bool validSizeTarget = dxProject && targetId >= 0 &&
                                      inspector::widgetSizeTargetError(d.doc.arr,widget,targetId).empty();
         for(int axis=0;axis<2;++axis) {
             const char* dimension = axis ? "height" : "width";
             const char* follow = axis ? pr::dxwidget::height : pr::dxwidget::width;
-            if (validSizeTarget && pr::dxwidget::enabled(o,follow)) {
+            if ((validSizeTarget || screenSize) && pr::dxwidget::enabled(o,follow)) {
                 const char* offset = axis ? pr::dxwidget::heightOffset : pr::dxwidget::widthOffset;
                 auto c = sizeController(widget,"Widget",{pr::dxwidget::target,follow,offset},
                     "尺寸取目标节点的内容尺寸加本轴增量，下限为 0");
-                c["target"] = ref(d,targetId);
+                c["target"] = screenSize ? ordered_json("Fullscreen") : ref(d,targetId);
+                if (screenSize) c["hint"] = "尺寸跟随全屏设计框及本轴增量";
                 add(dimension,std::move(c));
                 continue;
             }

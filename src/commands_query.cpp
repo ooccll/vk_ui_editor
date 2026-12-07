@@ -925,7 +925,7 @@ int cmdQuery(const Args& a) {
                 }
                 d["widgetMargins"] = margins;
                 if (dxProject) {
-                    for (const char* key : {pr::dxwidget::target, pr::dxwidget::width, pr::dxwidget::height,
+                    for (const char* key : {pr::dxwidget::positionType, pr::dxwidget::sizeType, pr::dxwidget::target, pr::dxwidget::width, pr::dxwidget::height,
                                             pr::dxwidget::widthOffset, pr::dxwidget::heightOffset}) {
                         const auto field = wd.find(key);
                         if (field != wd.end()) d[key] = *field;

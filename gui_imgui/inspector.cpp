@@ -2806,13 +2806,22 @@ void drawWidgetSizeDiagram(bool followWidth, bool followHeight, float scale) {
 }
 } // namespace
 
+void Inspector::drawWidgetTargetType(int id, const char* key) {
+    const auto prop = document_->describeProperty(id, key);
+    ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+    ImGui::TextWrapped("%s", prop.label.c_str());
+    ImGui::TableSetColumnIndex(1);
+    drawScalar(id, "/" + prop.key, prop, propertyValue(document_->doc.arr[id], prop));
+}
+
 void Inspector::drawWidgetSizeFollow(int id) {
     namespace dx = pr::dxwidget;
     const auto& widget = document_->doc.arr[id];
     const auto target = pr::member(widget, dx::target);
     const bool followWidth = dx::enabled(widget, dx::width);
     const bool followHeight = dx::enabled(widget, dx::height);
-    ImGui::SetNextItemOpen(!target.is_null() || followWidth || followHeight, ImGuiCond_Once);
+    const bool fullscreen = dx::fullscreen(widget, dx::sizeType);
+    ImGui::SetNextItemOpen(fullscreen || !target.is_null() || followWidth || followHeight, ImGuiCond_Once);
     const bool open = ImGui::CollapsingHeader("尺寸跟随");
     record(std::to_string(id) + ":widget-size-follow");
     if (!open) return;
@@ -2829,22 +2838,25 @@ void Inspector::drawWidgetSizeFollow(int id) {
     if (ImGui::BeginTable("##size-target", 2, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("尺寸目标").x);
         ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
-        ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
-        const auto prop = document_->describeProperty(id, dx::target);
-        label(prop);
-        ImGui::TableSetColumnIndex(1);
-        const auto path = "/" + prop.key;
-        ImGui::PushID(prop.key.c_str());
-        const auto display = target.is_null() ? inspectorEnumLabel("Reference", "None", language_) :
-            targetError.empty() ? displayPath(referenceName(target)) : "无法解析的引用";
-        const float width = ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() - ImGui::GetStyle().ItemSpacing.x;
-        drawNodeReference(id, path, prop, target, display, targetError.empty(), std::max(1.0f, width));
-        ImGui::SameLine();
-        ImGui::BeginDisabled(target.is_null());
-        if (deleteIconButton("##clear", "清除尺寸目标")) queue(id, path, nullptr);
-        record(fieldId(id, path) + ":clear");
-        ImGui::EndDisabled();
-        ImGui::PopID();
+        drawWidgetTargetType(id, dx::sizeType);
+        if (!fullscreen) {
+            ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+            const auto prop = document_->describeProperty(id, dx::target);
+            label(prop);
+            ImGui::TableSetColumnIndex(1);
+            const auto path = "/" + prop.key;
+            ImGui::PushID(prop.key.c_str());
+            const auto display = target.is_null() ? inspectorEnumLabel("Reference", "None", language_) :
+                targetError.empty() ? displayPath(referenceName(target)) : "无法解析的引用";
+            const float width = ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() - ImGui::GetStyle().ItemSpacing.x;
+            drawNodeReference(id, path, prop, target, display, targetError.empty(), std::max(1.0f, width));
+            ImGui::SameLine();
+            ImGui::BeginDisabled(target.is_null());
+            if (deleteIconButton("##clear", "清除尺寸目标")) queue(id, path, nullptr);
+            record(fieldId(id, path) + ":clear");
+            ImGui::EndDisabled();
+            ImGui::PopID();
+        }
         ImGui::EndTable();
     }
     const bool twoAxes = ImGui::GetContentRegionAvail().x > 240 * scale_;
@@ -2866,7 +2878,7 @@ void Inspector::drawWidgetSizeFollow(int id) {
         }
         ImGui::EndTable();
     }
-    if (!targetError.empty() || (target.is_null() && (followWidth || followHeight))) {
+    if (!fullscreen && (!targetError.empty() || (target.is_null() && (followWidth || followHeight)))) {
         ImGui::TextWrapped("%s", targetError.empty() ? "请选择尺寸目标节点。" : targetError.c_str());
         record(fieldId(id, "/sizeAnchorTarget") + ":warning");
     }
@@ -3002,30 +3014,33 @@ void Inspector::drawWidget(int id) {
     if (ImGui::BeginTable("##widget-options", 2, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthStretch, 0.36f);
         ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 0.64f);
-        ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
-        auto targetProperty = propertyFor(o, "target");
-        if (isDx_) targetProperty.tooltip = "对齐同一预制内的其他节点；留空时使用直接父节点";
-        const auto targetLabel = inspectorLabel("Target", language_);
-        ImGui::TextWrapped("%s", targetLabel.c_str());
-        const auto targetLabelKey = fieldId(id, "/" + token(storageKey(o, targetProperty))) + ":label";
-        record(targetLabelKey); propertyLabels[targetLabelKey] = targetLabel;
-        itemTooltip(targetProperty.tooltip, scale_);
-        ImGui::TableSetColumnIndex(1);
-        const auto target = propertyValue(o, targetProperty);
-        const auto targetPath = "/" + token(storageKey(o, targetProperty)), targetKey = fieldId(id, targetPath);
-        const auto targetError = target.is_null() ? std::string{} :
-            widgetPositionTargetError(document_->doc.arr, id, refId(target), isDx_);
-        const bool validTarget = targetError.empty();
-        const auto noneCaption = inspectorEnumLabel("Reference", "None", language_);
-        const auto display = target.is_null() ? noneCaption : validTarget ? referenceName(target) : "无法解析的引用：" + target.dump();
-        propertyLabels[targetKey + ":value"] = display;
-        ImGui::PushID(targetKey.c_str());
-        drawNodeReference(id, targetPath, targetProperty, target, displayPath(display), validTarget);
-        ImGui::PopID();
-        if (!validTarget) {
-            ImGui::TableNextRow(); ImGui::TableSetColumnIndex(1);
-            ImGui::TextWrapped("%s，原引用已保留", targetError.c_str());
-            record(targetKey + ":warning");
+        if (isDx_) drawWidgetTargetType(id, pr::dxwidget::positionType);
+        if (!isDx_ || !pr::dxwidget::fullscreen(o, pr::dxwidget::positionType)) {
+            ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+            auto targetProperty = propertyFor(o, "target");
+            if (isDx_) targetProperty.tooltip = "对齐同一预制内的其他节点；留空时使用直接父节点";
+            const auto targetLabel = inspectorLabel("Target", language_);
+            ImGui::TextWrapped("%s", targetLabel.c_str());
+            const auto targetLabelKey = fieldId(id, "/" + token(storageKey(o, targetProperty))) + ":label";
+            record(targetLabelKey); propertyLabels[targetLabelKey] = targetLabel;
+            itemTooltip(targetProperty.tooltip, scale_);
+            ImGui::TableSetColumnIndex(1);
+            const auto target = propertyValue(o, targetProperty);
+            const auto targetPath = "/" + token(storageKey(o, targetProperty)), targetKey = fieldId(id, targetPath);
+            const auto targetError = target.is_null() ? std::string{} :
+                widgetPositionTargetError(document_->doc.arr, id, refId(target), isDx_);
+            const bool validTarget = targetError.empty();
+            const auto noneCaption = inspectorEnumLabel("Reference", "None", language_);
+            const auto display = target.is_null() ? noneCaption : validTarget ? referenceName(target) : "无法解析的引用：" + target.dump();
+            propertyLabels[targetKey + ":value"] = display;
+            ImGui::PushID(targetKey.c_str());
+            drawNodeReference(id, targetPath, targetProperty, target, displayPath(display), validTarget);
+            ImGui::PopID();
+            if (!validTarget) {
+                ImGui::TableNextRow(); ImGui::TableSetColumnIndex(1);
+                ImGui::TextWrapped("%s，原引用已保留", targetError.c_str());
+                record(targetKey + ":warning");
+            }
         }
         ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
         const auto modeLabel = inspectorLabel("Align Mode", language_);

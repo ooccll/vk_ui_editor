@@ -625,6 +625,7 @@ bool preparePreviewLayout(Application& app, WorkspaceState& st, PreviewRenderFra
     if (st.hdProject) frame.po.textureDependencies = frame.atlas;
     frame.po.canvasW = static_cast<double>(st.canvas.previewCanvasWidth);
     frame.po.canvasH = static_cast<double>(st.canvas.previewCanvasHeight);
+    frame.po.dxDesignViewport = st.hdProject;
     frame.po.cocosCanvas = st.preview.cocosCanvas;             // 与 render 子命令同口径（本版默认 false，见 WorkspaceState 注释）
     // 预览专用：按整棵树的内容包围盒居中。根锚点不是 (0.5,0.5) 的 prefab（如列表 cell）按参考
     // 口径会有一半伸出画布被裁掉；根节点自带 cc.Widget(left/right/top/bottom) 时，根节点的贴边
@@ -711,8 +712,9 @@ void preparePreviewResources(Application& app, WorkspaceState& st, PreviewRender
 
     if (frame.indexRef != app.startupAssets.index) warmFontNamesInBackground(app, frame.indexRef);
     frame.ro = pr::RenderOptions{};
-    frame.ro.canvasWidth = st.canvas.previewCanvasWidth;
-    frame.ro.canvasHeight = st.canvas.previewCanvasHeight;
+    const bool fullscreen = st.hdProject && pr::usesDxFullscreen(frame.tree->root);
+    frame.ro.canvasWidth = fullscreen ? pr::dxDesignWidth : st.canvas.previewCanvasWidth;
+    frame.ro.canvasHeight = fullscreen ? pr::dxDesignHeight : st.canvas.previewCanvasHeight;
     frame.ro.scale = 1.0;
     frame.ro.showBackground = st.preview.showBackground;
     frame.ro.showText = !st.preview.noText;
@@ -971,7 +973,7 @@ bool publishPreviewFrame(Application& app, WorkspaceState& st, PreviewRenderFram
         pr::ProfScope _p("gui.collectSliceSkeleton");
         // 传真实 index：骨架才会带 sprite/text 字段（线框填充与节点名的判定需要）
         st.preview.skeleton = pr::collectSliceSkeleton(frame.tree->root,
-            static_cast<double>(st.canvas.previewCanvasHeight), &(*frame.indexRef));
+            static_cast<double>(frame.vp.imgH), &(*frame.indexRef));
     }
     // 视觉边界不再在打开时全量预计算：每个带精灵/文字的节点都要跑一次全画布渲染
     // （当前画布尺寸各加一圈余量的帧缓冲 + 全图像素扫描），上千节点的面板会因此卡住数秒到数十秒。

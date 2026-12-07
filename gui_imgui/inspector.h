@@ -384,6 +384,7 @@ private:
     bool labelUsesBitmapFont(const ordered_json& label, const std::vector<Property>& fields);
     void drawSkew(int id, int depth);
     void drawWidget(int id);
+    void drawWidgetTargetType(int id, const char* key);
     void drawWidgetSizeFollow(int id);
     void drawSfx(int id);
     void drawAnimation(int id);
