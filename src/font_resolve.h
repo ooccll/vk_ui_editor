@@ -6,11 +6,14 @@
 namespace pr {
 
 struct Node;
+struct DxFontSchemeStyle;
 // Per-preview value, copied into background jobs; never changes prefab data.
 struct PreviewFontOverride {
     std::string file;
     double offsetY = 0;
 };
+PreviewFontOverride resolveDxSchemeFont(const DxFontSchemeStyle& style, const std::string& assetsRoot,
+                                       const PreviewFontOverride& slot = {});
 void applyPreviewFontOverride(Node* root, const AssetIndex& index,
                               const PreviewFontOverride& font);
 

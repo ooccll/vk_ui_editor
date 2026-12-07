@@ -75,7 +75,7 @@ struct DxTextCatalog {
 
     const DxNamedColor* findColor(std::string_view name) const;
     std::optional<DxFontSchemeStyle> resolveScheme(int id, const DxFontSchemeOptions& options,
-                                                   std::string& error) const;
+                                                   std::string& error, const DxFontScheme* draft = nullptr) const;
 };
 
 // Reads a snapshot of the DX product's font and color configuration.

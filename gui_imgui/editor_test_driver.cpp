@@ -733,6 +733,13 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
         ImVec2(action.value("x", 0.0f), action.value("y", 0.0f)));
     else if (op == "wait") Sleep(std::min(action.value("ms", 0u), 5000u));
     else if (op == "frame-delta") ImGui::GetIO().DeltaTime = std::max(0.001f, action.value("seconds", 0.001f));
+    else if (op == "font-sample-checkpoint") {
+        const auto& panel = app.dxFontCatalog;
+        details["ready"] = bool(panel.sampleTexture);
+        details["errorText"] = panel.sampleError;
+        details["missing"] = panel.missingGlyphs;
+        details["text"] = panel.sampleText;
+    }
     else if (op == "scroll-checkpoint") {
         details["enabled"] = st.preview.scroll.enabled;
         details["bars"] = ordered_json::array();

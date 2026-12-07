@@ -232,23 +232,14 @@ bool DxTextPreview::applyFontScheme(Node& node, const Comp& owner, int schemeId,
         return false;
     }
 
-    double offsetY = 0;
-    std::string fontFile;
-    if (style->source == "fontID" && !options.previewFont.file.empty()) {
-        fontFile = options.previewFont.file;
-        offsetY = options.previewFont.offsetY;
-    } else if (style->source == "system") {
-        fontFile = resolveSystemFamilyFile(ordered_json{{"_fontFamily", style->asset}});
-    } else {
-        fontFile = (u8path(index.paths().assetsRoot) / u8path(style->asset)).u8string();
-    }
-    if (fontFile.empty() || !loadFontTables(fontFile)) {
+    auto font = resolveDxSchemeFont(*style, index.paths().assetsRoot, options.previewFont);
+    if (font.file.empty() || !loadFontTables(font.file)) {
         report(node, owner, "label-font-scheme", "字体方案资源无法读取：" + style->asset);
         return false;
     }
 
-    node.previewFontFile = std::move(fontFile);
-    node.previewFontOffsetY = offsetY;
+    node.previewFontFile = std::move(font.file);
+    node.previewFontOffsetY = font.offsetY;
     node.labelFontScheme = std::make_shared<DxFontSchemeStyle>(std::move(*style));
     return true;
 }

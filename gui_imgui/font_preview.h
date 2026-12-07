@@ -1,7 +1,7 @@
 #pragma once
 #include "raster_image.h"
 
-namespace pr { class GlyphEngine; }
+namespace pr { class GlyphEngine; struct DxFontSchemeStyle; }
 
 namespace inspector {
 
@@ -19,6 +19,14 @@ struct FontPreviewMetadata {
     size_t glyphCount = 0;
     bool hasGlyphs = false;
 };
+
+struct SchemeSample {
+    pr::Image image;
+    std::string error, missing;
+    double scale = 1;
+};
+SchemeSample renderSchemeSample(const pr::DxFontSchemeStyle& style, const std::string& assetsRoot,
+                                const std::string& backend, const std::string& text, int width, int height);
 
 bool renderFontPreview(const std::string& prefab, const std::string& uuid,
                        const FontPreviewSettings& settings, pr::GlyphEngine& engine,

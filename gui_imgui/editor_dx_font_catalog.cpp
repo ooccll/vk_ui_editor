@@ -2,6 +2,7 @@
 #include "ccreator_export.h"
 #include "dx_text_catalog.h"
 #include "editor_context.h"
+#include "editor_ui.h"
 #include "editor_preview.h"
 #include "editor_test_driver.h"
 #include "editor_workspace.h"
@@ -79,6 +80,7 @@ void pollJob(Application& app, WorkspaceState& st, Panel& panel) {
             panel.draft = nullptr;
         }
         panel.snapshot = std::move(result);
+        panel.sampleKey = nullptr;
         panel.status = saving ? "制作配置已保存" : "";
         if (saving) refreshFontPreviews(app, st, panel);
     } catch (const std::exception& exception) {
@@ -143,12 +145,15 @@ void drawFields(Panel& panel, WorkspaceState& st) {
     fontChoice(panel, draft["font"]);
     recordUiControl(st, "dx-font-resource");
     ImGui::InputDouble("缩放", &draft["scale"].get_ref<double&>(), 0.05, 0.25, "%.4g");
+    recordUiControl(st, "dx-font-scale");
     colorChoice(panel, "文字颜色", draft["color"]);
     int width = draft["outline"].value("width", 0);
     if (ImGui::InputInt("描边宽度", &width)) draft["outline"]["width"] = width;
+    recordUiControl(st, "dx-font-outline-width");
     colorChoice(panel, "描边颜色", draft["outline"]["color"]);
     int size = draft["shadow"].value("size", 0);
     if (ImGui::InputInt("投影大小", &size)) draft["shadow"]["size"] = size;
+    recordUiControl(st, "dx-font-shadow-size");
     colorChoice(panel, "投影颜色", draft["shadow"]["color"]);
 }
 
@@ -286,6 +291,89 @@ void drawEdit(Application& app, Panel& panel, WorkspaceState& st, const ordered_
     recordUiControl(st, "dx-font-cancel");
 }
 
+inspector::SchemeSample makeSample(const ordered_json& row, const std::string& resource,
+                                  const std::string& project, const pr::DxFontSchemeOptions& options,
+                                  const std::string& backend, const std::string& text, int width, int height) {
+    inspector::SchemeSample sample;
+    const auto table = pr::dxTextCatalogFor(u8path(resource),sample.error);
+    if (!table) return sample;
+    pr::DxFontScheme draft;
+    draft.fontId = row.value("font",-1);
+    draft.scale = row.value("scale",1.);
+    draft.colorName = row.value("color","");
+    const auto effect = [&](const char* name, const char* amount, int& size, std::string& color) {
+        const auto& values = pr::member(row,name);
+        size = pr::intOr(pr::member(values,amount),0);
+        color = pr::strOr(pr::member(values,"color"),"");
+    };
+    effect("outline","width",draft.outlineWidth,draft.outlineColorName);
+    effect("shadow","size",draft.shadowSize,draft.shadowColorName);
+    const auto style = table->resolveScheme(row.value("id",-1),options,sample.error,&draft);
+    if (!style) return sample;
+    return inspector::renderSchemeSample(*style,(u8path(project)/"assets").u8string(),backend,text,width,height);
+}
+
+void drawSchemeSample(Application& app, WorkspaceState& st, Panel& panel, const ordered_json& row) {
+    const float dpi = app.theme.scale;
+    ImGui::Separator();
+    inputString("试样文字", panel.sampleText);
+    recordUiControl(st, "dx-font-sample-text");
+    if (ImGui::RadioButton("深色背景", !panel.sampleLight)) panel.sampleLight = false;
+    ImGui::SameLine();
+    if (ImGui::RadioButton("浅色背景", panel.sampleLight)) panel.sampleLight = true;
+    recordUiControl(st, "dx-font-sample-light");
+    const float width = std::max(32.f,ImGui::GetContentRegionAvail().x);
+    const int innerWidth = std::max(1,int(width/dpi)-16), height = 96;
+    pr::DxFontSchemeOptions options;
+    options.locale = st.preview.dxLocale;
+    options.fontOffset = st.preview.dxFontSizeOffset;
+    const auto& backend = app.platform.previewTextBackend;
+    const ordered_json key = {row, panel.sampleText, options.locale, options.fontOffset, backend,
+                              innerWidth, panel.snapshot.value("diskRevision","")};
+    if (panel.sampleJob.valid() && panel.sampleJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        inspector::SchemeSample result;
+        try { result = panel.sampleJob.get(); }
+        catch (const std::exception& e) { result.error = e.what(); }
+        if (panel.pendingSampleKey == key) {
+            panel.sampleKey = key;
+            panel.sampleError = std::move(result.error);
+            panel.missingGlyphs = std::move(result.missing);
+            panel.sampleTexture.reset();
+            if (!result.image.empty()) {
+                auto* srv = uploadUiTexture(app,result.image);
+                if (!srv) panel.sampleError = "试样纹理上传失败";
+                else panel.sampleTexture = std::shared_ptr<void>(srv, [](void* texture) {
+                    static_cast<ID3D11ShaderResourceView*>(texture)->Release();
+                });
+                panel.sampleWidth = result.image.width * result.scale;
+                panel.sampleHeight = result.image.height * result.scale;
+            }
+        }
+    }
+    if (panel.sampleKey != key && !panel.sampleJob.valid()) {
+        panel.pendingSampleKey = key;
+        panel.sampleJob = std::async(std::launch::async,makeSample,row,panel.resource,panel.project,options,
+                                     backend,panel.sampleText,innerWidth,height);
+    }
+    const ImVec2 p = ImGui::GetCursorScreenPos(), size(width,(height+12)*dpi);
+    const ImVec2 end(p.x + size.x,p.y + size.y);
+    auto* draw = ImGui::GetWindowDrawList();
+    draw->AddRectFilled(p,end,panel.sampleLight ? IM_COL32(242,242,242,255) : IM_COL32(32,37,43,255));
+    if (panel.sampleKey == key && panel.sampleTexture) {
+        draw->PushClipRect(p,end,true);
+        const ImVec2 start(p.x+8*dpi,p.y+6*dpi);
+        draw->AddImage(reinterpret_cast<ImTextureID>(panel.sampleTexture.get()),start,
+                       {start.x+float(panel.sampleWidth)*dpi,start.y+float(panel.sampleHeight)*dpi});
+        draw->PopClipRect();
+    }
+    ImGui::Dummy(size);
+    recordUiControl(st,"dx-font-sample");
+    if (panel.sampleKey == key) {
+        if (!panel.sampleError.empty()) ImGui::TextWrapped("%s", panel.sampleError.c_str());
+        if (!panel.missingGlyphs.empty()) ImGui::TextWrapped("缺字：%s", panel.missingGlyphs.c_str());
+    }
+}
+
 void drawList(Panel& panel, WorkspaceState& st, float scale) {
     inputString("搜索##font-catalog", panel.search);
     recordUiControl(st, "dx-font-search");
@@ -325,7 +413,7 @@ void drawDxFontCatalog(Application& app, WorkspaceState& st) {
     auto& panel = app.dxFontCatalog;
     pollJob(app, st, panel);
     if (std::exchange(panel.requested, false)) ImGui::OpenPopup(title);
-    ImGui::SetNextWindowSize(ImVec2(650 * app.theme.scale, 580 * app.theme.scale), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(ImVec2(650 * app.theme.scale, 660 * app.theme.scale), ImGuiCond_Appearing);
     if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_NoSavedSettings)) return;
     const bool loading = panel.task.valid();
     ImGui::BeginDisabled(loading || panel.edit != Edit::None);
@@ -366,6 +454,10 @@ void drawDxFontCatalog(Application& app, WorkspaceState& st) {
         recordUiControl(st, "dx-font-remove");
         ImGui::EndDisabled();
         if (row) drawReferences(panel, *row);
+    }
+    if (!panel.showColors && panel.edit != Edit::Remove) {
+        if (panel.edit != Edit::None) drawSchemeSample(app, st, panel, panel.draft);
+        else if (row) drawSchemeSample(app, st, panel, *row);
     }
     if (panel.edit == Edit::None && !panel.resource.empty()) {
         if (ImGui::Button("重新载入")) startJob(panel);

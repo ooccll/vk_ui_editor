@@ -3,11 +3,50 @@
 #include "bmfont.h"
 #include "font_tables.h"
 #include "glyph_raster.h"
+#include "dx_text_catalog.h"
+#include "label_paint.h"
 #include <algorithm>
 #include <cmath>
 #include <set>
 
 namespace inspector {
+
+SchemeSample renderSchemeSample(const pr::DxFontSchemeStyle& style, const std::string& assetsRoot,
+                                const std::string& backend, const std::string& text, int width, int height) {
+    SchemeSample sample;
+    sample.scale = style.scale;
+    const auto font = pr::resolveDxSchemeFont(style, assetsRoot);
+    std::error_code ec;
+    const auto* tables = fs::is_regular_file(u8path(font.file), ec) ? pr::loadFontTables(font.file) : nullptr;
+    if (!tables || !tables->valid) {
+        sample.error = "无法读取试样字体：" + style.asset;
+        return sample;
+    }
+    std::set<uint32_t> missing;
+    for (auto cp : pr::utf8ToCodepoints(text)) {
+        if (cp > 32 && !tables->cmap.count(cp)) missing.insert(cp);
+    }
+    sample.missing = pr::codepointsToUtf8({missing.begin(), missing.end()});
+    if (text.empty() || style.scale == 0) return sample;
+    if (!(style.scale > 0) || !std::isfinite(style.scale)) {
+        sample.error = "请输入有效的字体缩放";
+        return sample;
+    }
+    const ordered_json label = {{"_N$overflow",1},{"_enableWrapText",true},{"_N$verticalAlign",1}};
+    const auto layout = pr::measureLabel(label, {}, false, {}, false,
+        std::clamp(width/style.scale,1.,2048.), std::clamp(height/style.scale,1.,512.), tables, &style, &text);
+    if (layout.canvasWidth > 4096 || layout.canvasHeight > 2048 || style.fontSize > 2048) {
+        sample.error = "字体尺寸或效果超出试样纹理范围";
+        return sample;
+    }
+    auto raster = pr::createTextRaster(backend,sample.error);
+    if (!raster) return sample;
+    pr::LabelPaintInput input;
+    input.font.file = font.file;
+    std::copy(style.color.begin(),style.color.end(),input.color);
+    pr::paintLabel(layout,input,*raster,sample.image,sample.error);
+    return sample;
+}
 
 bool renderFontPreview(const std::string& prefab, const std::string& uuid,
                        const FontPreviewSettings& settings, pr::GlyphEngine& engine,

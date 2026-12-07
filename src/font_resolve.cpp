@@ -1,5 +1,6 @@
 // font_resolve.cpp — 文本组件 → 字体文件 → 裸表（对应 renderer 的字体解析与 _get_font）
 #include "font_resolve.h"
+#include "dx_text_catalog.h"
 #include "json_util.h"
 #include "prefab_tree.h"
 
@@ -8,6 +9,13 @@
 #include <mutex>
 
 namespace pr {
+
+PreviewFontOverride resolveDxSchemeFont(const DxFontSchemeStyle& style, const std::string& assetsRoot,
+                                        const PreviewFontOverride& slot) {
+    if (style.source == "fontID" && !slot.file.empty()) return slot;
+    if (style.source == "system") return {resolveSystemFamilyFile(ordered_json{{"_fontFamily", style.asset}}), 0};
+    return {(u8path(assetsRoot) / u8path(style.asset)).u8string(), 0};
+}
 
 namespace {
 

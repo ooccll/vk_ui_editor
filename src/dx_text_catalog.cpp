@@ -243,14 +243,14 @@ const DxNamedColor* DxTextCatalog::findColor(std::string_view name) const {
 }
 
 std::optional<DxFontSchemeStyle> DxTextCatalog::resolveScheme(int id, const DxFontSchemeOptions& options,
-                                                             std::string& error) const {
+                                                             std::string& error, const DxFontScheme* draft) const {
     error.clear();
     const auto found = schemes.find(id);
-    if (found == schemes.end()) {
+    if (!draft && found == schemes.end()) {
         error = "字体方案不存在 " + std::to_string(id);
         return std::nullopt;
     }
-    const auto& scheme = found->second;
+    const auto& scheme = draft ? *draft : found->second;
     const auto resource = fonts.find(scheme.fontId);
     const auto* color = findColor(scheme.colorName);
     const auto* outline = findColor(scheme.outlineColorName);

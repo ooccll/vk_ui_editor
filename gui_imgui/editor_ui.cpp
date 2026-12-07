@@ -23,7 +23,7 @@
 
 namespace editor {
 
-static atlas::Texture uploadAtlasTexture(Application& app, const pr::Image& image) {
+ID3D11ShaderResourceView* uploadUiTexture(Application& app, const pr::Image& image) {
     if (image.empty() || !app.platform.device) return nullptr;
     D3D11_TEXTURE2D_DESC td{};
     td.Width = static_cast<UINT>(image.width); td.Height = static_cast<UINT>(image.height);
@@ -33,7 +33,7 @@ static atlas::Texture uploadAtlasTexture(Application& app, const pr::Image& imag
     ID3D11Texture2D* texture = nullptr; ID3D11ShaderResourceView* view = nullptr;
     if (FAILED(app.platform.device->CreateTexture2D(&td, &data, &texture))) return nullptr;
     const HRESULT result = app.platform.device->CreateShaderResourceView(texture, nullptr, &view);
-    texture->Release(); return SUCCEEDED(result) ? reinterpret_cast<atlas::Texture>(view) : nullptr;
+    texture->Release(); return SUCCEEDED(result) ? view : nullptr;
 }
 static void releaseAtlasTexture(atlas::Texture texture) {
     if (texture) reinterpret_cast<ID3D11ShaderResourceView*>(texture)->Release();
@@ -215,7 +215,7 @@ void drawUi(Application& app, WorkspaceState& st, bool& wantQuit) {
     atlas::draw(app.platform.window, app.theme.scale, [&](const char* name) { recordUiControl(st, name); },
         [&](const std::string& line) { logLine(st, line); }, [&] { saveGuiState(app, st); },
         [&] { invalidateResourcePreviews(app, st); },
-        [&](const pr::Image& image) { return uploadAtlasTexture(app, image); },
+        [&](const pr::Image& image) { return uploadUiTexture(app, image); },
         releaseAtlasTexture);
     drawAiAttachmentPreview(app, st);
     ImGui::End();

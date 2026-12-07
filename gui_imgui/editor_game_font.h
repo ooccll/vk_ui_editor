@@ -1,5 +1,6 @@
 #pragma once
 #include "font_resolve.h"
+#include "font_preview.h"
 #include <future>
 
 namespace editor {
@@ -18,6 +19,13 @@ struct DxFontCatalogPanel {
     std::string project, resource, status, search;
     ordered_json snapshot, draft;
     std::future<ordered_json> task;
+    std::string sampleText = "字体预览 Font 0123456789";
+    bool sampleLight = false;
+    ordered_json sampleKey, pendingSampleKey;
+    std::future<inspector::SchemeSample> sampleJob;
+    std::shared_ptr<void> sampleTexture;
+    std::string sampleError, missingGlyphs;
+    double sampleWidth = 0, sampleHeight = 0;
 };
 bool validGameFontStyle(const std::string& style);
 bool resolveGameFont(const GameFontSettings& settings, const std::string& prefabPath,
