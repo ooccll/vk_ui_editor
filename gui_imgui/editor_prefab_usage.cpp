@@ -2,6 +2,8 @@
 #include "directory_monitor.h"
 #include "editor_workspace.h"
 #include "editor_test_driver.h"
+#include "win_process.h"
+#include <cstring>
 #include <algorithm>
 #include <atomic>
 #include <shobjidl.h>
@@ -16,6 +18,7 @@ struct PrefabUsageJob {
     std::atomic<bool> cancel{false}, done{false};
     std::atomic<unsigned> scanned{0};
     std::string query;
+    std::string feedback; // GUI thread, after the completed result is published.
     std::vector<PrefabUsageHit> hits;
     std::vector<std::string> errors;
 };
@@ -91,6 +94,31 @@ std::string reportText(const PrefabUsageJob& job) {
         result += hit.file + "\t" + hit.node + "\t" + hit.type + "\t" + hit.script + "\r\n";
     for (const auto& error : job.errors) result += "读取失败\t" + error + "\r\n";
     return result;
+}
+
+bool copyReport(HWND owner, const PrefabUsageJob& job) {
+    const auto text = pr::utf8ToWide(reportText(job));
+    if (text.empty()) return false;
+    const auto bytes = (text.size() + 1) * sizeof(wchar_t);
+    auto memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (!memory) return false;
+    auto data = GlobalLock(memory);
+    if (data) {
+        std::memcpy(data, text.c_str(), bytes);
+        GlobalUnlock(memory);
+        // Clipboard managers can briefly own the clipboard during the click.
+        for (int attempt = 0; attempt < 10; ++attempt) {
+            if (OpenClipboard(owner)) {
+                const bool copied = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, memory);
+                CloseClipboard();
+                if (copied) return true; // Windows owns the allocation now.
+                break;
+            }
+            if (attempt < 9) Sleep(10);
+        }
+    }
+    GlobalFree(memory);
+    return false;
 }
 
 void saveReport(HWND owner, const PrefabUsageJob& job, std::string& status) {
@@ -175,9 +203,14 @@ void drawPrefabUsage(Application& app, WorkspaceState& st) {
     } else if (job) {
         ImGui::TextWrapped("%s · %s · 扫描 %u 个预制，命中 %zu 处，读取失败 %zu 项", job->query.c_str(),
             job->cancel ? "已取消" : "已完成", job->scanned.load(), job->hits.size(), job->errors.size());
-        if (ImGui::Button("复制报告")) { const auto report = reportText(*job); ImGui::SetClipboardText(report.c_str()); }
+        if (ImGui::Button("复制报告"))
+            job->feedback = copyReport(app.platform.window, *job) ? "已复制报告" : "复制失败，请重试或保存报告";
         recordUiControl(st, "usage-copy"); ImGui::SameLine();
-        if (ImGui::Button("保存报告")) saveReport(app.platform.window, *job, st.logging.status);
+        if (ImGui::Button("保存报告")) saveReport(app.platform.window, *job, job->feedback);
+        if (!job->feedback.empty()) {
+            ImGui::SameLine(); ImGui::TextUnformatted(job->feedback.c_str());
+            if (job->feedback == "已复制报告") recordUiControl(st, "usage-copy-confirmed");
+        }
         if (!job->errors.empty() && ImGui::TreeNode("读取失败")) {
             for (const auto& e : job->errors) ImGui::TextWrapped("%s", e.c_str());
             ImGui::TreePop();

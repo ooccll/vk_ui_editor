@@ -38,6 +38,7 @@ def main():
             actions += ui.text_edit(28, "usage-query", query, enter=False) + hover_click(40, "usage-start")
             actions += hover_click(65, "usage-copy")
             report, before, after = ui.run(exe, case, actions, data=data, frames=73)
+            assert "usage-copy-confirmed" in report["controls"], (case, "复制操作没有成功")
             copied = report["clipboard"]
             assert before == after and not report["dirty"]
             for file in ("A/Working.prefab", "B/Other.prefab", "Broken.prefab"):

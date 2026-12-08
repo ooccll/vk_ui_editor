@@ -1089,7 +1089,12 @@ void writeInspectorTestReport(Application& app, const WorkspaceState& fallback, 
             {"latest", app.session.nodeClipboard.latest() ? app.session.nodeClipboard.latest()->nodeName : ""},
             {"parent", st.editing.nodePasteParent}};
     }
+    // A clipboard manager may be reading the freshly published text at the end of a shot.
     const char* clipboardText = ImGui::GetClipboardText();
+    for (int attempt = 0; !clipboardText && attempt < 10 && IsClipboardFormatAvailable(CF_UNICODETEXT); ++attempt) {
+        Sleep(10);
+        clipboardText = ImGui::GetClipboardText();
+    }
     report["clipboard"] = clipboardText == nullptr ? "" : clipboardText;
     if (app.sessionReady) {
         report["sfxTimings"] = app.session.sfxTimings;
