@@ -103,8 +103,6 @@ struct Node {
     }
     std::string displayedLabelText(const Comp& label) const;
 
-    double effectiveScaleX() const;
-    double effectiveScaleY() const;
     std::array<int, 3> labelColor() const {
         return labelSchemeColor.value_or(std::array<int, 3>{colorR, colorG, colorB});
     }

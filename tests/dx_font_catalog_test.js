@@ -43,7 +43,7 @@ try {
     write(path.join(project, '../engine/package.json'), profile);
     fs.symlinkSync(path.resolve(creator, 'packages'), path.join(project, 'packages'), 'junction');
     fs.mkdirSync(path.join(productUiRoot, 'Fonts'), { recursive: true });
-    write(fontIni, iconv.encode('; 字体测试\r\n[Meta]\r\nNextId=10\r\n[0]\r\nName=正文\r\nFontID=0\r\nColor=white\r\n', 'gb18030'));
+    write(fontIni, iconv.encode('; 字体测试\r\n[Meta]\r\nNextId=10\r\n[0]\r\nName=正文\r\nFontID=0\r\nColor=white\r\nFontScale=0\r\n', 'gb18030'));
     write(path.join(elem, 'fontlist.ini'), '[0]\nName=Caption\nFile=Fonts/Caption.ttf\nSize=24\n');
     write(colorTable, 'name\tr\tg\tb\r\nwhite\t255\t255\t255\r\nblack\t0\t0\t0\r\nred\t255\t0\t0\r\n');
     write(path.join(project, 'assets/Prefab/Test.prefab'), JSON.stringify([
@@ -55,6 +55,7 @@ try {
     const initial = invoke();
     assert.equal(initial.ok, true, initial.error);
     assert.equal(initial.catalog.schemes[0].name, '正文');
+    assert.equal(initial.catalog.schemes[0].scale, 0);
     assert.equal(initial.references.schemes['0'].count, 2);
     assert.deepEqual(initial.references.schemes['0'].paths, [path.join('assets', 'Prefab', 'Test.prefab')]);
     assert.deepEqual(initial.references.colors.red.paths, [path.join('Lua', 'example.lua') + ':1']);
@@ -77,6 +78,13 @@ try {
     const edit = invoke({ collection: 'schemes', action: 'update', key: 10, patch: { scale: 1.5 } }, copy.diskRevision);
     assert.equal(edit.ok, true, edit.error);
     assert.equal(edit.catalog.schemes.find((scheme) => scheme.id === 10).scale, 1.5);
+    const validIni = fs.readFileSync(fontIni);
+    for (const scale of [0, -0.5, Infinity, '2']) {
+        const invalid = invoke({ collection: 'schemes', action: 'update', key: 10, patch: { scale } }, edit.diskRevision);
+        assert.equal(invalid.ok, false);
+        assert.match(invalid.error, /字体缩放必须为有限正数/);
+        assert.deepEqual(fs.readFileSync(fontIni), validIni);
+    }
     const removeCopy = { ...removeScheme, key: 10 };
     assert.match(invoke(removeCopy, edit.diskRevision, [{ id: 10 }]).error, /仍被制作预制引用/);
     const removed = invoke(removeCopy, edit.diskRevision);

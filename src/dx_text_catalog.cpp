@@ -251,6 +251,10 @@ std::optional<DxFontSchemeStyle> DxTextCatalog::resolveScheme(int id, const DxFo
         return std::nullopt;
     }
     const auto& scheme = draft ? *draft : found->second;
+    if (!(scheme.scale > 0) || !std::isfinite(scheme.scale)) {
+        error = "字体缩放必须为有限正数";
+        return std::nullopt;
+    }
     const auto resource = fonts.find(scheme.fontId);
     const auto* color = findColor(scheme.colorName);
     const auto* outline = findColor(scheme.outlineColorName);
@@ -268,7 +272,7 @@ std::optional<DxFontSchemeStyle> DxTextCatalog::resolveScheme(int id, const DxFo
         return std::nullopt;
     }
 
-    const double size = std::round((effective.size + options.fontOffset) * options.globalScale);
+    const double size = std::round((effective.size + options.fontOffset) * scheme.scale * options.globalScale);
     if (!(options.globalScale > 0) || !std::isfinite(size) || size <= 0 || size > std::numeric_limits<int>::max()) {
         error = "字体方案的有效字号超出范围 " + std::to_string(id);
         return std::nullopt;
@@ -279,7 +283,6 @@ std::optional<DxFontSchemeStyle> DxTextCatalog::resolveScheme(int id, const DxFo
     style.asset = font.base.source == "fontID" && !options.slotAsset.empty() ? options.slotAsset : effective.asset;
     style.source = effective.source;
     style.fontSize = static_cast<int>(size);
-    style.scale = scheme.scale;
     style.color = color->rgb;
     if (scheme.outlineWidth > 0) style.outline = DxFontSchemeStyle::Outline{scheme.outlineWidth, outline->rgb};
     if (scheme.shadowSize > 0) style.shadow = DxFontSchemeStyle::Shadow{scheme.shadowSize, shadow->rgb};

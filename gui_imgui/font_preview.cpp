@@ -14,7 +14,6 @@ namespace inspector {
 SchemeSample renderSchemeSample(const pr::DxFontSchemeStyle& style, const std::string& assetsRoot,
                                 const std::string& backend, const std::string& text, int width, int height) {
     SchemeSample sample;
-    sample.scale = style.scale;
     const auto font = pr::resolveDxSchemeFont(style, assetsRoot);
     std::error_code ec;
     const auto* tables = fs::is_regular_file(u8path(font.file), ec) ? pr::loadFontTables(font.file) : nullptr;
@@ -27,14 +26,10 @@ SchemeSample renderSchemeSample(const pr::DxFontSchemeStyle& style, const std::s
         if (cp > 32 && !tables->cmap.count(cp)) missing.insert(cp);
     }
     sample.missing = pr::codepointsToUtf8({missing.begin(), missing.end()});
-    if (text.empty() || style.scale == 0) return sample;
-    if (!(style.scale > 0) || !std::isfinite(style.scale)) {
-        sample.error = "请输入有效的字体缩放";
-        return sample;
-    }
+    if (text.empty()) return sample;
     const ordered_json label = {{"_N$overflow",1},{"_enableWrapText",true},{"_N$verticalAlign",1}};
     const auto layout = pr::measureLabel(label, {}, false, {}, false,
-        std::clamp(width/style.scale,1.,2048.), std::clamp(height/style.scale,1.,512.), tables, &style, &text);
+        std::clamp(width, 1, 2048), std::clamp(height, 1, 512), tables, &style, &text);
     if (layout.canvasWidth > 4096 || layout.canvasHeight > 2048 || style.fontSize > 2048) {
         sample.error = "字体尺寸或效果超出试样纹理范围";
         return sample;

@@ -8,6 +8,8 @@ from tempfile import TemporaryDirectory
 
 import gui_dx_label as label
 import gui_inspector_edit as ui
+from gui_ai_commands import values
+from gui_ai_node_query import query
 from gui_dx_button import act, fixture as button_fixture
 from gui_list_view import hover_click
 
@@ -17,16 +19,54 @@ def level(frame, value):
             + hover_click(frame + 8, f"dx-font-size:{value}"))
 
 
-def test_preview(exe, fixture, case):
-    actions = [label.capture(5, case + "_original")]
-    actions += level(9, -2) + [label.capture(21, case + "_smaller")]
-    actions += level(25, 3) + [label.capture(37, case + "_larger"), act(39, "save")]
-    actions += level(43, 0) + [label.capture(55, case + "_restored")]
+def test_preview(exe, fixture, case, label_id, world_scales):
+    def check_layout(frame):
+        scope = [{"field": "id", "op": "exact", "value": node_id} for node_id in world_scales]
+        return query(frame, {"select": {"any": scope}, "include": ["textMetrics", "layoutSources"],
+                             "maxResponseBytes": 65536})
+
+    actions = [act(3, "ai-test-begin"), label.capture(5, case + "_original"), check_layout(7)]
+    actions += level(9, -2) + [label.capture(21, case + "_smaller"), check_layout(23)]
+    actions += level(25, 3) + [label.capture(37, case + "_larger"), check_layout(38), act(39, "ai-test-end"),
+                               act(41, "save")]
+    actions += level(46, 0) + [label.capture(58, case + "_restored"), act(59, "ai-test-begin"),
+                               check_layout(61), act(62, "ai-test-end")]
     report, before, after = label.run(exe, case, actions, data=fixture)
     width = lambda name: label.text_width(case + "_" + name)
     assert 0 < width("smaller") < width("original") < width("larger"), report["events"]
     assert width("restored") == width("original")
+    measurements = values(report)
+    assert len(measurements) == 4 and all(m["ok"] for m in measurements), measurements
+    for measured, expected_size in zip(measurements, (72, 69, 77, 72)):
+        nodes = {node["id"]: node for node in measured["nodes"]}
+        metrics = nodes[label_id]["textMetrics"]["components"][0]
+        assert metrics["actualFontSize"] == expected_size, metrics
+        for node_id, (x, y) in world_scales.items():
+            transform = nodes[node_id]["layoutSources"]["transform"]
+            assert transform["worldScale"] == {"x": x, "y": y}, transform
     assert not report["dirty"] and before == after and report["document"] == fixture
+
+
+def test_scaled_previews(exe, root, fixture):
+    font_ini = root / "JX3Native/ui/Scheme/Elem/Font.ini"
+    original = font_ini.read_bytes()
+    font_ini.write_bytes(original.replace(b"Color=red\n", b"Color=red\nFontScale=1.5\n", 1))
+    try:
+        scaled = [dict(obj) for obj in fixture]
+        scaled[0]["data"] = ui.ref(4)
+        scaled[1].update(_parent=ui.ref(4), _children=[ui.ref(5)])
+        scaled[1]["_trs"] = ui.node("Transform")["_trs"]
+        scaled[1]["_trs"]["array"][7:9] = [1.25, 0.75]
+        scaled.extend([ui.node("Root", children=(1, 6)), ui.node("Child", parent=1),
+                       ui.node("Sibling", parent=4)])
+        test_preview(exe, scaled, "dx_font_size_label", 1, {1: (1.25, 0.75), 5: (1.25, 0.75), 6: (1, 1)})
+
+        button = button_fixture()
+        button[2].update(labelTransTarget=ui.ref(3), normalFontSchemeId=7)
+        button[4].update({"_N$string": "MMMM", "_string": "MMMM", "_N$file": {"__uuid__": label.FONT_UUID}})
+        test_preview(exe, button, "dx_font_size_button_label", 3, {3: (1, 1)})
+    finally:
+        font_ini.write_bytes(original)
 
 
 def test_maintenance(exe, root, fixture):
@@ -90,6 +130,10 @@ def test_scheme_samples(exe, root, fixture):
     assert state["ready"] and colored_box(plain,0) and not colored_box(plain,1) and not colored_box(plain,2)
     restored, _ = sample("dx_scheme_sample_cancel",edits + hover_click(64,"dx-font-cancel"))
     assert colored_box(restored,0) == normal
+    for case, scale in (("zero", "0"), ("negative", "-1"), ("nonfinite", "1e999")):
+        invalid = actions + hover_click(42, "dx-font-edit") + ui.text_edit(50, "dx-font-scale", scale)
+        _, state = sample(f"dx_scheme_invalid_{case}", invalid + hover_click(64, "dx-font-save"))
+        assert not state["ready"] and "缩放" in state["errorText"], state
     _, state = sample("dx_scheme_missing_glyph",open_panel() + ui.text_edit(31,"dx-font-sample-text","龘M"))
     assert "龘" in state["missing"], state
     # Project and font are disposable copies created by label.setup.
@@ -107,15 +151,11 @@ def main():
         root = Path(temp)
         label.setup(root, args.creator_project)
         os.environ["LOCALAPPDATA"] = str(root / "app-data")
+        os.environ["PREFAB_AI_DISABLE_DISCOVERY"] = "1"
         os.environ["PREFAB_TEST_DISABLE_SFX_WARMUP"] = "1"
         fixture = label.fixture()
         fixture[label.EXT]["fontSchemeId"] = 7
-        test_preview(args.exe.resolve(), fixture, "dx_font_size_label")
-
-        button = button_fixture()
-        button[2].update(labelTransTarget=ui.ref(3), normalFontSchemeId=7)
-        button[4].update({"_N$string": "MMMM", "_string": "MMMM", "_N$file": {"__uuid__": label.FONT_UUID}})
-        test_preview(args.exe.resolve(), button, "dx_font_size_button_label")
+        test_scaled_previews(args.exe.resolve(), root, fixture)
         test_maintenance(args.exe.resolve(), root, fixture)
         test_scheme_samples(args.exe.resolve(), root, fixture)
 

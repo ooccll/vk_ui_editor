@@ -328,8 +328,9 @@ void drawSchemeSample(Application& app, WorkspaceState& st, Panel& panel, const 
     options.locale = st.preview.dxLocale;
     options.fontOffset = st.preview.dxFontSizeOffset;
     const auto& backend = app.platform.previewTextBackend;
-    const ordered_json key = {row, panel.sampleText, options.locale, options.fontOffset, backend,
-                              innerWidth, panel.snapshot.value("diskRevision","")};
+    ordered_json key = {row, panel.sampleText, options.locale, options.fontOffset, backend,
+                        innerWidth, panel.snapshot.value("diskRevision","")};
+    if (!std::isfinite(row.value("scale", 1.0))) key[0]["scale"] = nullptr;
     if (panel.sampleJob.valid() && panel.sampleJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         inspector::SchemeSample result;
         try { result = panel.sampleJob.get(); }
@@ -345,8 +346,8 @@ void drawSchemeSample(Application& app, WorkspaceState& st, Panel& panel, const 
                 else panel.sampleTexture = std::shared_ptr<void>(srv, [](void* texture) {
                     static_cast<ID3D11ShaderResourceView*>(texture)->Release();
                 });
-                panel.sampleWidth = result.image.width * result.scale;
-                panel.sampleHeight = result.image.height * result.scale;
+                panel.sampleWidth = result.image.width;
+                panel.sampleHeight = result.image.height;
             }
         }
     }

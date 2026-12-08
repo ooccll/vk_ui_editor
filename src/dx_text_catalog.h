@@ -62,7 +62,6 @@ struct DxFontSchemeStyle {
     std::string asset;
     std::string source;
     int fontSize = 0;
-    double scale = 1;
     DxRgb color{};
     std::optional<Outline> outline;
     std::optional<Shadow> shadow;

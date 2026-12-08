@@ -23,7 +23,6 @@ struct FontPreviewMetadata {
 struct SchemeSample {
     pr::Image image;
     std::string error, missing;
-    double scale = 1;
 };
 SchemeSample renderSchemeSample(const pr::DxFontSchemeStyle& style, const std::string& assetsRoot,
                                 const std::string& backend, const std::string& text, int width, int height);

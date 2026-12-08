@@ -1,6 +1,5 @@
 // prefab_tree.cpp — prefab JSON → 节点/组件树（对应 prefab_parser.py）
 #include "prefab_tree.h"
-#include "dx_text_catalog.h"
 #include "json_util.h"
 #include "prof.h"
 
@@ -33,14 +32,6 @@ std::string Node::effectiveText(const Comp& component) const {
 
 std::string Node::displayedLabelText(const Comp& label) const {
     return labelEllipsis ? labelEllipsis->displayText : effectiveText(label);
-}
-
-double Node::effectiveScaleX() const {
-    return labelFontScheme ? scaleX * labelFontScheme->scale : scaleX;
-}
-
-double Node::effectiveScaleY() const {
-    return labelFontScheme ? scaleY * labelFontScheme->scale : scaleY;
 }
 
 Comp* Node::getComponent(const std::string& type) {

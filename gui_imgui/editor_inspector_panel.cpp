@@ -49,10 +49,10 @@ static std::string retargetDxWidget(WorkspaceState& st, inspector::EditDocument&
             if (absolute.is_null() || pr::truthy(absolute)) return staged.set(id, std::string("/") + field, pixels);
             return span > 0 ? staged.set(id, std::string("/") + field, pixels / span) : std::string{};
         };
-        const double width = node.width * std::fabs(node.effectiveScaleX());
-        const double height = node.height * std::fabs(node.effectiveScaleY());
-        const double left = node.posX - width * (node.effectiveScaleX() < 0 ? 1 - node.anchorX : node.anchorX);
-        const double bottom = node.posY - height * (node.effectiveScaleY() < 0 ? 1 - node.anchorY : node.anchorY);
+        const double width = node.width * std::fabs(node.scaleX);
+        const double height = node.height * std::fabs(node.scaleY);
+        const double left = node.posX - width * (node.scaleX < 0 ? 1 - node.anchorX : node.anchorX);
+        const double bottom = node.posY - height * (node.scaleY < 0 ? 1 - node.anchorY : node.anchorY);
         for (const auto& error : {
             margin(8, "_left", "_isAbsLeft", left - bounds.left, bounds.width),
             margin(32, "_right", "_isAbsRight", bounds.left + bounds.width - left - width, bounds.width),

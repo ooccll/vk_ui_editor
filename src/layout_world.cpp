@@ -199,7 +199,7 @@ static bool alignWidgetInParentSpace(Node* node, Node* target, const Comp& widge
         double translation = 0.0;
         double scale = 1.0;
         for (Node* ancestor : chain) {
-            const double ancestorScale = isX ? ancestor->effectiveScaleX() : ancestor->effectiveScaleY();
+            const double ancestorScale = isX ? ancestor->scaleX : ancestor->scaleY;
             translation = translation * ancestorScale + (isX ? ancestor->posX : ancestor->posY);
             scale *= ancestorScale;
         }
@@ -220,7 +220,7 @@ static bool alignWidgetInParentSpace(Node* node, Node* target, const Comp& widge
                          * inverseScale;
         const double high = ((1.0 - targetAnchor) * span - offsetOf(isX ? "right" : "top")
                              - translation) * inverseScale;
-        const double ownScale = isX ? node->effectiveScaleX() : node->effectiveScaleY();
+        const double ownScale = isX ? node->scaleX : node->scaleY;
         double anchor = isX ? node->anchorX : node->anchorY;
         if (ownScale < 0) anchor = 1.0 - anchor;
         double extent = (isX ? node->width : node->height) * std::fabs(ownScale);
@@ -390,11 +390,11 @@ bool applyWidgetToNode(Node* node, const Bounds& target) {
 
 static void updateChildWorld(Node* parent, Node* child) {
     const Linear parentLinear{parent->linA, parent->linB, parent->linC, parent->linD};
-    child->worldScaleX = parent->worldScaleX * child->effectiveScaleX();
-    child->worldScaleY = parent->worldScaleY * child->effectiveScaleY();
+    child->worldScaleX = parent->worldScaleX * child->scaleX;
+    child->worldScaleY = parent->worldScaleY * child->scaleY;
     child->worldRotationZ = parent->worldRotationZ + child->eulerZ;
-    const Linear linear = composeLinear(parentLinear, child->eulerZ, child->effectiveScaleX(),
-                                        child->effectiveScaleY(), child->skewX, child->skewY);
+    const Linear linear = composeLinear(parentLinear, child->eulerZ, child->scaleX,
+                                        child->scaleY, child->skewX, child->skewY);
     child->linA = linear.a; child->linB = linear.b;
     child->linC = linear.c; child->linD = linear.d;
     child->hasLinear = true;
@@ -474,7 +474,7 @@ bool invertLinear(const Linear& value, Linear& result) {
 }
 
 Linear appendNodeLinear(const Linear& basis, const Node& node) {
-    return composeLinear(basis, node.eulerZ, node.effectiveScaleX(), node.effectiveScaleY(), node.skewX, node.skewY);
+    return composeLinear(basis, node.eulerZ, node.scaleX, node.scaleY, node.skewX, node.skewY);
 }
 
 using WidgetBaseline = std::array<double, 4>;
@@ -1057,11 +1057,11 @@ private:
             return resolveWidgetOffset(numOr(member(data, key), 0), isAbsolute, span) / (isAbsolute ? units : 1);
         };
         alignAxis(true, kLeft, kRight, kHCenter, bounds.left, bounds.width, node->anchorX,
-                  node->effectiveScaleX(), node->posX, node->width,
+                  node->scaleX, node->posX, node->width,
                   margin("_left", "_isAbsLeft", bounds.width, unitsX), margin("_right", "_isAbsRight", bounds.width, unitsX),
                   margin("_horizontalCenter", "_isAbsHorizontalCenter", bounds.width, unitsX));
         alignAxis(false, kBottom, kTop, kVCenter, bounds.bottom, bounds.height, node->anchorY,
-                  node->effectiveScaleY(), node->posY, node->height,
+                  node->scaleY, node->posY, node->height,
                   margin("_bottom", "_isAbsBottom", bounds.height, unitsY), margin("_top", "_isAbsTop", bounds.height, unitsY),
                   margin("_verticalCenter", "_isAbsVerticalCenter", bounds.height, unitsY));
         refreshPath(node);
@@ -1076,7 +1076,7 @@ private:
         if (entry.fullscreenSize) {
             Bounds bounds;
             double unitsX, unitsY;
-            const double scale = std::abs(width ? entry.node->effectiveScaleX() : entry.node->effectiveScaleY());
+            const double scale = std::abs(width ? entry.node->scaleX : entry.node->scaleY);
             if (!(scale > 0) || !dxWidgetFullscreenBounds(*entry.node, bounds, unitsX, unitsY)) return;
             size = ((width ? bounds.width : bounds.height) + offset / (width ? unitsX : unitsY)) / scale;
         } else size = (width ? entry.sizeTarget->width : entry.sizeTarget->height) + offset;
@@ -1226,11 +1226,11 @@ Bounds computeLayout(Node* root, double canvasW, double canvasH, bool cocosCanva
                      const std::function<void(Node*)>& textMeasure, bool centerContentByBounds,
                      const PreviewPlacement* placement, bool dxProject,
                      std::vector<Diagnostic>* diagnostics, const std::function<void()>& finishGeometry) {
-    root->worldScaleX = root->effectiveScaleX();
-    root->worldScaleY = root->effectiveScaleY();
+    root->worldScaleX = root->scaleX;
+    root->worldScaleY = root->scaleY;
     root->worldRotationZ = root->eulerZ;
     const Linear rootLinear = composeLinear(
-        Linear{1.0, 0.0, 0.0, 1.0}, root->eulerZ, root->effectiveScaleX(), root->effectiveScaleY(),
+        Linear{1.0, 0.0, 0.0, 1.0}, root->eulerZ, root->scaleX, root->scaleY,
         root->skewX, root->skewY);
     root->linA = rootLinear.a; root->linB = rootLinear.b;
     root->linC = rootLinear.c; root->linD = rootLinear.d;
@@ -1314,9 +1314,9 @@ void layoutDynamicRoot(Node* root, Node* parent, const std::function<void(Node*)
         root->posY = -parent->anchorY * parent->height;
     } else if (origin == DynamicRootOrigin::ListPreview) {
         // UIScrollList 在运行时另建内容节点，预览以列表左上角展示样例。
-        root->posX = -parent->anchorX * parent->width + root->anchorX * root->width * root->effectiveScaleX();
+        root->posX = -parent->anchorX * parent->width + root->anchorX * root->width * root->scaleX;
         root->posY = (1.0 - parent->anchorY) * parent->height
-            - (1.0 - root->anchorY) * root->height * root->effectiveScaleY();
+            - (1.0 - root->anchorY) * root->height * root->scaleY;
     }
     updateChildWorld(parent, root);
 
@@ -1346,7 +1346,7 @@ static bool reflowDynamicHosts(Node* node, const std::set<Node*>& scrollContents
         // 内容大小变化时维持当前预览的滚动起点。
         const double dx = node->anchorX * node->width - anchorX * width;
         const double dy = (1.0 - anchorY) * height - (1.0 - node->anchorY) * node->height;
-        const Linear local = localLinear(node->eulerZ, node->effectiveScaleX(), node->effectiveScaleY(),
+        const Linear local = localLinear(node->eulerZ, node->scaleX, node->scaleY,
                                          node->skewX, node->skewY);
         node->posX += local.a * dx + local.c * dy;
         node->posY += local.b * dx + local.d * dy;

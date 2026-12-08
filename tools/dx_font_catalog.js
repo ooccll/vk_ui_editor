@@ -62,11 +62,19 @@ function run(input) {
         let group = tables.readProject(project);
         if (input.action && input.diskRevision !== group.revision)
             throw Error('磁盘配置已变化，请重新载入后修改');
+        const action = input.action;
+        if (action?.collection === 'schemes' && ['create', 'update'].includes(action.action)) {
+            const previous = group.catalog.schemes.find((scheme) => scheme.id === action.key);
+            const draft = action.action === 'create' ? action.value : { ...previous, ...action.patch };
+            const scale = action.action === 'update' && action.unset?.includes('scale') ? undefined : draft?.scale;
+            if (scale !== undefined && (!Number.isFinite(scale) || scale <= 0))
+                throw Error('字体缩放必须为有限正数');
+        }
         const references = scanReferences(extension, project);
         let selected;
-        if (input.action) {
+        if (action) {
             const store = new CatalogStore(group.catalog, group.revision);
-            selected = store.change({ ...input.action, revision: 0 }, [...references, ...(input.openReferences || [])]);
+            selected = store.change({ ...action, revision: 0 }, [...references, ...(input.openReferences || [])]);
             const entries = tables.prepareWrite(group, store.catalog);
             if (tables.readGroup(source).revision !== group.revision)
                 throw Error('磁盘配置已变化，请重新载入后修改');
