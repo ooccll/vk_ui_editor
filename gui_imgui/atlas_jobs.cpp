@@ -76,7 +76,7 @@ struct Tools {
 };
 Tools tools(const std::string& currentProject = {}, bool pack = true) {
     Tools t;
-    const auto override = environment(L"PREFAB_PREVIEW_ATLAS_TOOLS");
+    const auto override = isHdAtlasDestination(u8path(currentProject)) ? std::wstring{} : environment(L"PREFAB_PREVIEW_ATLAS_TOOLS");
     t.invocation = rightclick::discover(pack ? rightclick::Kind::Atlas : rightclick::Kind::Ktx,
         currentProject.empty() ? fs::path() : u8path(currentProject), fs::path(override));
     t.root = t.invocation.toolsRoot;
@@ -1439,16 +1439,16 @@ int refreshIndexTimeoutMs = 120000;
 #else
 constexpr int refreshIndexTimeoutMs = 120000;
 #endif
-ordered_json refreshAll(const std::string& projectRoot, const std::atomic<bool>& cancel, Progress progress) {
+ordered_json refreshAll(const std::string& projectRoot, const std::atomic<bool>& cancel, Progress progress, bool indexOnly) {
     ordered_json result{{"ok", false}, {"completed", 0}, {"failed", 0}, {"remaining", 0},
         {"outputs", ordered_json::array()}, {"errors", ordered_json::array()}, {"project", projectRoot}, {"index_status", "skipped"}};
     try {
-        requireWritable(u8path(projectRoot));
+        const bool dx = isHdAtlasDestination(u8path(projectRoot));
         if (projectRoot.empty() || !fs::is_directory(u8path(projectRoot) / "assets"))
             throw std::runtime_error("无法确定当前工作区的 Cocos 项目目录");
         cancelled(cancel);
         const auto tool = tools(projectRoot);
-        requireWritable(tool.indexOutput);
+        if (!dx) requireWritable(tool.indexOutput);
         requireFile(tool.indexExe);
         requireFile(tool.indexDir / "SpriteNameToFile.ini");
         if (tool.indexOutput.empty() || !fs::is_directory(tool.indexOutput.parent_path()))
@@ -1469,6 +1469,7 @@ ordered_json refreshAll(const std::string& projectRoot, const std::atomic<bool>&
         std::map<std::wstring, fs::path> textures;
         std::set<fs::path> folders;
         for (const auto* directory : {"UIAtlas", "UIAtlas2"}) {
+            if (indexOnly) break;
             const auto root = u8path(projectRoot) / "assets" / directory;
             if (!fs::exists(root)) continue;
             // Creator projects commonly mount these directories using Windows junctions.
@@ -1477,9 +1478,9 @@ ordered_json refreshAll(const std::string& projectRoot, const std::atomic<bool>&
             while (!pending.empty()) {
                 cancelled(cancel);
                 const auto current = pending.back(); pending.pop_back();
-                requireWritable(current);
+                if (!dx) requireWritable(current);
                 if (!visited.insert(key(current)).second) continue;
-                folders.insert(current);
+                if (!dx) folders.insert(current);
                 for (const auto& entry : fs::directory_iterator(current)) {
                     cancelled(cancel);
                     if (entry.is_directory()) pending.push_back(entry.path());
@@ -1506,6 +1507,7 @@ ordered_json refreshAll(const std::string& projectRoot, const std::atomic<bool>&
         bool settling = false;
         for (const auto& texture : textures) {
             cancelled(cancel);
+            if (dx) break;
             settling |= syncCreatorMeta(pathText(texture.second), syncState, syncOptions).status == MetaSyncStatus::Deferred;
         }
         if (settling) for (int i = 0; i < 10; ++i) { cancelled(cancel); Sleep(50); }
@@ -1519,7 +1521,7 @@ ordered_json refreshAll(const std::string& projectRoot, const std::atomic<bool>&
             try {
                 for (const auto& failure : folderErrors)
                     if (inside(texture.second, failure.first)) throw std::runtime_error(failure.second);
-                const auto synced = syncCreatorMeta(pathText(texture.second), syncState, syncOptions);
+                const auto synced = dx ? MetaSyncResult{} : syncCreatorMeta(pathText(texture.second), syncState, syncOptions);
                 cancelled(cancel);
                 if (synced.status == MetaSyncStatus::Deferred || synced.status == MetaSyncStatus::Failed)
                     throw std::runtime_error(synced.error.empty() ? "图集文件仍在变化，请稍后刷新" : synced.error);
@@ -1534,35 +1536,43 @@ ordered_json refreshAll(const std::string& projectRoot, const std::atomic<bool>&
                     cancelled(cancel);
                     frames.push_back(metaFrame(name, subMetas.at(name)));
                 }
-                auto assetMeta = [&](const fs::path& asset, const char* version, const char* importer) {
-                    auto value = importerFields(readImporterMeta(asset), {"uuid", "ver", "importer", "subMetas"});
-                    value["ver"] = version; value["importer"] = importer;
-                    value["subMetas"] = value.value("subMetas", ordered_json::object());
-                    if (!value["subMetas"].is_object()) throw std::runtime_error("META 的 subMetas 必须是对象：" + pathText(asset));
-                    return creatorMetaText(value);
-                };
-                auto ktx = texture.second; ktx.replace_extension(".ktx");
-                if (fs::is_regular_file(ktx)) {
-                    const auto path = withExtension(ktx, ".meta"); Lock ktxLock(path);
-                    const auto bytes = assetMeta(ktx, "1.0.3", "asset");
-                    if (!fs::exists(path) || read(path) != bytes) writeMetaAtomically(path, bytes);
-                }
-                if (progress) progress("导出 JSON：" + pathText(output), done, total);
-                write(temp.path / "refresh.json", frameJsonText(frames));
-                const auto jsonMeta = assetMeta(output, "1.0.2", "json");
-                write(temp.path / "refresh.json.meta", jsonMeta);
-                cancelled(cancel);
-                Transaction transaction(temp.path / ("refresh-" + std::to_string(done)));
-                try {
-                    transaction.remember(output); transaction.remember(jsonMetaPath);
-                    replace(temp.path / "refresh.json", output);
-                    if (!fs::exists(jsonMetaPath) || read(jsonMetaPath) != jsonMeta)
-                        replace(temp.path / "refresh.json.meta", jsonMetaPath);
-                } catch (const std::exception& e) {
-                    const auto rollback = transaction.rollback();
-                    if (!rollback.empty()) temp.keep = true;
-                    throw std::runtime_error(std::string(e.what()) + rollback +
-                        (rollback.empty() ? "" : "\n恢复备份保留在：" + pathText(transaction.backupRoot)));
+                if (dx) {
+                    // DX Creator exports the existing plist.meta frame information verbatim.
+                    std::string error;
+                    const auto bytes = frameJsonText(frames);
+                    if ((!fs::exists(output) || read(output) != bytes) && !writeFileAtomic(output, bytes, error))
+                        throw std::runtime_error(error);
+                } else {
+                    auto assetMeta = [&](const fs::path& asset, const char* version, const char* importer) {
+                        auto value = importerFields(readImporterMeta(asset), {"uuid", "ver", "importer", "subMetas"});
+                        value["ver"] = version; value["importer"] = importer;
+                        value["subMetas"] = value.value("subMetas", ordered_json::object());
+                        if (!value["subMetas"].is_object()) throw std::runtime_error("META 的 subMetas 必须是对象：" + pathText(asset));
+                        return creatorMetaText(value);
+                    };
+                    auto ktx = texture.second; ktx.replace_extension(".ktx");
+                    if (fs::is_regular_file(ktx)) {
+                        const auto path = withExtension(ktx, ".meta"); Lock ktxLock(path);
+                        const auto bytes = assetMeta(ktx, "1.0.3", "asset");
+                        if (!fs::exists(path) || read(path) != bytes) writeMetaAtomically(path, bytes);
+                    }
+                    if (progress) progress("导出 JSON：" + pathText(output), done, total);
+                    write(temp.path / "refresh.json", frameJsonText(frames));
+                    const auto jsonMeta = assetMeta(output, "1.0.2", "json");
+                    write(temp.path / "refresh.json.meta", jsonMeta);
+                    cancelled(cancel);
+                    Transaction transaction(temp.path / ("refresh-" + std::to_string(done)));
+                    try {
+                        transaction.remember(output); transaction.remember(jsonMetaPath);
+                        replace(temp.path / "refresh.json", output);
+                        if (!fs::exists(jsonMetaPath) || read(jsonMetaPath) != jsonMeta)
+                            replace(temp.path / "refresh.json.meta", jsonMetaPath);
+                    } catch (const std::exception& e) {
+                        const auto rollback = transaction.rollback();
+                        if (!rollback.empty()) temp.keep = true;
+                        throw std::runtime_error(std::string(e.what()) + rollback +
+                            (rollback.empty() ? "" : "\n恢复备份保留在：" + pathText(transaction.backupRoot)));
+                    }
                 }
                 result["outputs"].push_back(pathText(output));
                 result["completed"] = result["completed"].get<int>() + 1;

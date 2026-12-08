@@ -270,6 +270,8 @@ DX 单预制导出按工程缓存资源 UUID 和文件版本。首次建立索�
 
 从「工具 → 资源扫描过滤」可按 DX 工程启用 Cocos 的 `resource-scan-filter.json`。默认完整扫描。启用后重新启动工具，索引和资源选择器会按规则跳过指定目录、文件后缀及对应的 `.meta`。
 
+DX 的「图集」菜单可打开工程的 `UIAtlas` 源目录、从现有 `.plist.meta` 刷新游戏 JSON，或单独生成图集映射表。两种生成操作都使用当前 DX 工程的 SpriteNameToFile 工具和输出配置。「SVN → Update」更新制作工程、引擎及产品 UI，「Update All」更新整个 DX 客户端目录。提交当前预制和全部分页会先保存、生成，再由 TortoiseSVN 展示待提交内容。
+
 ## 刷新所有 Atlas、图集打包与PNG转KTX
 
 “图集 → 刷新所有 Atlas”先打开窗口，点击“开始刷新”后才执行任务；执行时按钮变为“取消刷新”。

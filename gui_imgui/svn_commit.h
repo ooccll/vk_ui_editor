@@ -45,9 +45,9 @@ std::vector<FileStatus> directoryStatus(const Tools&, const fs::path& directory)
 // TortoiseProc-only lookup for actions that do not need svn.exe.
 fs::path findTortoise();
 // Five game-relative update directories, in the same order as Cocos SVN/Update.
-std::vector<fs::path> updateTargets(const fs::path& gameRoot);
+std::vector<fs::path> updateTargets(const fs::path& gameRoot, bool dx = false);
 // Ten directories and modules.json, in the same order as Cocos SVN/Commit.
-std::vector<fs::path> commitTargets(const fs::path& gameRoot);
+std::vector<fs::path> commitTargets(const fs::path& gameRoot, bool dx = false);
 // May schedule selected unversioned files/parents for addition; never commits.
 std::vector<CommitGroup> prepare(const Tools&, const Candidates&, std::vector<std::string>& log,
                                  const Progress& progress = {});

@@ -272,16 +272,24 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
             if (ImGui::MenuItem("Update", nullptr, false, canRequestDirectorySvn(app))) requestSvnUpdate(app, st);
             recordUiControl(st, "menu-svn-update");
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                ImGui::SetTooltip("与 CocosCreator 的 Update 功能一致，更新以下目录：\n"
+                ImGui::SetTooltip("%s", st.hdProject ? "更新 DX 工程 project_hd、共用 engine 和 JX3Native/ui" :
+                                  "与 CocosCreator 的 Update 功能一致，更新以下目录：\n"
                                   "/tools/CocosCreator/project\n"
                                   "/tools/CocosCreator/engine\n"
                                   "/client/mui\n"
                                   "/client/ui/Scheme\n"
                                   "/client/ui/Script/common");
+            if (st.hdProject) {
+                if (ImGui::MenuItem("Update All", nullptr, false, canRequestDirectorySvn(app))) requestSvnUpdate(app, st, true);
+                recordUiControl(st, "menu-svn-update-all");
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("更新整个 DX 客户端工作目录 JX3Client");
+            }
             if (ImGui::MenuItem("Commit", nullptr, false, canRequestDirectorySvn(app))) requestSvnCommit(app, st);
             recordUiControl(st, "menu-svn-commit");
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                const char* tip = "与 CocosCreator 的 Commit 功能一致，提交以下目录及文件：\n"
+                const char* tip = st.hdProject ?
+                    "提交 DX 工程 assets、已存在的 UIAtlas / UIAtlas2、packages、Tools、引擎 cocos2d、editor、modules.json 和 JX3Native/ui" :
+                    "与 CocosCreator 的 Commit 功能一致，提交以下目录及文件：\n"
                                   "/tools/CocosCreator/project/assets\n"
                                   "/tools/CocosCreator/project/UIAtlas\n"
                                   "/tools/CocosCreator/project/UIAtlas2\n"
@@ -331,7 +339,7 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
             }
             if (toolsOpen) ImGui::EndMenu();
         }
-        if (!st.hdProject) atlas::menu([&](const char* name) { recordUiControl(st, name); }, atlasProjectRoot(st));
+        atlas::menu([&](const char* name) { recordUiControl(st, name); }, atlasProjectRoot(st));
         const bool runMenuOpen = ImGui::BeginMenu("运行");
         recordUiControl(st, "menu-run");
         if (runMenuOpen) {

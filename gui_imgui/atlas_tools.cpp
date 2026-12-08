@@ -76,6 +76,7 @@ struct State {
     bool open = false, openRequested = false, overwriteRequested = false;
     bool notified = true, refreshing = false;
     std::string refreshProject;
+    bool indexOnly = false;
     std::string sourceDir, packDir, ktxDir, stage, error;
     std::string footerTooltipText;
     std::string projectRoot, atlasRoot, selectedDir, deletePath, renamePath, newDirectoryParent, pendingCopySource, pendingCopyTarget;
@@ -249,7 +250,8 @@ State& state() { static State s; return s; }
 bool externallyBusy = false;
 bool busy() { return state().pending.valid() || externallyBusy; }
 bool refreshRunning(const State& s) { return s.refreshing && (s.pending.valid() || (s.layoutTest && s.layoutRunning)); }
-const char* refreshActionLabel(const State& s) { return refreshRunning(s) ? "取消刷新" : "开始刷新"; }
+const char* refreshTitle(const State& s) { return s.indexOnly ? "生成图集映射表" : "刷新所有 Atlas"; }
+const char* refreshActionLabel(const State& s) { return refreshRunning(s) ? "取消刷新" : s.indexOnly ? "生成映射表" : "开始刷新"; }
 void openExplorer(const std::string& path, bool selectInParent = false);
 void refreshSubdirs(State& s);
 bool atlasPathLess(const std::string& a, const std::string& b);
@@ -2546,26 +2548,26 @@ void start(bool overwrite) {
     auto request = s.request; request.overwrite = overwrite;
     launchRequest(request, s.preview.value("count", 0));
 }
-void openRefresh(const std::string& projectRoot) {
+void openRefresh(const std::string& projectRoot, bool indexOnly = false) {
     auto& s = state();
     // A completed task must notify the UI before another job can replace its result.
     if (busy() || !s.notified) return;
     s.openRequested = !s.refreshing || !s.open;
     s.textureTask = false;
-    s.refreshing = true; s.refreshProject = projectRoot;
+    s.refreshing = true; s.refreshProject = projectRoot; s.indexOnly = indexOnly;
     s.result = ordered_json::object(); s.error.clear(); s.notified = true;
     s.layoutTest = s.layoutRunning = false;
     s.cancel.reset();
     { std::lock_guard<std::mutex> lock(s.mutex); s.stage = "等待开始刷新"; s.done = s.total = 0; }
 }
-void startRefresh(const std::string& projectRoot) {
+void startRefresh(const std::string& projectRoot, bool indexOnly = false) {
     auto& s = state();
     if (busy() || !s.notified) return;
-    openRefresh(projectRoot);
+    openRefresh(projectRoot, indexOnly);
     s.cancel = std::make_shared<std::atomic<bool>>(false); const auto cancel = s.cancel;
     { std::lock_guard<std::mutex> lock(s.mutex); s.stage = "扫描 Atlas"; s.done = s.total = 0; }
     ++s.starts;
-    s.pending = std::async(std::launch::async, [projectRoot, cancel] {
+    s.pending = std::async(std::launch::async, [projectRoot, cancel, indexOnly] {
 #ifdef EDITOR_ENABLE_GUI_TESTS
         // Keep a real refresh alive across input frames so cancellation tests
         // do not depend on project size or machine speed. Shutdown cancels it.
@@ -2575,7 +2577,7 @@ void startRefresh(const std::string& projectRoot) {
         return refreshAll(projectRoot, *cancel, [](const std::string& stage, int done, int total) {
             auto& s = state(); std::lock_guard<std::mutex> lock(s.mutex);
             s.stage = stage; s.done = done; s.total = total;
-        });
+        }, indexOnly);
     });
 }
 void add(const std::vector<std::string>& paths) {
@@ -2591,8 +2593,16 @@ void preloadBrowser(const std::string& projectRoot) { preloadBrowserImpl(project
 void menu(const Record& record, const std::string& projectRoot) {
     auto& s = state(); const bool expanded = ImGui::BeginMenu("图集"); record("menu-atlas");
     if (expanded) {
-        if (ImGui::MenuItem("图集-查看与打包", nullptr, false, !busy() || (!s.refreshing && s.request.pack))) open(true, projectRoot);
-        record("menu-atlas-pack");
+        if (isHdAtlasDestination(u8path(projectRoot))) {
+            const auto source = u8path(projectRoot) / "UIAtlas";
+            if (ImGui::MenuItem("打开 Atlas 目录", nullptr, false, fs::is_directory(source))) openExplorer(source.u8string());
+            record("menu-atlas-open-directory");
+            if (ImGui::MenuItem("生成图集映射表", nullptr, false, !busy() && s.notified)) openRefresh(projectRoot, true);
+            record("menu-atlas-index");
+        } else {
+            if (ImGui::MenuItem("图集-查看与打包", nullptr, false, !busy() || (!s.refreshing && s.request.pack))) open(true, projectRoot);
+            record("menu-atlas-pack");
+        }
         // Refreshing every atlas is the rarest action, so it stays last.
         if (ImGui::MenuItem("刷新所有 Atlas", nullptr, false, !busy() && s.notified)) openRefresh(projectRoot);
         record("menu-atlas-refresh");
@@ -2627,7 +2637,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
     }
     poll(); pollBrowser(s); drainTextureUploads(s);
     if (!s.notified && s.result.is_object()) {
-        const auto title = s.refreshing ? "刷新所有 Atlas" : s.textureTask ? "Texture 转换" : s.request.pack ? "图集打包" : "KTX转换";
+        const auto title = s.refreshing ? refreshTitle(s) : s.textureTask ? "Texture 转换" : s.request.pack ? "图集打包" : "KTX转换";
         if (s.refreshing) log("刷新项目：" + s.refreshProject);
         log(std::string(title) + (s.result.value("ok", false) ? "完成" : s.result.value("cancelled", false) ? "已取消" : "失败") +
             "：完成 " + std::to_string(s.result.value("completed", 0)) + "，失败 " + std::to_string(s.result.value("failed", 0)) + "，未处理 " + std::to_string(s.result.value("remaining", 0)));
@@ -2641,7 +2651,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         }
         s.notified = true;
     }
-    const char* title = s.refreshing ? "刷新所有 Atlas" : s.request.pack ? "打包图集" : "PNG转KTX";
+    const char* title = s.refreshing ? refreshTitle(s) : s.request.pack ? "打包图集" : "PNG转KTX";
     if (s.openRequested) { s.openRequested = false; s.open = true; ImGui::OpenPopup(title); }
     const auto* viewport = ImGui::GetMainViewport();
     const float dialogMargin = (s.request.pack ? 32.0f : 16.0f) * scale;
@@ -2746,7 +2756,9 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
                 if (!s.error.empty()) ImGui::TextWrapped("%s", s.error.c_str());
                 for (const auto& error : s.result.value("errors", ordered_json::array())) ImGui::TextWrapped("%s", error.get<std::string>().c_str());
             }
-            ImGui::TextWrapped("同步 UIAtlas、UIAtlas2 的 Creator META，导出图集 JSON，再生成游戏映射表并更新预览。单个图集失败保留旧 JSON，其他图集继续处理。");
+            if (s.indexOnly) ImGui::TextWrapped("使用当前工程的 SpriteNameToFile 配置生成游戏映射表。");
+            else if (isHdAtlasDestination(u8path(s.refreshProject))) ImGui::TextWrapped("从 DX 图集的 plist.meta 导出 JSON，再生成游戏映射表。");
+            else ImGui::TextWrapped("同步 UIAtlas、UIAtlas2 的 Creator META，导出图集 JSON，再生成游戏映射表并更新预览。单个图集失败保留旧 JSON，其他图集继续处理。");
             ImGui::EndChild(); layoutRecord("atlas-refresh-details");
         }
         ImGui::SetCursorPosY(footerY);
@@ -2757,7 +2769,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         if (ui::dialogButtons(layoutRecord, buttons,
                               {running ? -1 : 0, ui::DialogEnterPolicy::RespectInput, running ? 0 : -1}) == 0) {
             if (running) { if (s.pending.valid() && s.cancel) s.cancel->store(true); }
-            else startRefresh(s.refreshProject);
+            else startRefresh(s.refreshProject, s.indexOnly);
         }
         // Escape closes an idle refresh dialog, even when another resource job
         // disables Start. It must never be routed to the Start action.

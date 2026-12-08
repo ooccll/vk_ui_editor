@@ -350,8 +350,9 @@ fs::path findTortoise() {
     }
     return {};
 }
-std::vector<fs::path> updateTargets(const fs::path& gameRoot) {
+std::vector<fs::path> updateTargets(const fs::path& gameRoot, bool dx) {
     const auto root = gameRoot.lexically_normal();
+    if (dx) return {root / "Tools/CocosCreator/project_hd", root / "Tools/CocosCreator/engine", root / "JX3Native/ui"};
     return {
         root / L"tools" / L"CocosCreator" / L"project",
         root / L"tools" / L"CocosCreator" / L"engine",
@@ -360,8 +361,18 @@ std::vector<fs::path> updateTargets(const fs::path& gameRoot) {
         root / L"client" / L"ui" / L"Script" / L"common",
     };
 }
-std::vector<fs::path> commitTargets(const fs::path& gameRoot) {
+std::vector<fs::path> commitTargets(const fs::path& gameRoot, bool dx) {
     const auto root = gameRoot.lexically_normal();
+    if (dx) {
+        const auto project = root / "Tools/CocosCreator/project_hd";
+        const auto engine = project.parent_path() / "engine";
+        std::vector<fs::path> targets{project / "assets"};
+        for (const auto* atlas : {"UIAtlas", "UIAtlas2"})
+            if (fs::is_directory(project / atlas)) targets.push_back(project / atlas);
+        for (const auto& item : {project / "packages", project / "Tools", engine / "cocos2d", engine / "editor",
+                                 engine / "modules.json", root / "JX3Native/ui"}) targets.push_back(item);
+        return targets;
+    }
     const auto project = root / L"tools" / L"CocosCreator" / L"project";
     const auto engine = root / L"tools" / L"CocosCreator" / L"engine";
     return {

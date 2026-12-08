@@ -220,7 +220,7 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
     const bool atlasWrite=command=="atlas.create"||command=="atlas.import"||command=="atlas.rename"||
         command=="atlas.delete"||command=="atlas.pack"||command=="atlas.ktx"||command=="atlas.refresh";
     if(atlasWrite) {
-        guardAtlasDestination(atlasProjectRoot(view));
+        if (command != "atlas.refresh") guardAtlasDestination(atlasProjectRoot(view));
         guardAtlasDestination(p.value("path", ""));
         guardAtlasDestination(p.value("output", ""));
     }
@@ -474,12 +474,21 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
             if(!config.value("ok",false))return fail("preflight_failed",config.value("error","图集工具配置无效"));
             if(!config.value("index_output",std::string()).empty()) {
                 guardPath(app,config["index_output"].get<std::string>());
-                guardAtlasDestination(config["index_output"].get<std::string>());
+                if (!view.hdProject) guardAtlasDestination(config["index_output"].get<std::string>());
             }
         }
         auto job=newJob(app,"atlas",view.workspaceId);job->cancellable=true;
         atlas::setExternalBusy(true);
-        launchJob(app,job,[job,request,project,command]{auto progress=[job](const std::string& stage,int done,int total){std::lock_guard<std::mutex> lock(job->mutex);job->stage=stage;job->current=done;job->total=total;};return command=="atlas.refresh"?atlas::refreshAll(project,job->cancel,progress):atlas::run(request,job->cancel,progress);});return jobStarted(job);
+        const bool indexOnly = p.value("indexOnly", false);
+        launchJob(app, job, [job, request, project, command, indexOnly] {
+            auto progress = [job](const std::string& stage, int done, int total) {
+                std::lock_guard<std::mutex> lock(job->mutex);
+                job->stage = stage; job->current = done; job->total = total;
+            };
+            return command == "atlas.refresh" ? atlas::refreshAll(project, job->cancel, progress, indexOnly)
+                                              : atlas::run(request, job->cancel, progress);
+        });
+        return jobStarted(job);
     } else if(command=="atlas.import" && atlas::isTextureDirectory(atlasProjectRoot(view),p.value("path",""))) {
         requireHost(!atlas::editorBusy(),"已有资源任务正在运行","resource_busy");
         const auto request=atlas::textureImportRequest(atlasProjectRoot(view),p.at("path"),p.at("inputs").get<std::vector<std::string>>(),p.value("overwrite",false));

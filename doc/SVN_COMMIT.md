@@ -1,6 +1,8 @@
 # 预制关联文件 SVN 提交与更新
 
-菜单栏「SVN」依次提供「Update」「Commit」以及「提交当前预制」「提交全部分页」。其中「Update」与 CocosCreator 的 Update 功能一致，悬停说明为：
+DX 的「Update」更新 `Tools/CocosCreator/project_hd`、`Tools/CocosCreator/engine` 和 `JX3Native/ui`。「Update All」更新整个 `JX3Client` 目录。「Commit」收集制作工程的 `assets`、已有图集源目录、`packages`、`Tools`、引擎源码目录与 `modules.json`，以及产品 UI 目录。单预制和多分页提交从工程的 `creator-luacpp-support.json` 读取二进制输出位置，按实际文件解析图集链接。
+
+VK 的菜单栏「SVN」依次提供「Update」「Commit」以及「提交当前预制」「提交全部分页」。其中「Update」与 CocosCreator 的 Update 功能一致，悬停说明为：
 
 ```text
 与 CocosCreator 的 Update 功能一致，更新以下目录：
@@ -17,7 +19,7 @@
 TortoiseProc /command:update /path:"<project>*<engine>*<client/mui>*<client/ui/Scheme>*<client/ui/Script/common>"
 ```
 
-该动作只依赖 `TortoiseProc.exe`，不需要 `svn.exe`；异步打开更新窗口后立即返回，不弹本工具进度框、不保存预制、不触发 ccreator、不执行提交。没有打开预制时也可使用；无法定位游戏根目录或找不到 TortoiseProc 时只在状态栏和日志报错。此入口不包含 Cocos 的 `Update All`。
+该动作只依赖 `TortoiseProc.exe`，不需要 `svn.exe`；异步打开更新窗口后立即返回，不弹本工具进度框、不保存预制、不触发 ccreator、不执行提交。没有打开预制时也可使用；无法定位游戏根目录或找不到 TortoiseProc 时只在状态栏和日志报错。`Update All` 在 DX 工程中提供。
 
 「Commit」与本机 CocosCreator 插件 `creator-luacpp-support/bin/svn-commit.bat` 的功能一致，悬停说明为：
 

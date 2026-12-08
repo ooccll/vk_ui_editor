@@ -61,9 +61,10 @@ struct Collector {
     std::map<std::string, Json> maps;
     std::set<std::string> seenAnims, seenLua, unresolved;
     fs::path project, mui;
+    bool dx = false;
     void file(const fs::path& p, bool meta = false) {
         checkCancelled(cancel);
-        if (fs::is_regular_file(p)) files[pathKey(p)] = fs::absolute(p).lexically_normal();
+        if (fs::is_regular_file(p)) files[pathKey(p)] = dx ? fs::canonical(p) : fs::absolute(p).lexically_normal();
         if (meta) file(fs::path(p.wstring() + L".meta"));
     }
     void directory(const fs::path& p) {
@@ -80,7 +81,13 @@ struct Collector {
         }
         if (project.empty()) throw std::runtime_error("预制不在 Cocos 工程 assets/Prefab 中：" + prefab.u8string());
         const auto base = project.parent_path().parent_path().parent_path();
-        mui = fs::is_directory(base / "mui") ? base / "mui" : base / "client" / "mui";
+        dx = lower(project.filename().u8string()) == "project_hd";
+        if (dx) {
+            const auto profile = json(project / "settings/creator-luacpp-support.json", cancel);
+            const auto configured = profile.value("path", std::string{});
+            if (configured.empty()) throw std::runtime_error("DX 工程未设置客户端导出目录");
+            mui = fs::weakly_canonical(project / fs::u8path(configured));
+        } else mui = fs::is_directory(base / "mui") ? base / "mui" : base / "client" / "mui";
         if (!fs::is_directory(mui)) throw std::runtime_error("未找到客户端 mui：" + mui.u8string());
     }
     void atlas(const fs::path& rel) {
@@ -92,16 +99,17 @@ struct Collector {
                 auto p = base; p.replace_extension(suffix); file(p, true);
             }
         }
-        if (lower(rel.generic_u8string()).rfind("uiatlas2/", 0) == 0)
+        if (lower(rel.generic_u8string()).rfind("uiatlas2/", 0) == 0 ||
+            (dx && lower(rel.generic_u8string()).rfind("uiatlas/", 0) == 0))
             directory(project / rel.parent_path() / rel.stem());
     }
     void asset(const fs::path& rel) {
         const auto ext = lower(rel.extension().u8string()), name = lower(rel.generic_u8string());
         const std::set<std::string> extensions{".png", ".plist", ".ktx", ".jpg", ".jpeg", ".json", ".webp", ".prefab", ".anim"};
-        if (!extensions.count(ext) && name.find("uiatlas") == std::string::npos && name.find("texture") == std::string::npos) return;
+        if (!dx && !extensions.count(ext) && name.find("uiatlas") == std::string::npos && name.find("texture") == std::string::npos) return;
         const auto p = project / "assets" / rel;
         file(p, true);
-        if (name.rfind("uiatlas2/", 0) == 0) file(mui / rel, true);
+        if (dx || name.rfind("uiatlas2/", 0) == 0) file(mui / rel, true);
         atlas(rel);
         if (ext == ".anim" && fs::is_regular_file(p) && seenAnims.insert(pathKey(p)).second) {
             std::set<std::string> ids, scripts; refs(json(p, cancel), ids, scripts, cancel); resolve(ids, p);
@@ -234,7 +242,7 @@ struct Collector {
         for (const auto* rel : {"Lua/Tab/UISpriteNameToFileTab.lua", "Lua/Def/PREFAB_ID.lua", "Lua/Def/VIEW_ID.lua",
                                "Lua/Tab/UIPrefabTab.lua", "Lua/Tab/UIViewTab.lua", "Tab/UIViewTab.xls", "Tab/UIPrefabTab.xls"})
             file(mui / rel);
-        directory(mui / "Resource");
+        if (!dx) directory(mui / "Resource");
     }
 };
 }

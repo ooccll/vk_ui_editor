@@ -11,10 +11,7 @@
 namespace editor {
 namespace {
 bool hasPrefab(const WorkspaceState& st) {
-    if (st.hdProject) return false;
-    if (st.editDocument->hasDocument()) return pr::hdProjectRoot(st.editDocument->doc.path.u8string()).empty();
-    const auto& path = st.currentAbs.empty() ? st.pendingRestore : st.currentAbs;
-    return !path.empty() && pr::hdProjectRoot(path).empty();
+    return st.editDocument->hasDocument() || !st.currentAbs.empty() || !st.pendingRestore.empty();
 }
 void progress(SvnState& job, std::string message) {
     std::lock_guard<std::mutex> lock(job.progress->mutex); job.progress->text = std::move(message);
@@ -37,19 +34,19 @@ bool canRequestDirectorySvn(Application& app) {
     if (app.svn.active || app.ai.active || commandJobsPending(app) || atlas::editorBusy() || ccreatorExportBusy(app)) return false;
     return true;
 }
-static void requestDirectorySvn(Application& app, WorkspaceState& st, bool commit) {
+static void requestDirectorySvn(Application& app, WorkspaceState& st, bool commit, bool updateAll = false) {
     if (!canRequestDirectorySvn(app)) return;
     const std::string action = commit ? "提交" : "更新";
     try {
         const auto project = fs::absolute(fs::u8path(atlasProjectRoot(st)));
-        if (!pr::hdProjectRoot(project.u8string()).empty())
-            throw std::runtime_error("内置 SVN 目录操作暂不支持 HD 工程");
-        if (project.empty() || project.filename() != L"project" ||
-            project.parent_path().filename() != L"CocosCreator" ||
-            project.parent_path().parent_path().filename() != L"tools")
+        const bool dx = _wcsicmp(project.filename().c_str(), L"project_hd") == 0;
+        if (project.empty() || (!dx && _wcsicmp(project.filename().c_str(), L"project") != 0) ||
+            _wcsicmp(project.parent_path().filename().c_str(), L"CocosCreator") != 0 ||
+            _wcsicmp(project.parent_path().parent_path().filename().c_str(), L"tools") != 0)
             throw std::runtime_error("无法定位游戏工程根目录，请先打开预制目录");
         const auto gameRoot = project.parent_path().parent_path().parent_path();
-        const auto targets = commit ? svn_commit::commitTargets(gameRoot) : svn_commit::updateTargets(gameRoot);
+        const auto targets = updateAll ? std::vector<fs::path>{gameRoot} :
+            commit ? svn_commit::commitTargets(gameRoot, dx) : svn_commit::updateTargets(gameRoot, dx);
 #ifdef EDITOR_ENABLE_GUI_TESTS
         auto& requests = commit ? app.svn.testCommitRequests : app.svn.testUpdateRequests;
         auto& paths = commit ? app.svn.testCommitPaths : app.svn.testUpdatePaths;
@@ -73,7 +70,7 @@ static void requestDirectorySvn(Application& app, WorkspaceState& st, bool commi
         logLine(st, "[错误] " + st.logging.status);
     }
 }
-void requestSvnUpdate(Application& app, WorkspaceState& st) { requestDirectorySvn(app, st, false); }
+void requestSvnUpdate(Application& app, WorkspaceState& st, bool all) { requestDirectorySvn(app, st, false, all); }
 void requestSvnCommit(Application& app, WorkspaceState& st) { requestDirectorySvn(app, st, true); }
 bool canRequestSvn(Application& app, WorkspaceState& st, bool all) {
     if (!canRequestDirectorySvn(app)) return false;
