@@ -39,17 +39,19 @@ def normalize_record(rec):
     return out
 
 
+def ref(index):
+    return {"__id__": index}
+
+
+def node(name, children=(), components=(), *, size=(100, 30), anchor=(0.5, 0.5), position=(0, 0)):
+    return {"__type__": "cc.Node", "_name": name, "_active": True,
+            "_children": [ref(i) for i in children], "_components": [ref(i) for i in components],
+            "_contentSize": {"width": size[0], "height": size[1]},
+            "_anchorPoint": {"x": anchor[0], "y": anchor[1]},
+            "_trs": {"array": [*position, 0, 0, 0, 0, 1, 1, 1, 1]}}
+
+
 def check_dynamic_placement(exe):
-    def ref(index):
-        return {"__id__": index}
-
-    def node(name, children=(), components=(), *, size=(100, 30), anchor=(0.5, 0.5), position=(0, 0)):
-        return {"__type__": "cc.Node", "_name": name, "_active": True,
-                "_children": [ref(i) for i in children], "_components": [ref(i) for i in components],
-                "_contentSize": {"width": size[0], "height": size[1]},
-                "_anchorPoint": {"x": anchor[0], "y": anchor[1]},
-                "_trs": {"array": [*position, 0, 0, 0, 0, 1, 1, 1, 1]}}
-
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         prefabs = root / "tools" / "CocosCreator" / "project" / "assets" / "Prefab"
@@ -154,6 +156,63 @@ def check_dynamic_placement(exe):
                 raise AssertionError(f"横向动态控件未按内边距和间距排列: {horizontal_bounds}")
 
 
+def check_dx_dynamic_mapping(exe, gui=None):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        project = root / "Tools/CocosCreator/project_hd"
+        prefabs = project / "assets/Prefab"
+        prefabs.mkdir(parents=True)
+        (project / "project.json").write_text('{"version":"2.4.9","ui_solution":"hd"}', encoding="utf-8")
+        (project / "settings").mkdir()
+        (project / "settings/creator-luacpp-support.json").write_text(
+            '{"path":"../../../JX3Native/ui"}', encoding="utf-8")
+
+        product_ui = root / "JX3Native/ui"
+        script = product_ui / "Lua/Login.lua"
+        (script.parent / "Def").mkdir(parents=True)
+        (script.parent / "Def/PREFAB_ID.lua").write_text(
+            "WidgetLoginRegion = 5\nWidgetMissing = 6\n", encoding="utf-8")
+        script.write_text("UIMgr.AddPrefab(PREFAB_ID.WidgetLoginRegion, self.Host)\n"
+                          "UIMgr.AddPrefab(PREFAB_ID.WidgetMissing, self.Host)\n", encoding="utf-8")
+        table = product_ui / "Scheme/Case/UIPrefabTab.tab"
+        table.parent.mkdir(parents=True)
+        table.write_bytes(("nID\tszPrefabName\tszFilePath\tszDesc\r\n"
+                           "0\t\t\t\r\n"
+                           "5\tWidgetLoginRegion\tPrefab/登录/WidgetHandle_Region.prefab.ccreator\t大区\r\n"
+                           "6\tWidgetMissing\tPrefab/已删除/WidgetHandle_Region.prefab.ccreator\t缺失\r\n")
+                          .encode("utf-8-sig"))
+
+        prefab = {"__type__": "cc.Prefab", "data": ref(1)}
+        target = prefabs / "登录/WidgetHandle_Region.prefab"
+        decoy = prefabs / "WidgetHandle_Region.prefab"
+        target.parent.mkdir()
+        target.write_text(json.dumps([prefab, node("Region", size=(76, 24))]), encoding="utf-8")
+        decoy.write_text(json.dumps([prefab, node("Decoy", size=(150, 40))]), encoding="utf-8")
+        panel = prefabs / "Login.prefab"
+        panel.write_text(json.dumps([
+            prefab, node("Login", (2,), (3,), size=(1280, 960)), node("RegionHost"),
+            {"__type__": "cc.LuaBind", "node": ref(1), "scriptPath": "Lua/Login.lua", "variables": [ref(4)]},
+            {"__type__": "cc.LuaVariable", "_node": ref(2), "name": "Host", "type": 0},
+        ]), encoding="utf-8")
+
+        result = json.loads(subprocess.check_output([exe, "dynamic", str(panel)], encoding="utf-8"))
+        widgets = result["dynamic_widgets"]
+        assert not result["error"] and len(widgets) == 1, result
+        region = widgets[0]
+        assert region["name"] == "WidgetLoginRegion" and region["source"] == "AddPrefab", region
+        assert region["host_node_name"] == "RegionHost" and norm_path(region["lua_path"]) == norm_path(script), region
+        assert norm_path(region["prefab_path"]) == norm_path(target), region
+
+        if gui is not None:
+            args = [gui, "--selftest", str(panel), "--prefab-root", str(prefabs),
+                    "--no-state", "--preview-renderer", "cpu"]
+            for enabled in (False, True):
+                output = subprocess.check_output(args + (["--lua"] if enabled else []),
+                                                 encoding="utf-8", timeout=90)
+                summary = output.partition("selftest ")[2].partition("\n")[0]
+                assert {"ok=1", f"dynamic={int(enabled)}"} <= set(summary.split()), output
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--exe", default=os.path.join(HERE, "..", "prefab_preview_c++.exe"))
@@ -189,10 +248,11 @@ def main() -> int:
     print(f"[dynamic] 待检 prefab: {len(rels)}（含 cc.LuaBind）")
     failures = []
     n_widgets = 0
-    try:
-        check_dynamic_placement(exe)
-    except (AssertionError, subprocess.CalledProcessError) as exc:
-        failures.append(f"[dynamic] 动态控件位置: {exc}")
+    for name, check in (("VK 动态控件位置", check_dynamic_placement), ("DX 动态预制映射", check_dx_dynamic_mapping)):
+        try:
+            check(exe)
+        except (AssertionError, subprocess.CalledProcessError) as exc:
+            failures.append(f"[dynamic] {name}: {exc}")
     for rel in rels:
         abs_path = os.path.join(prefab_root, rel.replace("/", os.sep))
         if not os.path.isfile(abs_path):

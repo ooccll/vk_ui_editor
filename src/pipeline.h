@@ -13,6 +13,7 @@ namespace pr {
 class AtlasCache;
 struct PreviewPlacement;
 struct Bounds;
+struct TextRefresh;
 
 // 暂时应用预览显隐，让布局使用当前的可见节点，离开作用域后还原。
 class ScopedPreviewLayoutVisibility {
@@ -64,5 +65,7 @@ void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
 
 // 等价于 core.prepare_sprite_sizes（动态子控件注入时单独调用）
 void prepareSpriteLayout(PrefabTree& tree, const AssetIndex& index);
+
+void prepareDxComponents(PrefabTree& tree, const AssetIndex& index, const PipelineOptions& opt, TextRefresh& refresh);
 
 } // namespace pr

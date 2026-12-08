@@ -411,6 +411,18 @@ void prepareSpriteLayout(PrefabTree& tree, const AssetIndex& index) {
     prepareSpriteSizesForTree(tree.root, index);
 }
 
+void prepareDxComponents(PrefabTree& tree, const AssetIndex& index, const PipelineOptions& opt, TextRefresh& refresh) {
+    const auto toggles = dxToggleStates(tree, opt.dxTogglePreview ? &*opt.dxTogglePreview : nullptr);
+    for (const auto& toggle : toggles) {
+        applyDxToggleVisibility(tree, toggle);
+        applyDxToggleTransition(tree, toggle);
+    }
+    DxTextPreview preview{index, opt, refresh, u8path(index.paths().productUiRoot)};
+    preview.apply(tree.root);
+    preview.applyButtonSchemes(tree);
+    for (const auto& toggle : toggles) preview.applyToggleScheme(tree, toggle);
+}
+
 void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
                          const PipelineOptions& opt) {
     if (opt.dxLocalizationDependencies) opt.dxLocalizationDependencies->clear();
@@ -425,23 +437,12 @@ void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
     // 复现 cc.ToggleObject 的显隐语义（脚本运行时行为），必须在任何尺寸/布局计算
     // 之前，覆盖后的 active 才能参与 SpriteFrame 尺寸、Layout 子项过滤与渲染可见性。
     if (opt.runtimeVisibility) applyRuntimeVisibilityOverrides(tree, dxProject, togglePreview);
-    const auto toggles = dxProject ? dxToggleStates(tree, togglePreview) : std::vector<DxToggleVisual>{};
-    for (const auto& toggle : toggles) {
-        applyDxToggleVisibility(tree, toggle);
-        applyDxToggleTransition(tree, toggle);
-    }
-    const ScopedPreviewLayoutVisibility previewVisibility(tree, opt.hiddenPreviewNodes, opt.forcedVisiblePreviewNodes);
-
     applyPreviewFontOverride(root, index, opt.previewFont);
     TextRefresh refresh;
     refresh.diagnostics = opt.diagnostics;
     refresh.atlas = opt.textureDependencies;
-    if (dxProject) {
-        DxTextPreview preview{index, opt, refresh, u8path(index.paths().productUiRoot)};
-        preview.apply(root);
-        preview.applyButtonSchemes(tree);
-        for (const auto& toggle : toggles) preview.applyToggleScheme(tree, toggle);
-    }
+    if (dxProject) prepareDxComponents(tree, index, opt, refresh);
+    const ScopedPreviewLayoutVisibility previewVisibility(tree, opt.hiddenPreviewNodes, opt.forcedVisiblePreviewNodes);
 
     {
         ProfScope _p("layout.spriteSizes");

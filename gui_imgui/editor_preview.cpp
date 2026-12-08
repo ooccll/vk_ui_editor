@@ -700,10 +700,13 @@ bool preparePreviewLayout(Application& app, WorkspaceState& st, PreviewRenderFra
 void preparePreviewResources(Application& app, WorkspaceState& st, PreviewRenderFrame& frame) {
     // Lua 动态：注入动态子控件后再渲染，并收集列表记录（对应 gui.py 的 no_lua=False 路径；
     // 与 CLI `render --lua` / `dynamic` 同一调用顺序：布局 → 注入 → 渲染）
-    if (!st.hdProject && st.preview.injectLua) {
+    if (st.preview.injectLua) {
         pr::ProfScope _p("gui.injectLua");
         pr::InjectOptions inject;
         inject.previewFont = frame.po.previewFont;
+        inject.dxLocale = frame.po.dxLocale;
+        inject.dxFontSizeOffset = frame.po.dxFontSizeOffset;
+        inject.dxLocalizationDependencies = frame.po.dxLocalizationDependencies;
         inject.showConditional = true;
         inject.hiddenPreviewNodes = st.selection.hiddenNodes;
         inject.forcedVisiblePreviewNodes = st.selection.forcedVisibleNodes;
@@ -732,8 +735,8 @@ void preparePreviewResources(Application& app, WorkspaceState& st, PreviewRender
     frame.ro.showBackground = st.preview.showBackground;
     frame.ro.showText = !st.preview.noText;
     frame.ro.sprites = st.preview.sprites;
-    frame.ro.lua = !st.hdProject && st.preview.injectLua;
-    frame.ro.dynamicOverlay = !st.hdProject && st.preview.dynamicOverlay;
+    frame.ro.lua = st.preview.injectLua;
+    frame.ro.dynamicOverlay = st.preview.dynamicOverlay;
     frame.ro.textRasterBackend = app.platform.previewTextBackend;
     // 复用常驻文本后端（UI 线程独占）：省掉每次渲染重开 FreeType 库与字体句柄。
     if (!st.preview.previewTextRaster) {

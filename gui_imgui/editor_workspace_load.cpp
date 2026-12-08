@@ -173,15 +173,20 @@ void prepareLayout(LoadTask& task) {
         st.canvas.movePlacementReady = true;
     }
     st.canvas.movePlacementPath = task.path;
-    if (!st.hdProject && st.preview.injectLua) {
+    if (st.preview.injectLua) {
         pr::InjectOptions inject; inject.showConditional = true;
         inject.previewFont = options.previewFont;
+        inject.dxLocale = options.dxLocale;
+        inject.dxFontSizeOffset = options.dxFontSizeOffset;
+        inject.dxLocalizationDependencies = options.dxLocalizationDependencies;
         inject.hiddenPreviewNodes = st.selection.hiddenNodes;
         inject.forcedVisiblePreviewNodes = st.selection.forcedVisibleNodes;
         pr::injectDynamicWidgetsRecursive(tree.root, tree, task.path, inject);
         buildDynamicRows(st, pr::collectDynamicWidgetRecords(tree.root), task.path);
+        const auto canvasHeight = st.hdProject && pr::usesDxFullscreen(tree.root)
+            ? pr::dxDesignHeight : st.canvas.previewCanvasHeight;
         buildDynamicGeometry(st, pr::collectDynamicWidgetGeometry(tree.root, st.selection.hiddenNodes,
-                            st.selection.forcedVisibleNodes), st.canvas.previewCanvasHeight);
+                            st.selection.forcedVisibleNodes), canvasHeight);
     }
 }
 
@@ -196,8 +201,8 @@ void prepareResources(LoadTask& task) {
     ro.canvasHeight = fullscreen ? pr::dxDesignHeight : st.canvas.previewCanvasHeight;
     ro.showBackground = st.preview.showBackground; ro.showText = !st.preview.noText;
     ro.sprites = st.preview.sprites;
-    ro.lua = !st.hdProject && st.preview.injectLua;
-    ro.dynamicOverlay = !st.hdProject && st.preview.dynamicOverlay;
+    ro.lua = st.preview.injectLua;
+    ro.dynamicOverlay = st.preview.dynamicOverlay;
     ro.textRasterBackend = task.textBackend; ro.textRaster = st.preview.previewTextRaster.get();
     ro.hiddenNodes = st.selection.hiddenNodes; ro.forcedVisibleNodes = st.selection.forcedVisibleNodes;
     st.preview.hasBackgroundBlur = st.hdProject && pr::backgroundBlurCount(*st.preview.previewTree->root, ro);

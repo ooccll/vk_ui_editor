@@ -14,6 +14,7 @@
 
 #include <cstdlib>
 #include <mutex>
+#include <sstream>
 
 namespace pr {
 namespace {
@@ -158,6 +159,46 @@ void parsePrefabTab(const std::string& content, std::map<int, PrefabIdInfo>& out
     }
 }
 
+std::map<int, PrefabIdInfo> readDxPrefabTable(const fs::path& path) {
+    std::map<int, PrefabIdInfo> table;
+    std::string text, error;
+    if (!readDxTableText(path, text, error)) return table;
+    std::istringstream lines(std::move(text));
+    std::string line;
+    std::getline(lines, line);
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line != "nID\tszPrefabName\tszFilePath\tszDesc") return table;
+    while (std::getline(lines, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const auto nameStart = line.find('\t');
+        if (nameStart == std::string::npos) continue;
+        const auto pathStart = line.find('\t', nameStart + 1);
+        if (pathStart == std::string::npos || pathStart == nameStart + 1) continue;
+        int id = 0;
+        if (!parseIntStrict(line.substr(0, nameStart), id, 1)) continue;
+        const auto pathEnd = line.find('\t', pathStart + 1);
+        auto file = line.substr(pathStart + 1, pathEnd == std::string::npos ? pathEnd : pathEnd - pathStart - 1);
+        if (file.empty()) continue;
+        table[id] = {std::move(file), line.substr(nameStart + 1, pathStart - nameStart - 1)};
+    }
+    return table;
+}
+
+std::optional<fs::path> resolveDxPrefabPath(std::string file, const fs::path& prefabRoot) {
+    constexpr std::string_view prefix = "Prefab/";
+    constexpr std::string_view suffix = ".prefab.ccreator";
+    std::replace(file.begin(), file.end(), '\\', '/');
+    if (file.size() <= prefix.size() + suffix.size() || file.compare(0, prefix.size(), prefix) != 0 ||
+        file.compare(file.size() - suffix.size(), suffix.size(), suffix) != 0) return std::nullopt;
+    file.resize(file.size() - std::string_view(".ccreator").size());
+    const auto relative = fs::u8path(file.substr(prefix.size()));
+    if (relative.has_root_path() || std::find(relative.begin(), relative.end(), "..") != relative.end())
+        return std::nullopt;
+    const auto candidate = prefabRoot / relative;
+    std::error_code error;
+    return fs::is_regular_file(candidate, error) ? std::optional<fs::path>(candidate) : std::nullopt;
+}
+
 std::string replaceAll(std::string s, const std::string& from, const std::string& to) {
     if (from.empty()) return s;
     size_t pos = 0;
@@ -225,18 +266,29 @@ const Table& cachedLuaTable(const fs::path& path, void (*parse)(const std::strin
 
 } // namespace
 
-PrefabIdResolver::PrefabIdResolver(const fs::path& clientMuiRoot)
-    : nameToId_(cachedLuaTable(clientMuiRoot / "Lua" / "Def" / "PREFAB_ID.lua", parsePrefabId)),
-      idToInfo_(cachedLuaTable(clientMuiRoot / "Lua" / "Tab" / "UIPrefabTab.lua", parsePrefabTab)) {}
+PrefabIdResolver::PrefabIdResolver(const fs::path& uiRoot, bool dx) {
+    if (uiRoot.empty()) return;
+    const auto names = uiRoot / "Lua/Def/PREFAB_ID.lua";
+    if (dx) {
+        // 预览重新加载时读取登记表，使 SVN 更新后的 ID 和路径生效。
+        std::string text, error;
+        if (readDxTableText(names, text, error)) parsePrefabId(text, dxNames_);
+        dxInfo_ = readDxPrefabTable(uiRoot / kDxPrefabTablePath);
+    } else {
+        vkNames_ = &cachedLuaTable(names, parsePrefabId);
+        vkInfo_ = &cachedLuaTable(uiRoot / "Lua/Tab/UIPrefabTab.lua", parsePrefabTab);
+    }
+}
 
 std::optional<fs::path> PrefabIdResolver::resolvePrefabName(const std::string& name,
                                                            const fs::path& prefabRoot) const {
-    const auto idIt = nameToId_.find(name);
-    if (idIt == nameToId_.end()) return std::nullopt;
-    const auto infoIt = idToInfo_.find(idIt->second);
-    if (infoIt == idToInfo_.end()) return std::nullopt;
+    const auto idIt = nameToId().find(name);
+    if (idIt == nameToId().end()) return std::nullopt;
+    const auto infoIt = idToInfo().find(idIt->second);
+    if (infoIt == idToInfo().end()) return std::nullopt;
 
     const std::string& ccreatorPath = infoIt->second.filePath;
+    if (!vkInfo_) return resolveDxPrefabPath(ccreatorPath, prefabRoot);
     const std::string prefabRel = replaceAll(ccreatorPath, ".ccreator", "");
 
     const fs::path absPath = prefabRoot / fs::path(prefabRel);

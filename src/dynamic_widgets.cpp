@@ -10,6 +10,7 @@
 #include "pipeline.h"
 #include "prefab_id_resolver.h"
 #include "progress_bar.h"
+#include "runtime_visibility.h"
 #include "text_prepare.h"
 
 #include <deque>
@@ -112,6 +113,8 @@ std::string analysisContextKey(const std::vector<LuaScriptCall>* callContexts) {
 
 struct InjectContext {
     ProjectPaths paths;
+    fs::path uiRoot;
+    PipelineOptions componentOptions;
     PreviewFontOverride previewFont;
     bool showConditional = true;
     const std::function<void(const std::string&)>* log = nullptr;
@@ -143,7 +146,7 @@ void injectOne(Node* scope, InjectContext& ctx, const std::vector<LuaScriptCall>
     const std::string scriptPath = strOr(member(lb->json(), "scriptPath"), "");
     if (scriptPath.empty()) return;
 
-    const fs::path luaPath = resolveLuaPath(scriptPath, u8path(ctx.paths.clientMui));
+    const fs::path luaPath = resolveLuaPath(scriptPath, ctx.uiRoot);
     const LuaAnalysis* cached = cachedLuaFileAnalysis(luaPath, callContexts);
     if (!cached) {
         std::error_code ec;
@@ -167,7 +170,7 @@ void injectOne(Node* scope, InjectContext& ctx, const std::vector<LuaScriptCall>
             ctx.report("    - " + dw.prefabName + tag + " -> skipped");
             continue;
         }
-        if (!ctx.resolver) ctx.resolver.emplace(u8path(ctx.paths.clientMui));
+        if (!ctx.resolver) ctx.resolver.emplace(ctx.uiRoot, ctx.paths.isHd);
         const auto prefabPath = ctx.resolver->resolvePrefabName(dw.prefabName, u8path(ctx.paths.prefabRoot));
         if (!prefabPath) {
             ctx.report("    - " + dw.prefabName + tag + " -> [prefab not found]");
@@ -195,6 +198,10 @@ void injectOne(Node* scope, InjectContext& ctx, const std::vector<LuaScriptCall>
             const AssetIndex& index = *indexRef;
             TextRefresh refresh;
             applyPreviewFontOverride(childTree->root, index, ctx.previewFont);
+            if (index.paths().isHd) {
+                applyRuntimeVisibilityOverrides(*childTree, true);
+                prepareDxComponents(*childTree, index, ctx.componentOptions, refresh);
+            }
             prepareSpriteLayout(*childTree, index);
             prepareTextLayout(childTree->root, index, refresh);
             std::function<void(Node*)> textMeasure = [&](Node* node) {
@@ -206,6 +213,7 @@ void injectOne(Node* scope, InjectContext& ctx, const std::vector<LuaScriptCall>
                 applyProgressBarLayout(childTree->root);
                 refreshWorldBounds(childTree->root);
             });
+            refreshDxLabelEllipsis(childTree->root, index, refresh);
 
             DynamicChild dc;
             dc.name = dw.prefabName;
@@ -262,6 +270,12 @@ void injectDynamicWidgetsRecursive(Node* root, PrefabTree& holder, const std::st
     if (root == nullptr) return;
     InjectContext ctx;
     ctx.paths = detectProjectPaths(prefabPath);
+    ctx.uiRoot = u8path(opt.uiRoot.empty() ? (ctx.paths.isHd ? ctx.paths.productUiRoot : ctx.paths.clientMui) : opt.uiRoot);
+    if (ctx.uiRoot.empty()) return;
+    ctx.componentOptions.previewFont = opt.previewFont;
+    ctx.componentOptions.dxLocale = opt.dxLocale;
+    ctx.componentOptions.dxFontSizeOffset = opt.dxFontSizeOffset;
+    ctx.componentOptions.dxLocalizationDependencies = opt.dxLocalizationDependencies;
     ctx.previewFont = opt.previewFont;
     ctx.showConditional = opt.showConditional;
     ctx.log = &opt.log;

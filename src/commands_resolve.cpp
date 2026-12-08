@@ -3,6 +3,7 @@
 // 对应参考实现 prefab_id_resolver.resolve_prefab_name；--all 额外导出两张映射表，
 // 供 Python↔C++ 对拍。
 #include "prefab_id_resolver.h"
+#include "asset_index.h"
 #include "render_cli.h"
 
 #include <cctype>
@@ -42,14 +43,19 @@ int cmdResolve(const Args& a) {
         const char* env = std::getenv("PREFAB_CLIENT_MUI");
         if (env != nullptr && env[0] != '\0') clientMui = env;
     }
-    if (clientMui.empty() && !prefabRoot.empty()) clientMui = detectClientMui(prefabRoot);
+    bool dx = !prefabRoot.empty() && !pr::hdProjectRoot(prefabRoot).empty();
+    if (clientMui.empty() && !prefabRoot.empty()) {
+        clientMui = dx ? pr::detectProjectPaths(prefabRoot).productUiRoot : detectClientMui(prefabRoot);
+    }
     if (clientMui.empty()) {
         printErr("resolve 需要 --client-mui R（client/mui 目录），或提供 --prefab-root 以便自动推导"
                  "（亦可用环境变量 PREFAB_CLIENT_MUI）");
         return 2;
     }
 
-    const pr::PrefabIdResolver resolver(u8path(clientMui));
+    std::error_code ec;
+    dx = dx || fs::is_regular_file(u8path(clientMui) / pr::kDxPrefabTablePath, ec);
+    const pr::PrefabIdResolver resolver(u8path(clientMui), dx);
 
     ordered_json out = ordered_json::object();
     out["ok"] = true;

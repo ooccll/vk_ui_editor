@@ -2,6 +2,7 @@
 // dynamic_widgets.h — Lua 动态子控件注入与元数据（对应 core._inject_dynamic_widgets 等）
 #include "prefab_tree.h"
 #include "font_resolve.h"
+#include "dx_localization.h"
 
 #include <set>
 
@@ -12,6 +13,10 @@ struct InjectOptions {
     // 与 Python log_fn 对应；为空表示不记录日志（不影响注入结果）
     std::function<void(const std::string&)> log;
     PreviewFontOverride previewFont;
+    std::string uiRoot;
+    std::string dxLocale;
+    int dxFontSizeOffset = 0;
+    std::vector<DxLocalizationDependency>* dxLocalizationDependencies = nullptr;
     std::set<int> hiddenPreviewNodes;
     std::set<int> forcedVisiblePreviewNodes;
 };
