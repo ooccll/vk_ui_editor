@@ -242,7 +242,12 @@ struct Collector {
         for (const auto* rel : {"Lua/Tab/UISpriteNameToFileTab.lua", "Lua/Def/PREFAB_ID.lua", "Lua/Def/VIEW_ID.lua",
                                "Lua/Tab/UIPrefabTab.lua", "Lua/Tab/UIViewTab.lua", "Tab/UIViewTab.xls", "Tab/UIPrefabTab.xls"})
             file(mui / rel);
-        if (!dx) directory(mui / "Resource");
+        if (dx) {
+            for (const auto* rel : {"Scheme/Case/UIPrefabTab.tab", "Scheme/Case/UIViewTab.tab"})
+                file(mui / rel);
+        } else {
+            directory(mui / "Resource");
+        }
     }
 };
 }
