@@ -1,5 +1,6 @@
 #include "editor_context.h"
 #include "editor_workspace.h"
+#include "editor_selection.h"
 #include "editor_preview.h"
 #include "editor_playback.h"
 #include "editor_reference.h"
@@ -23,7 +24,7 @@ static void syncInspectorPreview(Application& app, WorkspaceState& st);
 static std::string retargetDxWidget(WorkspaceState& st, inspector::EditDocument& document, int id,
                                    const std::string& path, const ordered_json& value) {
     const auto* tree = st.preview.previewTree.get();
-    if (&document != st.editDocument.get() || !tree || st.preview.renderedRevision != document.revision ||
+    if (document.identity() != st.editDocument->identity() || !tree || st.preview.renderedRevision != st.editDocument->revision ||
         value.is_null() || document.value(id, path) == value) return document.set(id, path, value);
     const auto source = tree->byIdx.find(nodeOfComponent(document.doc.arr, id));
     const auto target = tree->byIdx.find(refId(value));
@@ -32,7 +33,7 @@ static std::string retargetDxWidget(WorkspaceState& st, inspector::EditDocument&
     for (const auto* ancestor = node.parent; ancestor; ancestor = ancestor->parent)
         if (ancestor == target->second) return document.set(id, path, value);
 
-    return document.applyAtomic([&](inspector::EditDocument& staged) -> std::string {
+    const auto apply = [&](inspector::EditDocument& staged) -> std::string {
         if (auto error = staged.set(id, path, value); !error.empty()) return error;
         auto& widget = staged.doc.arr[id];
         if (widget.contains("_descendantBaseline")) {
@@ -64,7 +65,9 @@ static std::string retargetDxWidget(WorkspaceState& st, inspector::EditDocument&
             if (!error.empty()) return error;
         }
         return {};
-    });
+    };
+    // A multi-selection already owns an isolated staging document.
+    return &document == st.editDocument.get() ? document.applyAtomic(apply) : apply(document);
 }
 
 void releaseInspectorPreview(WorkspaceState& st) {
@@ -314,7 +317,7 @@ void drawInspectorContents(Application& app, WorkspaceState& st) {
     };
     ImGui::BeginDisabled(bool(st.canvas.moveDrag) || aiDocumentBusy(app, st));
     st.panels.inspectorUi.draw(*st.editDocument, st.selection.selectedNodeId, documentContextPath(st), app.theme.scale,
-        app.session.componentClipboard, st.preview.visualProbeIndex);
+        app.session.componentClipboard, st.preview.visualProbeIndex, selectedNodeIds(st, st.selection.selectedNodeId));
     ImGui::EndDisabled();
     st.panels.inspectorScrollY = ImGui::GetScrollY();
     ImGui::EndChild();

@@ -116,7 +116,8 @@ public:
     std::function<std::string(const std::string&)> pickButtonMask;
     PssPicker& pssPicker() { return pssPicker_; }
     void draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale,
-              ComponentClipboard& clipboard, const std::shared_ptr<const pr::AssetIndex>& displayIndex = {});
+              ComponentClipboard& clipboard, const std::shared_ptr<const pr::AssetIndex>& displayIndex = {},
+              const std::vector<int>& selection = {});
     // Temporary values use the same input/wheel controls without an EditDocument write.
     void drawReferenceProperties(const std::string& identity, const ordered_json& values, float scale,
         const std::function<std::string(const std::string&, double)>& apply);
@@ -153,6 +154,23 @@ public:
     std::map<std::string, std::string> propertyLabels;
 private:
     std::weak_ptr<const pr::AssetIndex> displayIndex_;
+    struct CommonField {
+        std::string section, label, path;
+        std::vector<int> owners;
+        ordered_json value, choices;
+        bool mixed = false, richSize = false;
+    };
+    struct MultiEdit {
+        EditDocument* document = nullptr;
+        uint64_t revision = 0;
+        std::vector<int> nodes;
+        std::vector<CommonField> fields;
+        int current = 0;
+        std::string input;
+        bool touched = false;
+        char filter[160] = {};
+    } multi_;
+    void drawMulti(EditDocument& document, const std::vector<int>& selection);
     struct ReferenceClick {
         ImGuiID item = 0;
         EditDocument* document = nullptr;
@@ -204,6 +222,8 @@ private:
         bool textFontPreset = false;
         bool luaArrayMember = false;
     };
+    std::string validateStateFont(EditDocument&, const Action&);
+    std::string syncSpriteSize(EditDocument&, const Action&);
     struct Picker {
         bool requested = false;
         bool open = false;

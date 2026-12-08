@@ -55,6 +55,15 @@ def main():
         return [item["__id__"] for item in report["document"][parent]["_children"]]
 
     pair = choose(8, 6) + choose(14, 16, "ctrl")
+    edit_shared = (pair + hover_click(22, "inspector-toggle") + hover_click(28, "multi-field") +
+                   ui.text_edit(32, "multi-filter", "Font Size", enter=False) +
+                   hover_click(42, "multi-option:cc.Label:/_fontSize") +
+                   ui.text_edit(48, "multi-value", "37") + hover_click(60, "multi-apply"))
+    batch = run("batch_component_font", edit_shared + [{"frame": 65, "op": "save"}], frames=78)
+    assert [batch["document"][id_]["_fontSize"] for id_ in (13, 17, 9)] == [37, 37, 24]
+    assert [json.loads(source.read_text("utf-8"))[id_]["_fontSize"] for id_ in (13, 17)] == [37, 37]
+    reverted = run("batch_component_undo", edit_shared + key(66, "ctrl+z"), frames=78)
+    assert [reverted["document"][id_]["_fontSize"] for id_ in (13, 17)] == [24, 24]
     selection(run("ctrl_add", pair), [6, 16], 16)
     selection(run("ctrl_remove", pair + choose(20, 16, "ctrl")), [6], 6)
     selection(run("ctrl_clear", choose(8, 6) + choose(14, 6, "ctrl")), [], -1)
@@ -154,7 +163,9 @@ def main():
         assert invalid["document"] == fixture() and not invalid["dirty"] and invalid["drafts"]
         assert not invalid["nodeClipboard"]["latestBatch"]
     text = run("text_priority", pair + hover_click(20, "inspector-toggle") +
-        hover_click(26, "16:/_name") + key(30, "ctrl+a") + key(34, "ctrl+x"))
+        hover_click(26, "multi-field") + ui.text_edit(32, "multi-filter", "_name", enter=False) +
+        hover_click(42, "multi-option:Node:/_name") + ui.text_edit(46, "multi-value", "Batch", enter=False) +
+        key(54, "ctrl+a") + key(57, "ctrl+x"))
     assert children(text, 1) == [6, 8, 16] and not text["nodeClipboard"]["latestBatch"]
     selection(text, [6, 16])
     pages = run("independent_pages", pair + [{"frame": 20, "op": "new-tab", "path": str(source)},
@@ -171,7 +182,20 @@ def main():
     assert move_undo["document"] == fixture() and not move_undo["canUndo"]
     selection(move_undo, [6, 16])
     saved = run("batch_save", pair + key(20, "del") + [{"frame": 26, "op": "save"}])
-    assert not saved["dirty"] and json.loads(source.read_text(encoding="utf-8")) == saved["document"]
+    # Saving compacts deleted objects on disk while live identifiers remain stable for undo.
+    live = saved["document"]
+    retained = [i for i, obj in enumerate(live) if obj is not None]
+    compact_id = {old: new for new, old in enumerate(retained)}
+    def on_disk(value):
+        if isinstance(value, list):
+            return [on_disk(item) for item in value]
+        if isinstance(value, dict):
+            if "__id__" in value:
+                return ui.ref(compact_id[value["__id__"]])
+            return {key: on_disk(item) for key, item in value.items()}
+        return value
+    assert not saved["dirty"]
+    assert json.loads(source.read_text(encoding="utf-8")) == [on_disk(live[i]) for i in retained]
     long_tree = fixture()
     for i in range(65):
         node_id = len(long_tree)

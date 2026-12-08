@@ -70,6 +70,21 @@ def main():
         legacy, _, after = ui.run(exe, "legacy_storage", actions, frames=30, data=fixture(legacy_width, 90))
         assert not legacy["dirty"] and json.loads(after)[2] == fixture(legacy_width, 0)[2]
 
+        from gui_node_multiselect import choose
+        nodes = fixture(width=80)
+        nodes[1]["_children"] = [ui.ref(3)]
+        nodes += [ui.node("Child", parent=1, components=(4,)), fixture("_maxWidth", 0)[2]]
+        nodes[4]["node"] = ui.ref(3)
+        actions = (hover_click(8, "back") + hover_click(14, "inspector-toggle") +
+                   choose(20, 1) + choose(26, 3, "ctrl") + hover_click(34, "multi-field") +
+                   ui.text_edit(40, "multi-filter", "尺寸模式", enter=False))
+        actions += (hover_click(60, "multi-option:cc.RichText:/_N$maxWidth:mode") +
+                    hover_click(68, "multi-value") + hover_click(74, "multi-choice:0") +
+                    hover_click(82, "multi-apply") + [action(90, "save")])
+        report, _, after = ui.run(exe, "batch_natural", actions, inspect=3, frames=100, data=nodes)
+        saved = json.loads(after)
+        assert saved[2][WIDTH] == 0 and saved[4]["_maxWidth"] == 0
+
         ui.PREFABS = project(ui.OUT, False)
         actions = ui.text_edit(8, "2:/" + WIDTH, "70") + [action(19, "save")]
         vk, _, after = ui.run(exe, "vk_width", actions, frames=27, data=fixture())

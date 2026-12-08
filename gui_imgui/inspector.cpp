@@ -610,6 +610,7 @@ void Inspector::invalidateTextures(const std::set<std::string>& paths, const std
 }
 
 void Inspector::reset() {
+    multi_ = {};
     finishTextEdit();
     richTextWidthRequest_ = 0;
     polygon_ = {};
@@ -1418,6 +1419,56 @@ void Inspector::adjustWithWheel(Draft& d, const Property& property) {
     ImGui::MarkItemEdited(input);
     error.clear();
 }
+std::string Inspector::validateStateFont(EditDocument& document, const Action& a) {
+    const auto& objects = document.doc.arr;
+    const auto type = isDx_ && document.validObject(a.id) ? objectType(objects[a.id]) : "";
+    const bool dxButton = type == "cc.Button";
+    const bool dxToggle = type == "cc.Toggle" || (type == "cc.ButtonExt" &&
+        dxbutton::component(objects, nodeOfComponent(objects, a.id), "cc.Toggle") >= 0);
+    const auto key = a.path.size() > 1 ? a.path.substr(1) : std::string{};
+    const bool assigningFont = ((dxButton && dxbutton::schemeField(key)) ||
+                                (dxToggle && dxtoggle::fontField(key))) && a.value != -1;
+    const bool selectingLabel = (dxButton || dxToggle) && key == "labelTransTarget" && !a.value.is_null();
+    const auto hasScheme = [&](const char* field) { return pr::intOr(pr::member(objects[a.id], field), -1) >= 0; };
+    const bool movingStyledLabel = selectingLabel && (dxToggle ?
+        std::any_of(std::begin(dxtoggle::fonts), std::end(dxtoggle::fonts),
+                    [&](const auto& state) { return hasScheme(state.key); }) :
+        !document.value(a.id, a.path).is_null() &&
+        std::any_of(std::begin(dxbutton::states), std::end(dxbutton::states),
+                    [&](const auto& state) { return hasScheme(state.scheme); }));
+    if (assigningFont || movingStyledLabel) {
+        const int target = refId(movingStyledLabel ? a.value : document.value(a.id, "/labelTransTarget"));
+        const int label = dxbutton::component(objects, target, "cc.Label");
+        const int ext = dxbutton::component(objects, target, "cc.LabelExt");
+        if (label >= 0 && (ext < 0 || !objects[ext].value("_enabled",true) || objects[ext].value("fontSchemeId",-1) < 0)) {
+            auto index = displayIndex_.lock();
+            if (!index) index = pr::AssetIndex::forPrefab(prefabPath_);
+            const auto file = objects[label].value("_N$file", ordered_json{});
+            if (!file.is_object() || !index || lower(u8path(index->resolvePath(file.value("__uuid__", ""))).extension().u8string()) != ".ttf") {
+                return "TargetLabel 的字体引用必须是可解析的 TTF";
+            }
+        }
+    }
+    return {};
+}
+std::string Inspector::syncSpriteSize(EditDocument& document, const Action& a) {
+    if (document.validObject(a.id) && objectType(document.doc.arr[a.id]) == "cc.Sprite" &&
+             (a.path == "/_spriteFrame" || a.path == "/_sizeMode")) {
+        const auto& sprite = document.doc.arr[a.id];
+        const auto frame = sprite.value("_spriteFrame", ordered_json());
+        const int mode = sprite.value("_sizeMode", 1), owner = nodeOfComponent(document.doc.arr, a.id);
+        if (mode != 0 && document.validObject(owner) && frame.is_object() && frame.contains("__uuid__") && frame["__uuid__"].is_string()) {
+            const auto index = pr::AssetIndex::forPrefab(prefabPath_);
+            if (const auto* meta = index->resolveSpriteFrame(frame["__uuid__"].get<std::string>())) {
+                auto size = document.doc.arr[owner].value("_contentSize", ordered_json{{"__type__", "cc.Size"}});
+                size["width"] = mode == 2 && meta->rawWidth > 0 ? meta->rawWidth : meta->width;
+                size["height"] = mode == 2 && meta->rawHeight > 0 ? meta->rawHeight : meta->height;
+                return document.set(owner, "/_contentSize", size);
+            }
+        }
+    }
+    return {};
+}
 bool Inspector::flush(EditDocument& document) {
     if (document_ != &document || !actions_.empty() || (liveTextDraft_ &&
         (ImGui::GetActiveID() != liveTextInput_ || ImGui::GetIO().AppFocusLost))) finishTextEdit();
@@ -1443,34 +1494,8 @@ bool Inspector::flush(EditDocument& document) {
             if (!message.empty()) { error = message; ok = false; }
             continue;
         }
-        const auto& objects = document.doc.arr;
-        const auto type = isDx_ && document.validObject(a.id) ? objectType(objects[a.id]) : "";
-        const bool dxButton = type == "cc.Button";
-        const bool dxToggle = type == "cc.Toggle" || (type == "cc.ButtonExt" &&
-            dxbutton::component(objects, nodeOfComponent(objects, a.id), "cc.Toggle") >= 0);
-        const auto key = a.path.size() > 1 ? a.path.substr(1) : std::string{};
-        const bool assigningFont = ((dxButton && dxbutton::schemeField(key)) ||
-                                    (dxToggle && dxtoggle::fontField(key))) && a.value != -1;
-        const bool selectingLabel = (dxButton || dxToggle) && key == "labelTransTarget" && !a.value.is_null();
-        const auto hasScheme = [&](const char* field) { return pr::intOr(pr::member(objects[a.id], field), -1) >= 0; };
-        const bool movingStyledLabel = selectingLabel && (dxToggle ?
-            std::any_of(std::begin(dxtoggle::fonts), std::end(dxtoggle::fonts),
-                        [&](const auto& state) { return hasScheme(state.key); }) :
-            !document.value(a.id, a.path).is_null() &&
-            std::any_of(std::begin(dxbutton::states), std::end(dxbutton::states),
-                        [&](const auto& state) { return hasScheme(state.scheme); }));
-        if (assigningFont || movingStyledLabel) {
-            const int target = refId(movingStyledLabel ? a.value : document.value(a.id, "/labelTransTarget"));
-            const int label = dxbutton::component(objects, target, "cc.Label");
-            const int ext = dxbutton::component(objects, target, "cc.LabelExt");
-            if (label >= 0 && (ext < 0 || !objects[ext].value("_enabled",true) || objects[ext].value("fontSchemeId",-1) < 0)) {
-                auto index = displayIndex_.lock();
-                if (!index) index = pr::AssetIndex::forPrefab(prefabPath_);
-                const auto file = objects[label].value("_N$file", ordered_json{});
-                if (!file.is_object() || !index || lower(u8path(index->resolvePath(file.value("__uuid__", ""))).extension().u8string()) != ".ttf") {
-                    error = "TargetLabel 的字体引用必须是可解析的 TTF"; ok = false; continue;
-                }
-            }
+        if (auto message = validateStateFont(document, a); !message.empty()) {
+            error = message; ok = false; continue;
         }
         if (a.textFontPreset) {
             const auto e = document.applyAtomic([&](EditDocument& next) -> std::string {
@@ -1552,21 +1577,8 @@ bool Inspector::flush(EditDocument& document) {
                 else ++it;
             }
         }
-        else if (!a.resize && document.validObject(a.id) && objectType(document.doc.arr[a.id]) == "cc.Sprite" &&
-                 (a.path == "/_spriteFrame" || a.path == "/_sizeMode")) {
-            const auto& sprite = document.doc.arr[a.id];
-            const auto frame = sprite.value("_spriteFrame", ordered_json());
-            const int mode = sprite.value("_sizeMode", 1), owner = nodeOfComponent(document.doc.arr, a.id);
-            if (mode != 0 && document.validObject(owner) && frame.is_object() && frame.contains("__uuid__") && frame["__uuid__"].is_string()) {
-                const auto index = pr::AssetIndex::forPrefab(prefabPath_);
-                if (const auto* meta = index->resolveSpriteFrame(frame["__uuid__"].get<std::string>())) {
-                    auto size = document.doc.arr[owner].value("_contentSize", ordered_json{{"__type__", "cc.Size"}});
-                    size["width"] = mode == 2 && meta->rawWidth > 0 ? meta->rawWidth : meta->width;
-                    size["height"] = mode == 2 && meta->rawHeight > 0 ? meta->rawHeight : meta->height;
-                    const auto sizeError = document.set(owner, "/_contentSize", size);
-                    if (!sizeError.empty()) { error = sizeError; ok = false; }
-                }
-            }
+        else if (auto message = syncSpriteSize(document, a); !message.empty()) {
+            error = message; ok = false;
         }
     }
     actions_.clear();
@@ -5055,8 +5067,11 @@ void Inspector::drawRemoveComponent(int nodeId) {
     if (cancel) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
+#include "inspector_multi.inl"
+
 void Inspector::draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale,
-                     ComponentClipboard& clipboard, const std::shared_ptr<const pr::AssetIndex>& displayIndex) {
+                     ComponentClipboard& clipboard, const std::shared_ptr<const pr::AssetIndex>& displayIndex,
+                     const std::vector<int>& selection) {
     displayIndex_ = displayIndex;
     if (document_ != &document || drawnNode_ != nodeId) {
         finishTextEdit();
@@ -5080,6 +5095,11 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
     const auto& paths = displayIndex ? displayIndex->paths() : detectedPaths;
     isDx_ = paths.isHd;
     dxResources_ = u8path(paths.productUiRoot);
+    if (selection.size() > 1) {
+        drawMulti(document, selection);
+        return;
+    }
+    multi_ = {};
     const auto& project = paths.projectRoot;
     if (catalog_ && catalogProject_ != project) invalidateAssets();
     if (project != groupProject_) {
