@@ -524,7 +524,7 @@ bool preparePreviewDocument(Application& app, WorkspaceState& st, PreviewRenderF
 
 void preparePreviewAnimation(WorkspaceState& st, PreviewRenderFrame& frame) {
     const int selectedAnimationNode = st.selection.selectedNodeId;
-    const auto selectedAnimationRefs = animationClipRefs(frame.renderDocument, selectedAnimationNode);
+    const auto selectedAnimationRefs = animationClipRefs(frame.renderDocument, selectedAnimationNode, st.hdProject);
     const std::string selectedAnimationListKey = animationClipListKey(selectedAnimationRefs);
     if (selectedAnimationNode != st.playback.animationNode || selectedAnimationListKey != st.playback.animationClipListKey) {
         st.playback.animationNode = selectedAnimationNode;
@@ -1417,7 +1417,7 @@ bool renderPrefab(Application& app, WorkspaceState& st, const std::string& reque
     PreviewRenderFrame frame;
     frame.collectLayoutSources=collectLayoutSources;
     if (!preparePreviewDocument(app, st, frame, requestedPath, pinMovePlacement)) return false;
-    if (!st.hdProject) preparePreviewAnimation(st, frame);
+    preparePreviewAnimation(st, frame);
     if (!preparePreviewLayout(app, st, frame)) return false;
     preparePreviewResources(app, st, frame);
     if (!st.hdProject) {

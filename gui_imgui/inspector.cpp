@@ -2462,9 +2462,9 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
     const bool isArray = v.is_array() || (p.array && v.is_null());
     const bool expandable = inlineReference || isArray ||
         (v.is_object() && !vector && !color && !reference);
-    const bool animationComponent = ownerType == "cc.Animation" || ownerType == "cc.SkeletonAnimation";
+    const bool animationComponent = ownerType == "cc.Animation" || (!isDx_ && ownerType == "cc.SkeletonAnimation");
     const bool animationClipRow = animationComponent && animation_.clips != nullptr &&
-        path.rfind("/_clips/", 0) == 0 && reference;
+        (path.rfind("/_clips/", 0) == 0 || (isDx_ && path == "/_defaultClip")) && reference;
     bool open = false;
     if (expandable) {
         if (isArray) ImGui::SetNextItemOpen(true, ImGuiCond_Once);
@@ -5175,8 +5175,8 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
             ImGui::TextWrapped("启用后，当前节点的透明度会在运行时跟随全局界面透明度变化。子节点沿用原有的透明度级联设置。");
             itemTooltip("同步嵌套 Prefab 的跟随设置请在源 Prefab 中修改。", scale_);
         } else if (open && !paths.isHd && objectType(document.doc.arr[id]) == "cc.SFX") drawSfx(id);
-        else if (open && !paths.isHd && (objectType(document.doc.arr[id]) == "cc.Animation" ||
-                          objectType(document.doc.arr[id]) == "cc.SkeletonAnimation")) drawAnimation(id);
+        else if (open && (objectType(document.doc.arr[id]) == "cc.Animation" ||
+                          (!paths.isHd && objectType(document.doc.arr[id]) == "cc.SkeletonAnimation"))) drawAnimation(id);
         else if (open && objectType(document.doc.arr[id]) == "cc.Widget") drawWidget(id);
         else if (open && ImGui::BeginTable("##fields", 2, ImGuiTableFlags_SizingStretchProp)) {
             const float propertyWidth = objectType(document.doc.arr[id]) == "cc.LuaBind" ? 0.5f : 0.43f;

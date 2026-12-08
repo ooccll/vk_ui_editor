@@ -13,7 +13,7 @@ void startBackgroundSfx(Application& app, WorkspaceState& selected);
 void prepareStaticPlaybackMetadata(WorkspaceState&, const std::string& prefabPath, int selectedNode);
 // UI thread; connects prepared SFX metadata only for the active ready workspace.
 void bindPreparedPlayback(Application&, WorkspaceState&, bool prepareImmediately = false);
-std::vector<std::string> animationClipRefs(const ordered_json& prefab, int nodeId);
+std::vector<std::string> animationClipRefs(const ordered_json& prefab, int nodeId, bool dxProject);
 std::string animationClipListKey(const std::vector<std::string>& refs);
 void rebuildAnimationClipList(WorkspaceState& st, const std::string& prefabPath,
                               const std::vector<std::string>& refs);
