@@ -107,6 +107,7 @@ public:
     // 主窗口校验工作区、文档、对象身份与拖动批次。
     std::function<bool(const NodeDragPayload&)> nodeDragValid;
     std::function<std::string(EditDocument&, int, const std::string&, const ordered_json&)> retargetDxWidget;
+    std::function<ordered_json(int)> effectiveContentSize;
     std::function<int(int)> dxTogglePreviewOption;
     std::function<void(int, int)> setDxTogglePreviewOption;
     // 仅请求宿主定位，不改变 Inspector 当前节点或引用值。

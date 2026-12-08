@@ -3692,6 +3692,17 @@ void Inspector::drawProperties(int id, int depth) {
         }
         if (type == "cc.ParticleSystem" && p.name == "custom") displayed = particleCustomEnabled(displayed);
         drawValue(id, "/" + token(key), p, displayed, depth);
+        if (dxToggle && p.name == "target") {
+            const int target = refId(displayed);
+            const auto size = effectiveContentSize && target >= 0 ? effectiveContentSize(target) : ordered_json{};
+            ImGui::TableNextRow(); ImGui::TableSetColumnIndex(1);
+            ImGui::BeginDisabled(!size.is_object());
+            if (ImGui::Button("匹配目标尺寸"))
+                queue(nodeOfComponent(document_->doc.arr, id), "/_contentSize", size);
+            record(fieldId(id, "/target") + ":resize");
+            ImGui::EndDisabled();
+            itemTooltip("将目标节点当前的内容宽高应用到勾选框。", scale_);
+        }
     }
 }
 void Inspector::referencePicker() {

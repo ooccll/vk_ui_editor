@@ -139,6 +139,25 @@ def test_inspector(exe, references):
     off, before, after = run(exe, "toggle_checked_group_off", data)
     assert before == after and "2:/checkedNormalSprite:choose" not in off["controls"]
     assert "2:/_N$checkedNormalSprite:choose" not in off["controls"]
+    match_size = "2:/target:resize"
+    actions = [scroll_for(off, match_size)] + hover_click(9, match_size)
+    resized, _, disk = run(exe, "toggle_resize", data, actions + [act(22, "save")])
+    assert json.loads(disk)[1]["_contentSize"] == data[3]["_contentSize"]
+    reverted, _, _ = run(exe, "toggle_resize_undo", data, actions + [act(23, "undo")])
+    assert reverted["document"][1]["_contentSize"] == data[1]["_contentSize"]
+    # Use the evaluated Widget width rather than the stale serialized size or scaled bounds.
+    from copy import deepcopy
+    linked = deepcopy(data)
+    linked[3]["_trs"]["array"][7] = 2
+    linked[3]["_components"].append(ui.ref(len(linked)))
+    linked.append({"__type__": "cc.Widget", "node": ui.ref(3), "_enabled": True,
+                   "sizeAnchorWidth": True, "sizeAnchorTarget": ui.ref(7), "sizeAnchorWidthOffset": 9})
+    _, _, disk = run(exe, "toggle_resize_layout_target", linked, actions + [act(22, "save")])
+    assert json.loads(disk)[1]["_contentSize"]["width"] == linked[7]["_contentSize"]["width"] + 9
+    missing = deepcopy(data)
+    missing[2]["_N$target"] = None
+    report, _, _ = run(exe, "toggle_resize_missing_target", missing, actions)
+    assert not report["dirty"] and not report["canUndo"]
     enable = field_control(off, "enableCheckedSprites")
     actions = [scroll_for(off, enable)] + hover_click(8, enable) + [act(16, "save")]
     enabled, _, after = run(exe, "toggle_checked_group_enable", data, actions)
@@ -251,6 +270,7 @@ def test_vk(exe, data):
     (ui.PROJECT / "project.json").write_text('{"version":"2.4.9"}', encoding="utf-8")
     report, before, after = run(exe, "vk_toggle_gating", data)
     assert before == after and not report["dirty"] and PREVIEW not in report["controls"]
+    assert "2:/target:resize" not in report["controls"]
     for field in ("enableCheckedSprites", "labelTransTarget", "stateSFXEnabled", "buttonTipsEnabled"):
         assert all(f"2:/{prefix}{field}:label" not in report["propertyLabels"] for prefix in ("", "_N$")), field
 

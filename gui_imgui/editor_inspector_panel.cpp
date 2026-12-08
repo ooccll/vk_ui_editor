@@ -278,6 +278,16 @@ void drawInspectorContents(Application& app, WorkspaceState& st) {
     animationState.playClip = [&st](const std::string& ref) { playAnimationClip(st, ref); };
     animationState.stopClip = [&st](const std::string& ref) { stopAnimationClip(st, ref); };
     st.panels.inspectorUi.setAnimationState(animationState);
+    st.panels.inspectorUi.effectiveContentSize = [&st](int node) -> ordered_json {
+        const auto& preview = st.preview;
+        if (!preview.previewTree || preview.previewInvalidated || preview.renderedRevision != st.editDocument->revision)
+            return nullptr;
+        const auto found = preview.previewTree->byIdx.find(node);
+        if (found == preview.previewTree->byIdx.end()) return nullptr;
+        const auto& target = *found->second;
+        if (!std::isfinite(target.width) || !std::isfinite(target.height)) return nullptr;
+        return {{"__type__", "cc.Size"}, {"width", target.width}, {"height", target.height}};
+    };
     st.panels.inspectorUi.captureButtonImage = [&app,&st](int id, ImVec2& size, std::string& error) {
         return captureButtonImage(app,st,id,size,error);
     };
