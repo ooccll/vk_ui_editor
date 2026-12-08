@@ -132,7 +132,7 @@ zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 "${CXX_FLAGS[@]}" -
     gui_imgui/editor_playback.cpp \
     gui_imgui/editor_preview.cpp \
     gui_imgui/editor_reference.cpp \
-    gui_imgui/editor_resource_audit.cpp \
+    gui_imgui/editor_resource_audit.cpp gui_imgui/editor_prefab_usage.cpp \
     gui_imgui/editor_runtime.cpp \
     gui_imgui/editor_search.cpp \
     gui_imgui/editor_search_panel.cpp \

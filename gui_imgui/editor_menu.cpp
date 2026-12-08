@@ -310,10 +310,14 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("保存并生成预制，收集关联文件后打开 SVN 提交窗口。");
             ImGui::EndMenu();
         }
-        if (st.hdProject) {
+        {
             const bool toolsOpen = ImGui::BeginMenu("工具");
             recordUiControl(st, "menu-tools");
             if (toolsOpen) {
+                if (ImGui::MenuItem("按 Lua 或组件反查预制")) requestPrefabUsage(app, st);
+                recordUiControl(st, "menu-prefab-usage");
+            }
+            if (toolsOpen && st.hdProject) {
                 if (ImGui::MenuItem("多语言字符串表")) requestDxLocalization(st);
                 recordUiControl(st, "dx-string-tables");
                 if (ImGui::MenuItem("UI 资源审计")) requestDxResourceAudit(app, st);
@@ -324,9 +328,10 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
                 recordUiControl(st, "dx-font-schemes");
                 if (ImGui::MenuItem("公共颜色库")) requestDxFontCatalog(app, st, true);
                 recordUiControl(st, "dx-font-colors");
-                ImGui::EndMenu();
             }
-        } else atlas::menu([&](const char* name) { recordUiControl(st, name); }, atlasProjectRoot(st));
+            if (toolsOpen) ImGui::EndMenu();
+        }
+        if (!st.hdProject) atlas::menu([&](const char* name) { recordUiControl(st, name); }, atlasProjectRoot(st));
         const bool runMenuOpen = ImGui::BeginMenu("运行");
         recordUiControl(st, "menu-run");
         if (runMenuOpen) {
