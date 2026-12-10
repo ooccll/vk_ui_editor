@@ -2637,7 +2637,7 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
             if (sfx_.pickerOpened) sfx_.pickerOpened();
             auto current = document_->value(id,path);
             pssPicker_.open(sfx_.clientRoot,current.is_string()?current.get<std::string>():"",
-                sfx_.workspace,pssNode_,sfx_.service);
+                sfx_.workspace,pssNode_,sfx_.service,isDx_);
         }
         record(fieldId(id,path)+":choose");
     } else drawScalar(id, path, p, v, "##value", controlKey);
@@ -5274,7 +5274,7 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
         if (open && paths.isHd && objectType(document.doc.arr[id]) == dxcomponent::followAlpha) {
             ImGui::TextWrapped("启用后，当前节点的透明度会在运行时跟随全局界面透明度变化。子节点沿用原有的透明度级联设置。");
             itemTooltip("同步嵌套 Prefab 的跟随设置请在源 Prefab 中修改。", scale_);
-        } else if (open && !paths.isHd && objectType(document.doc.arr[id]) == "cc.SFX") drawSfx(id);
+        } else if (open && objectType(document.doc.arr[id]) == "cc.SFX") drawSfx(id);
         else if (open && (objectType(document.doc.arr[id]) == "cc.Animation" ||
                           (!paths.isHd && objectType(document.doc.arr[id]) == "cc.SkeletonAnimation"))) drawAnimation(id);
         else if (open && objectType(document.doc.arr[id]) == "cc.Widget") drawWidget(id);

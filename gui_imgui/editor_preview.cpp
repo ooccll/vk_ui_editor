@@ -774,14 +774,9 @@ void configureSfxRenderOptions(WorkspaceState& st, pr::RenderOptions& options, i
 
 void preparePreviewSfx(Application& app, WorkspaceState& st, PreviewRenderFrame& frame) {
     // 选中 cc.SFX 时预热当前资源。--sfx 保留开发导出入口。
-    frame.sfxSelId = -1;
-    {
-        const auto sit = frame.tree->byIdx.find(st.selection.selectedNodeId);
-        if (sit != frame.tree->byIdx.end() && sit->second != nullptr
-            && sit->second->getEnabledComponent("cc.SFX") != nullptr) {
-            frame.sfxSelId = sit->second->idx;
-        }
-    }
+    const auto node = selectedPreviewNode(st);
+    const auto component = node ? node->getEnabledComponent("cc.SFX") : nullptr;
+    frame.sfxSelId = component ? node->idx : -1;
     st.playback.sfxEnabled = st.playback.sfxDevForceAll || frame.sfxSelId >= 0;
     st.playback.sfxSelectedId = st.playback.sfxDevForceAll ? -1 : frame.sfxSelId;
     if (st.playback.sfxOwnerDocument != frame.abs || st.playback.sfxOwnerNode != frame.sfxSelId) {
@@ -812,15 +807,9 @@ void preparePreviewSfx(Application& app, WorkspaceState& st, PreviewRenderFrame&
         pr::collectSfxNodeIds(frame.tree->root, st.playback.sfxForcedNodes);
     }
     // 当前选中特效的时长（供 inspector 的播放/滑块使用）
-    if (!st.playback.sfxDevForceAll && frame.sfxSelId >= 0 && !st.playback.sfxRoot.empty()) {
-        const auto sit = frame.tree->byIdx.find(frame.sfxSelId);
-        pr::Comp* c = sit != frame.tree->byIdx.end() && sit->second != nullptr
-            ? sit->second->getEnabledComponent("cc.SFX") : nullptr;
-        if (c != nullptr) {
-            const auto& sfxJson = c->json();
-            st.playback.sfxLoop = pr::member(sfxJson, "loop").is_null()
-                ? true : pr::truthy(pr::member(sfxJson, "loop"));
-        }
+    if (!st.playback.sfxDevForceAll && component && !st.playback.sfxRoot.empty()) {
+        const auto& loop = pr::member(component->json(), "loop");
+        st.playback.sfxLoop = loop.is_null() || pr::truthy(loop);
     }
 }
 
@@ -1423,10 +1412,8 @@ bool renderPrefab(Application& app, WorkspaceState& st, const std::string& reque
     preparePreviewAnimation(st, frame);
     if (!preparePreviewLayout(app, st, frame)) return false;
     preparePreviewResources(app, st, frame);
-    if (!st.hdProject) {
-        preparePreviewSfx(app, st, frame);
-        preparePreviewSfxFrame(app, st, frame);
-    }
+    preparePreviewSfx(app, st, frame);
+    preparePreviewSfxFrame(app, st, frame);
     st.reference.references.inject(*frame.tree, *frame.next);
     if (!st.reference.references.nodes.empty()) st.reference.references.owner = frame.next;
     const bool hasBlur = st.hdProject && pr::backgroundBlurCount(*frame.tree->root, frame.ro);

@@ -6,7 +6,7 @@
 namespace editor {
 namespace {
 void preloadVisibleSfx(Application& app, WorkspaceState& st) {
-    if (!app.session.sfxBackgroundStarted || !st.workspaceReady || !st.editDocument) return;
+    if (app.session.sfxEngines.empty() || !app.session.sfxBackgroundStarted || !st.workspaceReady || !st.editDocument) return;
     std::string context = std::to_string(st.workspaceId) + ":" + st.currentAbs + ":" +
         st.playback.sfxRoot + ":" + app.session.explicitSfxRoot + ":" +
         std::to_string(st.editDocument->revision) + ":" + std::to_string(st.selection.selectedNodeId) +
@@ -196,22 +196,25 @@ static void preparePendingSfx(Application& app, WorkspaceState& selected) {
 
 void startBackgroundSfx(Application& app, WorkspaceState& selected) {
     app.session.sfxBackgroundStarted = true;
-    if (selected.hdProject) return;
-    sessionSfxEngine(app, resolveSfxRoot(app, selected));
+    if (!selected.hdProject) sessionSfxEngine(app, resolveSfxRoot(app, selected));
     // 隐藏窗口期间发布的分页尚未绑定特效服务，首帧后立即接上并预热。
     bindPreparedPlayback(app, selected);
     preparePendingSfx(app, selected);
-    selected.preview.previewInvalidated = true;
+    if (!selected.hdProject || selected.playback.sfxDevForceAll) selected.preview.previewInvalidated = true;
 }
 
-void prepareStaticPlaybackMetadata(WorkspaceState& st, const std::string& prefabPath, int selectedNode) {
+void prepareStaticAnimationMetadata(WorkspaceState& st, const std::string& prefabPath, int selectedNode) {
     auto& playback = st.playback;
     playback.animationNode = selectedNode;
     const auto refs = animationClipRefs(st.editDocument->doc.arr, selectedNode, st.hdProject);
     playback.animationClipListKey = animationClipListKey(refs);
     rebuildAnimationClipList(st, prefabPath, refs);
     playback.animationNodeTimes[selectedNode] = 0;
-    if (st.hdProject) return;
+}
+
+void prepareStaticPlaybackMetadata(WorkspaceState& st, const std::string& prefabPath, int selectedNode) {
+    prepareStaticAnimationMetadata(st, prefabPath, selectedNode);
+    auto& playback = st.playback;
     playback.sfxLastSelected = selectedNode;
     playback.sfxOwnerDocument = prefabPath;
     if (!st.preview.previewTree) return;

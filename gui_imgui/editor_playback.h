@@ -11,6 +11,7 @@ bool selectedSfxReferenceRect(const WorkspaceState& st, ImVec4& rect);
 void startBackgroundSfx(Application& app, WorkspaceState& selected);
 // Worker-owned state only; reads clip metadata without starting native playback.
 void prepareStaticPlaybackMetadata(WorkspaceState&, const std::string& prefabPath, int selectedNode);
+void prepareStaticAnimationMetadata(WorkspaceState&, const std::string& prefabPath, int selectedNode);
 // UI thread; connects prepared SFX metadata only for the active ready workspace.
 void bindPreparedPlayback(Application&, WorkspaceState&, bool prepareImmediately = false);
 std::vector<std::string> animationClipRefs(const ordered_json& prefab, int nodeId, bool dxProject);

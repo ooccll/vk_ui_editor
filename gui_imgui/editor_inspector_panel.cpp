@@ -227,10 +227,12 @@ void drawInspectorContents(Application& app, WorkspaceState& st) {
     }
     // SFX 预览面板状态注入：仅在选中带 cc.SFX 的节点时提供播放/时间控件
     inspector::SfxPanelState sfxState;
-    if (!st.hdProject)
+    const auto selectedNode = selectedPreviewNode(st);
+    if (selectedNode && selectedNode->getComponent("cc.SFX")) {
         sfxState.clientRoot = st.playback.sfxRoot.empty() ? resolveSfxRoot(app, st) : normalizeSfxRoot(st.playback.sfxRoot);
+        if (app.session.sfxBackgroundStarted) sfxState.service = sessionSfxEngine(app, sfxState.clientRoot);
+    }
     sfxState.workspace = st.workspaceId;
-    if (!st.hdProject && app.session.sfxBackgroundStarted) sfxState.service = sessionSfxEngine(app, sfxState.clientRoot);
     sfxState.pickerOpened = [&st] {
         st.playback.sfxPlaying = false;
         // Closing the picker without changing the path must resume an interrupted prepare.

@@ -24,28 +24,30 @@ std::string storedPath(std::string value) { std::replace(value.begin(),value.end
 std::map<std::string,std::vector<std::string>>& recentEffects() {
     static std::map<std::string,std::vector<std::string>> recent; return recent;
 }
-const std::string basePath = "data/source/other/HD特效";
 bool within(const fs::path& path, const fs::path& root) {
     auto p = folded(path.generic_u8string()), r = folded(root.generic_u8string());
     return p.size() > r.size() && p.compare(0,r.size(),r) == 0 && p[r.size()] == '/';
 }
-bool validFile(const std::string& root, const std::string& path) {
-    if (path.empty()) return false;
-    std::error_code ec;
-    const auto base = fs::weakly_canonical(fs::u8path(root)/fs::u8path(basePath),ec);
-    if (ec) return false;
-    const auto file = fs::weakly_canonical(fs::u8path(root)/fs::u8path(slash(path)),ec);
-    return !ec && within(file,base) && folded(file.extension().u8string()) == ".pss" && fs::is_regular_file(file,ec) && !ec;
-}
 struct Entry { std::string path, name, search; };
 struct Directory { std::string name, path; std::map<std::string,Directory> children; };
 struct Catalog {
+    explicit Catalog(const std::string& base) : basePath(base),
+        tree{base == "data/source/other" ? "特效目录" : "HD特效", ""} {}
+    const std::string basePath;
     std::atomic<bool> ready{false}, cancelled{false};
     std::vector<Entry> files;
-    Directory tree{"HD特效", ""};
+    Directory tree;
     std::string error;
     std::thread thread;
     ~Catalog() { cancelled = true; if(thread.joinable())thread.join(); }
+    bool validFile(const std::string& root, const std::string& path) const {
+        if (path.empty()) return false;
+        std::error_code ec;
+        const auto base = fs::weakly_canonical(fs::u8path(root)/fs::u8path(basePath),ec);
+        if (ec) return false;
+        const auto file = fs::weakly_canonical(fs::u8path(root)/fs::u8path(slash(path)),ec);
+        return !ec && within(file,base) && folded(file.extension().u8string()) == ".pss" && fs::is_regular_file(file,ec) && !ec;
+    }
 };
 struct Catalogs {
     std::map<std::string,std::shared_ptr<Catalog>> roots;
@@ -56,16 +58,17 @@ struct Catalogs {
         for (auto& p: retired) p->cancelled=true;
     }
 };
-std::shared_ptr<Catalog> catalogFor(const std::string& root, bool refresh) {
+std::shared_ptr<Catalog> catalogFor(const std::string& root, const std::string& basePath, bool refresh) {
     static Catalogs cache;
     cache.retired.erase(std::remove_if(cache.retired.begin(),cache.retired.end(),[](const auto& c){return c->ready.load();}),cache.retired.end());
-    auto& c = cache.roots[folded(root)];
+    auto& c = cache.roots[folded(root + "/" + basePath)];
     if (c && !refresh) return c;
     if(c) {c->cancelled=true;cache.retired.push_back(c);}
-    c=std::make_shared<Catalog>();
+    c=std::make_shared<Catalog>(basePath);
     Catalog* scan=c.get();
     scan->thread=std::thread([scan,root] {
         try {
+            const auto& basePath = scan->basePath;
             const auto base=fs::u8path(root)/fs::u8path(basePath);
             std::error_code ec;
             if(!fs::is_directory(base,ec)) scan->error="特效目录不存在或无法读取："+base.u8string();
@@ -186,21 +189,23 @@ struct PssPicker::Impl {
     }
     void close() {if(!open)return;if(thumbnail)thumbnail->cancelled=true;cancel();if(service)service->preload({});open=false;closedPopup=true;playing=preparePending=renderPending=false;clearImage();}
     void confirm() {
-        if(!validFile(root,pending)) {error="文件不存在或不在特效目录内，请刷新后重新选择";return;}
+        if(!catalog->validFile(root,pending)) {error="文件不存在或不在特效目录内，请刷新后重新选择";return;}
         choice=folded(current)==folded(pending)?current:storedPath(pending);choiceReady=true;close();
     }
 };
 
 PssPicker::PssPicker():impl_(new Impl){}
 PssPicker::~PssPicker(){close();}
-void PssPicker::open(const std::string& root,const std::string& current,uint64_t workspace,int node,std::shared_ptr<pr::SfxPreview> service) {
+void PssPicker::open(const std::string& root,const std::string& current,uint64_t workspace,int node,std::shared_ptr<pr::SfxPreview> service,bool dxProject) {
     close();impl_=std::make_unique<Impl>();auto& p=*impl_;
     static std::atomic<uint64_t> next{0};p.target=++next;p.workspace=workspace;p.node=node;p.root=root;
-    p.current=current;p.service=std::move(service);p.catalog=catalogFor(root,false);p.open=p.popupRequested=true;
+    p.current=current;p.service=std::move(service);
+    p.catalog=catalogFor(root, dxProject ? "data/source/other" : "data/source/other/HD特效", false);
+    p.open=p.popupRequested=true;
     p.lastTick=seconds();
     // The current path is already known. Do not hide its cached/live preview behind
     // an unrelated recursive scan of tens of thousands of catalog entries.
-    if(validFile(root,current))p.select(current);
+    if(p.catalog->validFile(root,current))p.select(current);
     p.preloadRecent();
 }
 void PssPicker::close(){impl_->close();}
@@ -221,7 +226,7 @@ void PssPicker::tick() {
     if(p.catalog->ready && !p.catalogLocated) {
         p.catalogLocated=true;
         for(const auto& file:p.catalog->files) if(folded(file.path)==folded(p.current)) {
-            p.filter=fs::u8path(file.path.substr(basePath.size()+1)).parent_path().generic_u8string();
+            p.filter=fs::u8path(file.path.substr(p.catalog->basePath.size()+1)).parent_path().generic_u8string();
             p.select(file.path);p.scrollSelection=true;break;
         }
     }
@@ -230,7 +235,7 @@ void PssPicker::tick() {
     }
     if(p.preparePending && now>=p.prepareAt && !p.inFlight) {
         p.preparePending=false;
-        if(!validFile(p.root,p.pending)) {p.error="文件不存在或不在特效目录内";return;}
+        if(!p.catalog->validFile(p.root,p.pending)) {p.error="文件不存在或不在特效目录内";return;}
         if(p.service && p.service->state()==pr::SfxPreviewState::failed) {p.error="特效引擎不可用，点击重试";return;}
         p.send("prepare");return;
     }
@@ -282,7 +287,7 @@ nlohmann::json PssPicker::state()const {
         {"thumbnailReady",p.thumbnail && p.thumbnail->ready.load()},
         {"thumbnailHit",p.thumbnail && p.thumbnail->ready.load() && p.thumbnail->hit},
         {"thumbnailStored",p.thumbnail && p.thumbnail->stored.load()},
-        {"catalogError",p.catalog && p.catalog->ready?p.catalog->error:""},{"canConfirm",p.open && validFile(p.root,p.pending)}};
+        {"catalogError",p.catalog && p.catalog->ready?p.catalog->error:""},{"canConfirm",p.open && p.catalog->validFile(p.root,p.pending)}};
 }
 
 void PssPicker::draw(float uiScale,std::map<std::string,ImVec4>& controls) {
@@ -301,8 +306,8 @@ void PssPicker::draw(float uiScale,std::map<std::string,ImVec4>& controls) {
     ImGui::SetNextItemWidth(std::max(100.f,ImGui::GetContentRegionAvail().x-100*uiScale));
     ImGui::InputTextWithHint("##pss-search","搜索特效名称或相对路径",p.search,sizeof(p.search));record("search");
     ImGui::SameLine();if(ImGui::Button("刷新")) {
-        p.catalog=catalogFor(p.root,true);p.catalogLocated=true;p.filteredKey.clear();
-        if(!p.pending.empty() && !validFile(p.root,p.pending)) {
+        p.catalog=catalogFor(p.root,p.catalog->basePath,true);p.catalogLocated=true;p.filteredKey.clear();
+        if(!p.pending.empty() && !p.catalog->validFile(p.root,p.pending)) {
             p.cancel();p.clearImage();p.playing=p.preparePending=false;p.error="待选文件已失效，请重新选择";
         }
     }record("refresh");
@@ -335,7 +340,7 @@ void PssPicker::draw(float uiScale,std::map<std::string,ImVec4>& controls) {
             if(key!=p.filteredKey || p.filteredKey.empty()) {
                 p.filteredKey=key;p.filtered.clear();const auto query=folded(p.search);
                 for(size_t i=0;i<p.catalog->files.size();++i) {
-                    const auto& file=p.catalog->files[i];const auto rel=file.path.substr(basePath.size()+1);
+                    const auto& file=p.catalog->files[i];const auto rel=file.path.substr(p.catalog->basePath.size()+1);
                     if(!p.filter.empty() && rel.rfind(p.filter+"/",0)!=0)continue;
                     if(query.empty() || file.search.find(query)!=std::string::npos)p.filtered.push_back(i);
                 }
@@ -404,7 +409,7 @@ void PssPicker::draw(float uiScale,std::map<std::string,ImVec4>& controls) {
     ImGui::TextWrapped("当前：%s",p.current.empty()?"（空）":p.current.c_str());
     ImGui::TextWrapped("待选：%s",p.pending.empty()?"（未选择）":storedPath(p.pending).c_str());
     const ui::DialogButton buttons[] = {
-        {"确定", "confirm", ui::kPrimaryButton, validFile(p.root,p.pending)},
+        {"确定", "confirm", ui::kPrimaryButton, p.catalog->validFile(p.root,p.pending)},
         {"取消", "cancel"},
     };
     const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons, {0, ui::DialogEnterPolicy::RespectInput, 1});

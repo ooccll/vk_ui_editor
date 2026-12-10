@@ -689,9 +689,11 @@ void processDocumentAction(Application& app, WorkspaceState& st, bool& running) 
     // document may already have a revision, but no preview has been published.
     if (workspaceLoading(st) || !st.loading.previewPath.empty()) return;
     // 选中节点变化 → SFX 预览的「选中特效节点」判定变化，需重渲染以显示/隐藏该特效
-    if (!st.hdProject && running && st.editDocument->hasDocument() && st.selection.selectedNodeId != st.playback.sfxLastSelected) {
+    if (running && st.editDocument->hasDocument() && st.selection.selectedNodeId != st.playback.sfxLastSelected) {
         st.playback.sfxLastSelected = st.selection.selectedNodeId;
-        st.preview.previewInvalidated = true;
+        const auto node = selectedPreviewNode(st);
+        if (!st.hdProject || st.playback.sfxSelectedId >= 0 || (node && node->getEnabledComponent("cc.SFX")))
+            st.preview.previewInvalidated = true;
     }
     if (running && st.editDocument->hasDocument() && st.selection.selectedNodeId != st.playback.animationNode) {
         // A DX tree selection with a static canvas only needs the new clip list.
@@ -700,7 +702,7 @@ void processDocumentAction(Application& app, WorkspaceState& st, bool& running) 
         st.playback.animationRef.clear();
         st.playback.animationEnabled = false;
         if (st.hdProject && st.preview.visualProbeIndex)
-            prepareStaticPlaybackMetadata(st, st.currentAbs, st.selection.selectedNodeId);
+            prepareStaticAnimationMetadata(st, st.currentAbs, st.selection.selectedNodeId);
     }
     // 属性编辑触发的重绘允许走增量（脏矩形局部重绘）；其余入口（打开文件、切选项、
     // 可见性切换等）仍走全量，避免选项/可见集变化时误用增量基准。

@@ -5,6 +5,13 @@
 
 namespace editor {
 
+pr::Node* selectedPreviewNode(const WorkspaceState& st) {
+    if (!st.preview.previewTree) return nullptr;
+    const auto& nodes = st.preview.previewTree->byIdx;
+    const auto found = nodes.find(st.selection.selectedNodeId);
+    return found == nodes.end() ? nullptr : found->second;
+}
+
 static int hitPriority(const ordered_json& entry);
 static bool hitPreferredGreater(const SelectionState::HitNode& a, const SelectionState::HitNode& b,
                          bool preferVisibleRenderable);
