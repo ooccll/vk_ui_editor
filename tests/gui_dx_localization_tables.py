@@ -279,6 +279,22 @@ def test_crud(exe, primary, tips):
     assert entry(PRIMARY, ADDED) not in deleted["controls"]
 
 
+def test_edit_dialog_width(exe):
+    actions = open_panel() + [act(14, "wait", ms=100)]
+    actions += hover_click(20, entry(PRIMARY, SHARED)) + hover_click(27, PREFIX + "edit")
+    actions += [act(frame, "layout-checkpoint") for frame in (30, 54)]
+    actions += hover_click(58, PREFIX + "cancel-edit") + hover_click(64, PREFIX + "add")
+    actions += [act(frame, "layout-checkpoint") for frame in (67, 91)]
+    report, before, after = run(exe, "dx_strings_edit_dialog_width", actions)
+    assert_no_prefab_edit(report, before, after)
+    widths = []
+    for event in report["events"]:
+        if event["op"] == "layout-checkpoint":
+            left, _, right, _ = event["controls"][PREFIX + "text"]
+            widths.append(right - left)
+    assert len(widths) == 4 and widths[0] > 0 and len(set(widths)) == 1, widths
+
+
 def test_cancel_duplicate(exe, primary, tips):
     old_primary = primary.read_bytes()
     old_tips = tips.read_bytes()
@@ -376,7 +392,7 @@ def test_vk(exe):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
-    parser.add_argument("--stage", choices=("usage", "inspector", "crud", "references", "locale", "vk", "table-filter", "refresh"))
+    parser.add_argument("--stage", choices=("usage", "inspector", "crud", "references", "locale", "vk", "table-filter", "refresh", "dialog-width"))
     args = parser.parse_args()
     with TemporaryDirectory(prefix="dx-localization-") as directory:
         root = Path(directory)
@@ -390,6 +406,8 @@ def main():
         if args.stage in (None, "crud"):
             test_crud(exe, primary, tips)
             test_cancel_duplicate(exe, primary, tips)
+        if args.stage in (None, "dialog-width"):
+            test_edit_dialog_width(exe)
         if args.stage in (None, "references"):
             test_project_references(exe, primary)
         if args.stage in (None, "locale"):

@@ -697,7 +697,8 @@ void drawEdit(Application& app, WorkspaceState& st, const Usage& used) {
     }
     const float scale = app.theme.scale;
     const float width = std::min(530 * scale, ImGui::GetMainViewport()->WorkSize.x - 20);
-    ImGui::SetNextWindowSize(ImVec2(width, 0), ImGuiCond_Appearing);
+    // 输入框按可用宽度布局。每帧显式指定宽度，只有高度随内容自动调整。
+    ImGui::SetNextWindowSize(ImVec2(width, 0), ImGuiCond_Always);
     if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
         form = {};
         return;
