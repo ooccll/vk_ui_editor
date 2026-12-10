@@ -12,6 +12,7 @@
 #include "editor_test_driver.h"
 #include "editor_layout.h"
 #include "editor_ai_controller.h"
+#include "editor_platform.h"
 #include "dx_widget.h"
 #include "layout_world.h"
 #include <cmath>
@@ -330,6 +331,10 @@ void drawInspectorContents(Application& app, WorkspaceState& st) {
     st.panels.inspectorUi.openDxStringPicker = [&st](int component) {
         requestDxLocalization(st, component);
     };
+    st.panels.inspectorUi.openDxFontSchemePicker = [&app, &st](int component, const std::string& path, int current) {
+        requestDxFontSchemePicker(app, st, component, path, current);
+    };
+    st.panels.inspectorUi.dxFontInputImeBlocked = [&app] { return aiImeEnterBlocked(app); };
     ImGui::BeginDisabled(bool(st.canvas.moveDrag) || aiDocumentBusy(app, st));
     st.panels.inspectorUi.draw(*st.editDocument, st.selection.selectedNodeId, documentContextPath(st), app.theme.scale,
         app.session.componentClipboard, st.preview.visualProbeIndex, selectedNodeIds(st, st.selection.selectedNodeId));

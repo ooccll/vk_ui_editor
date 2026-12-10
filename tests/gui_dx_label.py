@@ -159,11 +159,12 @@ def test_schemes(exe, creator_project):
     baseline, before, after = run(exe, "appearance_defaults", [capture(5, "manual")], data=original)
     assert before == after and not baseline["dirty"]
     assert FONT_SCHEME in baseline["controls"] and COLOR_SCHEME in baseline["controls"]
-    actions = [act(3, "scroll", y=1500)] + hover_click(8, FONT_SCHEME) + hover_click(15, FONT_SCHEME + ":option:7 标题")
-    actions += [capture(18, "scheme"), act(20, "layout-checkpoint")]
-    actions += hover_click(26, COLOR_SCHEME) + hover_click(33, COLOR_SCHEME + ":option:gold")
-    actions += [capture(39, "named"), act(43, "undo"), act(46, "tree-checkpoint"),
-                act(49, "redo"), act(52, "save")]
+    actions = [act(3, "scroll", y=1500)] + ui.text_edit(8, FONT_SCHEME, "7 标", enter=False)
+    actions += hover_click(18, FONT_SCHEME + ":choice:7")
+    actions += [capture(22, "scheme"), act(24, "layout-checkpoint")]
+    actions += hover_click(30, COLOR_SCHEME) + hover_click(37, COLOR_SCHEME + ":option:gold")
+    actions += [capture(43, "named"), act(47, "undo"), act(50, "tree-checkpoint"),
+                act(53, "redo"), act(56, "save")]
     result, _, saved_bytes = run(exe, "appearance_choose", actions, data=original)
     saved = json.loads(saved_bytes)
     assert saved[LABEL] == original[LABEL]
@@ -184,7 +185,7 @@ def test_schemes(exe, creator_project):
     assert reopened["propertyLabels"][FONT_SCHEME + ":value"] == "7 标题"
     assert reopened["propertyLabels"][COLOR_SCHEME + ":value"] == "gold"
 
-    clear = [act(3, "scroll", y=1500)] + hover_click(8, FONT_SCHEME) + hover_click(15, FONT_SCHEME + ":option:None")
+    clear = [act(3, "scroll", y=1500)] + hover_click(8, FONT_SCHEME + ":clear")
     report, _, cleared_bytes = run(
         exe, "appearance_clear_scheme", clear + [capture(18, "color_only"), act(22, "save")], data=saved
     )
@@ -200,6 +201,45 @@ def test_schemes(exe, creator_project):
         assert scheme["schemeId"] == 7 and scheme["colorOverride"] == {"r": 255, "g": 255, "b": 0, "a": 255}, scheme
         assert export_binary(saved, "fontName") == "Fonts/Caption.ttf"
         assert export_binary(saved, "fontSize") == 48
+
+
+def test_scheme_input(exe):
+    data = fixture()
+    data[EXT].update(fontSchemeId=7, fontSchemeColorName="gold")
+
+    def key(frame, value):
+        return [act(frame, "key", key=value, down=True), act(frame + 1, "key", key=value, down=False)]
+
+    actions = [act(3, "scroll", y=1500)] + ui.copy_text(8, FONT_SCHEME)
+    actions += ui.text_edit(20, FONT_SCHEME, "正 文", enter=False)
+    actions += [act(26, "layout-checkpoint"), act(27, "tree-checkpoint")]
+    actions += key(30, "escape") + [act(34, "layout-checkpoint")]
+    actions += ui.text_edit(38, FONT_SCHEME, "正 文", enter=False)
+    actions += key(45, "down") + key(48, "enter") + [act(52, "tree-checkpoint")]
+    actions += ui.click(56, FONT_SCHEME) + key(59, "ctrl+a") + key(62, "ctrl+v")
+    actions += [act(66, "layout-checkpoint")] + key(69, "enter") + [act(75, "save")]
+    result, _, after = run(exe, "appearance_filter_and_keyboard", actions, data=data)
+
+    matching, cancelled, pasted = [e for e in result["events"] if e["op"] == "layout-checkpoint"]
+    assert matching["propertyLabels"][FONT_SCHEME + ":query"] == "正 文"
+    assert cancelled["propertyLabels"][FONT_SCHEME + ":query"] == "7 标题"
+    assert cancelled["propertyLabels"][FONT_SCHEME + ":value"] == "7 标题"
+    assert pasted["propertyLabels"][FONT_SCHEME + ":query"] == "7 标题"
+    searching, selected = [e["document"][EXT] for e in result["events"] if e["op"] == "tree-checkpoint"]
+    assert result["clipboard"] == "7 标题"
+    assert searching == data[EXT] and selected == {**data[EXT], "fontSchemeId": 0}
+    assert json.loads(after)[EXT] == data[EXT] and not result["error"]
+
+    data[EXT]["fontSchemeId"] = 999
+    actions = [act(3, "scroll", y=1500), act(5, "layout-checkpoint")]
+    actions += ui.text_edit(8, FONT_SCHEME, "没有匹配的方案", enter=False) + key(17, "enter")
+    actions += [act(21, "tree-checkpoint")] + hover_click(26, FONT_SCHEME + ":clear") + [act(32, "save")]
+    result, _, after = run(exe, "appearance_clear_missing_scheme", actions, data=data)
+    stale = next(e for e in result["events"] if e["op"] == "layout-checkpoint")["propertyLabels"]
+    assert stale[FONT_SCHEME + ":value"] in {"999（方案不可用）", "999 (Unavailable)"}
+    unchanged = next(e["document"] for e in result["events"] if e["op"] == "tree-checkpoint")
+    assert unchanged == data
+    assert json.loads(after)[EXT] == {**data[EXT], "fontSchemeId": -1}
 
 
 def text_width(name):
@@ -396,6 +436,7 @@ def main():
             test_creation(exe, args.creator_project)
         if args.stage in (None, "appearance"):
             test_schemes(exe, args.creator_project)
+            test_scheme_input(exe)
         if args.stage in (None, "localization"):
             test_localization(exe, args.creator_project)
         if args.stage in (None, "overflow"):

@@ -182,8 +182,8 @@ def test_inspector(exe, references):
     assert props["checkedNormalSprite"] == props["_N$checkedNormalSprite"] == references["Authored"]
 
     font = field_control(shown, "checkedNormalFontSchemeId")
-    actions = [scroll_for(shown, font)] + hover_click(8, font) + hover_click(15, font + ":option:11  Hover")
-    actions += [act(23, "save")]
+    actions = [scroll_for(shown, font)] + ui.text_edit(8, font, "11 Hover", enter=False)
+    actions += hover_click(17, font + ":choice:11") + [act(24, "save")]
     edited, _, after = run(exe, "toggle_choose_checked_font", saved, actions)
     assert assert_disk(edited, after)[2]["checkedNormalFontSchemeId"] == 11
 

@@ -64,11 +64,12 @@ def export_binary(data, key):
 
 def test_label():
     key = "2:/labelTransTarget"
+    font = "2:/normalFontSchemeId"
     idle, before, after = run("label_defaults")
     assert key + ":choose" in idle["controls"] and before == after
-    assert "2:/normalFontSchemeId" not in idle["controls"]
+    assert font not in idle["controls"]
     actions = hover_click(5, key + ":choose") + hover_click(12, "node-choice:3") + hover_click(19, "reference-confirm")
-    actions += hover_click(27, "2:/normalFontSchemeId") + hover_click(34, "2:/normalFontSchemeId:option:7  标题")
+    actions += ui.text_edit(27, font, "标题", enter=False) + hover_click(36, font + ":choice:7")
     actions += [act(42, "undo"), act(44, "tree-checkpoint"), act(47, "redo"), act(50, "save")]
     report, _, after = run("label_bind_scheme", actions)
     reverted = next(e["document"] for e in report["events"] if e["op"] == "tree-checkpoint")
@@ -80,7 +81,7 @@ def test_label():
         assert trans["labelTarget"] == "Caption" and trans["fontSchemes"]["normalId"] == 7, trans
     reopened, _, _ = run("label_reopen", data=saved)
     assert reopened["propertyLabels"][key + ":value"] == "Caption"
-    assert reopened["propertyLabels"]["2:/normalFontSchemeId:value"] == "7  标题"
+    assert reopened["propertyLabels"][font + ":value"] == "7 标题"
     bitmap = json.loads(after)
     bitmap[1]["_children"].append(ui.ref(7))
     bitmap.append(ui.node("Bitmap",parent=1,components=(8,)))

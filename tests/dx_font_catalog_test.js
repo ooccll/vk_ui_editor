@@ -22,8 +22,8 @@ function write(file, content) {
     fs.writeFileSync(file, content);
 }
 
-function invoke(action, diskRevision, openReferences = []) {
-    write(request, JSON.stringify({ project, productUiRoot, action, diskRevision, openReferences }));
+function invoke(action, diskRevision, openReferences = [], includeReferences = true) {
+    write(request, JSON.stringify({ project, productUiRoot, action, diskRevision, openReferences, includeReferences }));
     const result = spawnSync(process.execPath, [worker, request], { encoding: 'utf8' });
     assert.ifError(result.error);
     assert.equal(result.stderr, '');
@@ -59,9 +59,15 @@ try {
     assert.equal(initial.references.schemes['0'].count, 2);
     assert.deepEqual(initial.references.schemes['0'].paths, [path.join('assets', 'Prefab', 'Test.prefab')]);
     assert.deepEqual(initial.references.colors.red.paths, [path.join('Lua', 'example.lua') + ':1']);
+    const browse = invoke(undefined, undefined, [], false);
+    assert.equal(browse.ok, true, browse.error);
+    assert.deepEqual(browse.catalog, initial.catalog);
+    assert.equal(browse.diskRevision, initial.diskRevision);
+    assert.equal(browse.references, undefined);
 
     const removeScheme = { collection: 'schemes', action: 'remove', key: 0 };
     assert.match(invoke(removeScheme, initial.diskRevision).error, /仍被制作预制引用/);
+    assert.match(invoke(removeScheme, browse.diskRevision, [], false).error, /仍被制作预制引用/);
     const removeRed = { collection: 'colors', action: 'remove', key: 2 };
     assert.match(invoke(removeRed, initial.diskRevision).error, /仍被已扫描.*引用/);
     const renameWhite = { collection: 'colors', action: 'update', key: 0, patch: { name: 'paper' } };

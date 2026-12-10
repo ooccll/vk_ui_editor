@@ -70,7 +70,8 @@ function run(input) {
             if (scale !== undefined && (!Number.isFinite(scale) || scale <= 0))
                 throw Error('字体缩放必须为有限正数');
         }
-        const references = scanReferences(extension, project);
+        const includeReferences = Boolean(action) || input.includeReferences !== false;
+        const references = includeReferences ? scanReferences(extension, project) : null;
         let selected;
         if (action) {
             const store = new CatalogStore(group.catalog, group.revision);
@@ -81,8 +82,9 @@ function run(input) {
             publishBatch(entries);
             group = tables.readProject(project);
         }
-        return { ok: true, source, diskRevision: group.revision, catalog: group.catalog,
-            references: summaries(references, colorKey), selected };
+        const result = { ok: true, source, diskRevision: group.revision, catalog: group.catalog, selected };
+        if (references) result.references = summaries(references, colorKey);
+        return result;
     } finally {
         Module.prototype.require = originalRequire;
     }

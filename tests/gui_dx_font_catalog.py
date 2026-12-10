@@ -1,10 +1,13 @@
 """Exercise DX font maintenance and the six temporary font-size levels in ImGui."""
 
 import argparse
+import json
 import os
-from PIL import Image
+from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+from PIL import Image
 
 import gui_dx_label as label
 import gui_inspector_edit as ui
@@ -70,19 +73,50 @@ def test_scaled_previews(exe, root, fixture):
 
 
 def test_maintenance(exe, root, fixture):
-    start = hover_click(4, "menu-tools") + hover_click(10, "dx-font-schemes") + [act(17, "wait", ms=950)]
-    actions = start + hover_click(21, "dx-font-row:7") + hover_click(27, "dx-font-copy")
+    actions = [act(3, "scroll", y=1500)] + hover_click(8, label.FONT_SCHEME + ":choose")
+    actions += [act(17, "wait", ms=950)] + hover_click(27, "dx-font-copy")
     actions += hover_click(33, "dx-font-save") + [act(41, "wait", ms=950)]
-    report, before, after = label.run(exe, "dx_font_catalog_copy", actions, data=fixture)
+    actions += [act(45, "layout-checkpoint"), act(46, "tree-checkpoint")]
+    actions += hover_click(51, "dx-font-apply") + [act(57, "save")]
+    report, _, after = label.run(exe, "dx_font_catalog_copy", actions, data=fixture)
     font_ini = root / "JX3Native/ui/Scheme/Elem/Font.ini"
     assert "[8]\nName=标题 副本" in font_ini.read_bytes().decode("gb18030").replace("\r\n", "\n")
-    assert "dx-font-row:8" in report["controls"] and before == after and not report["dirty"]
+    selected = next(e["controls"] for e in report["events"] if e["op"] == "layout-checkpoint")
+    assert "dx-font-selected:8" in selected and "dx-font-row:8" in selected
+    unchanged = next(e for e in report["events"] if e["op"] == "tree-checkpoint")
+    assert unchanged["document"] == fixture and not unchanged["dirty"]
+    assert json.loads(after)[label.EXT]["fontSchemeId"] == 8 and not report["dirty"]
 
+    start = hover_click(4, "menu-tools") + hover_click(10, "dx-font-schemes") + [act(17, "wait", ms=950)]
     actions = start + hover_click(21, "dx-font-row:8") + hover_click(27, "dx-font-remove")
     actions += hover_click(34, "dx-font-save") + [act(41, "wait", ms=950)]
     report, before, after = label.run(exe, "dx_font_catalog_remove", actions, data=fixture)
     assert "[8]" not in font_ini.read_bytes().decode("gb18030")
     assert "dx-font-row:8" not in report["controls"] and before == after and not report["dirty"]
+
+
+def test_picker(exe, root, fixture):
+    folder = root / "JX3Native/ui/Scheme/Elem"
+    configs = [folder / "Font.ini", folder / "Color.txt"]
+    original = [file.read_bytes() for file in configs]
+    data = deepcopy(fixture)
+    second = len(data)
+    data[1]["_children"] = [ui.ref(second)]
+    data.extend([ui.node("Other caption", parent=1, components=(second + 1, second + 2)),
+                 ui.label(second, "Other caption"), {**data[label.EXT], "node": ui.ref(second)}])
+    actions = [act(3, "scroll", y=1500)] + hover_click(8, label.FONT_SCHEME + ":choose")
+    actions += [act(13, "wait", ms=950), act(17, "layout-checkpoint")]
+    actions += hover_click(22, "dx-font-row:0") + [act(27, "layout-checkpoint"), act(28, "tree-checkpoint")]
+    actions += [act(30, "inspect", id=second)]
+    actions += hover_click(32, "dx-font-apply") + [act(38, "save")]
+    report, _, after = label.run(exe, "dx_font_catalog_pick", actions, data=data)
+    opened, selected = [e["controls"] for e in report["events"] if e["op"] == "layout-checkpoint"]
+    assert "dx-font-selected:7" in opened and "dx-font-selected:0" in selected
+    browsed = next(e["document"] for e in report["events"] if e["op"] == "tree-checkpoint")
+    assert browsed == data
+    data[label.EXT]["fontSchemeId"] = 0
+    assert report["document"] == json.loads(after) == data and not report["dirty"] and not report["error"]
+    assert [file.read_bytes() for file in configs] == original
 
 
 def test_scheme_samples(exe, root, fixture):
@@ -101,11 +135,11 @@ def test_scheme_samples(exe, root, fixture):
             pixels = shot.convert("RGB").crop(rect)
         state = next(e for e in report["events"] if e["op"]=="font-sample-checkpoint")
         return pixels, state
-    def colored_box(image, channel):
+    def colored_box(image, *channels):
         pixels = image.convert("RGBA")
         raw = getattr(pixels,"get_flattened_data",pixels.getdata)()
         mask = Image.new("L",pixels.size)
-        mask.putdata([255 if p[channel]>=160 and all(p[c]<90 for c in range(3) if c!=channel) and p[3]>=128
+        mask.putdata([255 if p[3] >= 128 and all(p[c] >= 160 if c in channels else p[c] < 90 for c in range(3))
                       else 0 for p in raw])
         return mask.getbbox()
     actions = open_panel() + ui.text_edit(31,"dx-font-sample-text","MMMM")
@@ -128,6 +162,24 @@ def test_scheme_samples(exe, root, fixture):
     effects += ui.text_edit(60,"dx-font-shadow-size","0")
     plain, state = sample("dx_scheme_sample_effects", effects)
     assert state["ready"] and colored_box(plain,0) and not colored_box(plain,1) and not colored_box(plain,2)
+    toggles = actions + hover_click(42, "dx-font-edit")
+    toggles += hover_click(50, "dx-font-outline-enabled") + hover_click(55, "dx-font-shadow-enabled")
+    toggles += hover_click(60, "dx-font-outline-enabled") + hover_click(65, "dx-font-shadow-enabled")
+    restored_effects, state = sample("dx_scheme_sample_restored_effects", toggles)
+    assert state["ready"] and all(colored_box(restored_effects, c) == colored_box(pixels, c) for c in range(3))
+    choices = actions + hover_click(42, "dx-font-edit") + hover_click(50, "dx-font-resource")
+    choices += ui.text_edit(57, "dx-font-resource-search", "Caption.ttf", enter=False)
+    choices += hover_click(66, "dx-font-resource-option:0") + hover_click(75, "dx-font-text-color")
+    choices += ui.text_edit(82, "dx-font-text-color-search", "#ffff00", enter=False)
+    choices += hover_click(91, "dx-font-text-color-option:gold")
+    gold, state = sample("dx_scheme_sample_named_color", choices)
+    assert state["ready"] and colored_box(gold, 0, 1)
+    managed = edits + hover_click(63, "dx-font-text-color-manage")
+    managed += ui.text_edit(71, "dx-font-search", "#ffff00", enter=False)
+    managed += hover_click(81, "dx-font-row:3") + hover_click(89, "dx-font-use-color")
+    returned, state = sample("dx_scheme_sample_color_manager", managed)
+    returned_box = colored_box(returned, 0, 1)
+    assert state["ready"] and returned_box and (returned_box[2] - returned_box[0]) > 1.4 * (normal[2] - normal[0])
     restored, _ = sample("dx_scheme_sample_cancel",edits + hover_click(64,"dx-font-cancel"))
     assert colored_box(restored,0) == normal
     for case, scale in (("zero", "0"), ("negative", "-1"), ("nonfinite", "1e999")):
@@ -156,6 +208,7 @@ def main():
         fixture = label.fixture()
         fixture[label.EXT]["fontSchemeId"] = 7
         test_scaled_previews(args.exe.resolve(), root, fixture)
+        test_picker(args.exe.resolve(), root, fixture)
         test_maintenance(args.exe.resolve(), root, fixture)
         test_scheme_samples(args.exe.resolve(), root, fixture)
 

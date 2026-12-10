@@ -34,6 +34,7 @@
 #include <set>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 namespace inspector {
 namespace {
@@ -164,6 +165,39 @@ std::string trim(std::string s) {
     if (begin == std::string::npos) return {};
     const auto end = s.find_last_not_of(" \t\r\n");
     return s.substr(begin, end - begin + 1);
+}
+std::u32string fontSchemeSearchText(std::string_view text) {
+    std::u32string result;
+    bool gap = false;
+    for (char32_t character : pr::utf8ToCodepoints(std::string(text))) {
+        if (character == U' ' || character == U'\u3000' || character == U'\u00a0' || character == U'·' ||
+            (character >= U'\t' && character <= U'\r')) {
+            gap = true;
+            continue;
+        }
+        if (character >= U'！' && character <= U'～') character -= U'！' - U'!';
+        if (character >= U'A' && character <= U'Z') character += U'a' - U'A';
+        if (gap && !result.empty()) result += U' ';
+        result += character;
+        gap = false;
+    }
+    return result;
+}
+int fontSchemeWordScore(std::u32string_view name, std::u32string_view word) {
+    if (name == word) return 0;
+    const auto start = name.find(word);
+    if (start == 0) return 1;
+    if (start != std::u32string_view::npos) return 2;
+    size_t index = 0;
+    for (const auto character : name) if (character == word[index] && ++index == word.size()) return 3;
+    return -1;
+}
+bool dxFontSchemeProperty(const ordered_json& objects, int id, const std::string& field) {
+    const auto type = objectType(objects[id]);
+    if (type == "cc.LabelExt") return field == "fontSchemeId";
+    if (type == "cc.Button") return dxbutton::schemeField(field);
+    return dxtoggle::fontField(field) && (type == "cc.Toggle" || (type == "cc.ButtonExt" &&
+        dxbutton::component(objects, nodeOfComponent(objects, id), "cc.Toggle") >= 0));
 }
 std::string fitCaption(std::string text, float width) {
     if (ImGui::CalcTextSize(text.c_str()).x <= width) return text;
@@ -524,6 +558,35 @@ std::string sourceSpriteFile(const std::string& projectRoot, const AssetChoice& 
 }
 } // namespace
 
+DxFontSchemeFilter::DxFontSchemeFilter(std::string_view query) : query_(fontSchemeSearchText(query)) {
+    for (size_t start = 0; start < query_.size();) {
+        const auto end = query_.find(U' ', start);
+        words_.push_back(query_.substr(start, end == std::u32string::npos ? end : end - start));
+        if (end == std::u32string::npos) break;
+        start = end + 1;
+    }
+}
+
+int DxFontSchemeFilter::score(int id, std::string_view name) const {
+    if (words_.empty()) return 0;
+    const auto number = fontSchemeSearchText(std::to_string(id));
+    const auto title = fontSchemeSearchText(name);
+    if (query_ == number || query_ == title || query_ == number + U' ' + title) return 0;
+    if (words_.size() == 1) {
+        const int numberScore = fontSchemeWordScore(number, query_);
+        const int titleScore = fontSchemeWordScore(title, query_);
+        if (numberScore < 0 && titleScore < 0) return -1;
+        return 1 + std::min(numberScore < 0 ? 4 : numberScore, titleScore < 0 ? 4 : titleScore);
+    }
+    int score = 0;
+    for (const auto& word : words_) {
+        const int match = number == word ? 0 : fontSchemeWordScore(title, word);
+        if (match < 0) return -1;
+        score = std::max(score, match);
+    }
+    return 1 + score;
+}
+
 Inspector::~Inspector() { invalidateAssets(); }
 void Inspector::invalidateAssets(bool resumePicker) {
     const auto previousPreview = previewInfo();
@@ -613,6 +676,7 @@ void Inspector::reset() {
     multi_ = {};
     finishTextEdit();
     richTextWidthRequest_ = 0;
+    fontSchemeQuery_ = {};
     polygon_ = {};
     referenceDrafts_.clear(); referenceIdentity_.clear(); referenceOpacityFocused_ = false; wheelSlider_ = false;
     referenceDropChoice_ = ReferenceDropChoice{};
@@ -1204,6 +1268,7 @@ bool Inspector::hasDrafts() const {
 }
 void Inspector::forgetRemovedObjects(const std::set<int>& objects) {
     if (liveTextDraft_ && objects.count(liveTextDraft_->id)) finishTextEdit();
+    if (objects.count(fontSchemeQuery_.component)) fontSchemeQuery_ = {};
     if(objects.count(pssComponent_) || objects.count(pssNode_))pssPicker_.close();
     if (objects.empty()) return;
     for (auto it = drafts_.begin(); it != drafts_.end();) {
@@ -1239,6 +1304,11 @@ bool Inspector::conflictAt(const ImVec2& position) const {
 void Inspector::queue(int id, const std::string& path, const ordered_json& value, bool luaArrayMember) {
     actions_.push_back({id, path, value});
     actions_.back().luaArrayMember = luaArrayMember;
+}
+void Inspector::queueDxFontScheme(int id, const std::string& path, int schemeId) {
+    queue(id, path, schemeId);
+    actions_.back().dxFontScheme = true;
+    error.clear();
 }
 void Inspector::record(const std::string& key) {
     const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
@@ -1488,6 +1558,37 @@ std::string Inspector::validateStateFont(EditDocument& document, const Action& a
     }
     return {};
 }
+
+std::string Inspector::validateDxFontScheme(EditDocument& document, int component, const std::string& path, int schemeId) {
+    if (!document.isDxProject() || !document.validObject(component) || path.size() < 2 ||
+        path.front() != '/' || path.find('/', 1) != std::string::npos || schemeId < -1)
+        return "字体方案的属性已失效";
+    const auto& objects = document.doc.arr;
+    const auto& object = objects[component];
+    const auto property = document.describeProperty(component, path.substr(1));
+    if (property.key.empty() || property.readOnly || path != "/" + token(storageKey(object, property)) ||
+        !dxFontSchemeProperty(objects, component, property.name))
+        return "字体方案的属性已失效";
+    if (schemeId == -1) return {};
+    if (objectType(object) == "cc.LabelExt") {
+        if (dxbutton::component(objects, nodeOfComponent(objects, component), "cc.Label") < 0)
+            return "字体方案需要同节点的 Label";
+        refreshDxLabelSchemes();
+        if (!labelSchemeError_.empty()) return labelSchemeError_;
+        if (!validLabelSchemes_.count(schemeId)) return "字体方案已不存在或不可用";
+    } else {
+        const int target = refId(document.value(component, "/labelTransTarget"));
+        if (auto message = dxbutton::schemeTargetError(objects, component, target); !message.empty()) return message;
+        return validateStateFont(document, {component, path, schemeId});
+    }
+    return {};
+}
+
+bool Inspector::applyDxFontScheme(EditDocument& document, int component, const std::string& path, int schemeId) {
+    fontSchemeQuery_ = {};
+    queueDxFontScheme(component, path, schemeId);
+    return flush(document);
+}
 std::string Inspector::syncSpriteSize(EditDocument& document, const Action& a) {
     if (document.validObject(a.id) && objectType(document.doc.arr[a.id]) == "cc.Sprite" &&
              (a.path == "/_spriteFrame" || a.path == "/_sizeMode")) {
@@ -1531,8 +1632,10 @@ bool Inspector::flush(EditDocument& document) {
             if (!message.empty()) { error = message; ok = false; }
             continue;
         }
-        if (auto message = validateStateFont(document, a); !message.empty()) {
-            error = message; ok = false; continue;
+        auto fontMessage = a.dxFontScheme ? validateDxFontScheme(document, a.id, a.path, a.value.get<int>()) :
+                                           validateStateFont(document, a);
+        if (!fontMessage.empty()) {
+            error = std::move(fontMessage); ok = false; continue;
         }
         if (a.textFontPreset) {
             const auto e = document.applyAtomic([&](EditDocument& next) -> std::string {
@@ -1633,6 +1736,7 @@ bool Inspector::commitAll(EditDocument& document) {
 void Inspector::externalReloaded() {
     finishTextEdit(); actions_.clear();
     richTextWidthRequest_ = 0;
+    fontSchemeQuery_ = {};
     if(picker_.open || picker_.requested) closePicker(false);
     pssPicker_.close();
     std::string retained;
@@ -2527,7 +2631,9 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
     ImGui::TableSetColumnIndex(1);
     const bool spriteFrameReference = reference && p.type == "cc.SpriteFrame";
     ImGui::BeginDisabled(p.readOnly && !nodeReference && !spriteFrameReference);
-    if (isDx_ && ownerType == dxcomponent::loadPrefab && p.name == "prefabPath") {
+    if (isDx_ && dxFontSchemeProperty(document_->doc.arr, id, p.name)) {
+        drawDxFontSchemeInput(id, path, p, v);
+    } else if (isDx_ && ownerType == dxcomponent::loadPrefab && p.name == "prefabPath") {
         drawScalar(id, path, p, v.is_string() ? v : ordered_json(""), "##value", controlKey);
     } else if (spriteFrameReference) {
         drawSpriteFrameReference(id, path, p, v);
@@ -3493,6 +3599,175 @@ bool Inspector::dxLabelManualFontLocked(int id, const std::string& path) {
     const auto& object = document_->doc.arr[id];
     return objectType(object) == "cc.Label" &&
         isLabelManualFontProperty(propertyFor(object, path.substr(1)).name) && dxLabelFontLocked(id);
+}
+
+void Inspector::drawDxFontSchemeInput(int id, const std::string& path, const Property& field, const ordered_json& value) {
+    const bool chinese = language_ == InspectorLanguage::Chinese;
+    const char* unavailable = chinese ? "（方案不可用）" : " (Unavailable)";
+    const bool unset = value.is_null() || value == -1;
+    const int current = value.is_number_integer() && value >= 0 && value <= INT32_MAX ? value.get<int>() : -1;
+    std::string caption;
+    if (current >= 0) {
+        const auto choice = std::find(field.enums.begin(), field.enums.end(), value);
+        const auto number = std::to_string(current);
+        if (choice == field.enums.end()) caption = number + unavailable;
+        else {
+            const auto name = trimSearchTerm(choice.key().substr(number.size()));
+            caption = name.empty() ? number : number + ' ' + name;
+        }
+    } else if (!unset) caption = value.dump() + unavailable;
+
+    const auto key = fieldId(id, path);
+    const auto inputId = ImGui::GetID("##font-scheme");
+    auto& query = fontSchemeQuery_;
+    const bool owned = query.input == inputId;
+    auto buffer = owned ? query.text : caption;
+    const auto& style = ImGui::GetStyle();
+    const char* chooseLabel = chinese ? "选择" : "Select";
+    const char* clearLabel = chinese ? "清空" : "Clear";
+    const float buttonSpace = ImGui::CalcTextSize(chooseLabel).x + ImGui::CalcTextSize(clearLabel).x +
+        4 * style.FramePadding.x + 2 * style.ItemSpacing.x;
+    ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - buttonSpace));
+    if (owned && std::exchange(query.refocus, false)) ImGui::SetKeyboardFocusHere();
+    const bool wasActive = ImGui::GetActiveID() == inputId;
+    const bool imeBlocked = dxFontInputImeBlocked && dxFontInputImeBlocked();
+    if (wasActive && imeBlocked) {
+        const auto guard = ImGui::GetID("##font-scheme-ime");
+        ImGui::SetKeyOwner(ImGuiKey_Enter, guard, ImGuiInputFlags_LockThisFrame);
+        ImGui::SetKeyOwner(ImGuiKey_KeypadEnter, guard, ImGuiInputFlags_LockThisFrame);
+        ImGui::SetKeyOwner(ImGuiKey_Escape, guard, ImGuiInputFlags_LockThisFrame);
+    }
+    struct Input {
+        std::string& text;
+        bool canNavigate;
+        int move = 0;
+    } input{buffer, !imeBlocked};
+    const auto flags = ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackResize |
+        ImGuiInputTextFlags_CallbackHistory | (field.readOnly ? ImGuiInputTextFlags_ReadOnly : 0);
+    pushEditableTextColor(field.readOnly);
+    const bool entered = ImGui::InputTextWithHint("##font-scheme", chinese ? "未设置" : "Not set",
+        buffer.data(), buffer.capacity() + 1, flags, [](ImGuiInputTextCallbackData* data) {
+            auto& input = *static_cast<Input*>(data->UserData);
+            if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
+                input.text.resize(size_t(data->BufTextLen));
+                data->Buf = input.text.data();
+            } else if (input.canNavigate) {
+                input.move = data->EventKey == ImGuiKey_DownArrow ? 1 : -1;
+            }
+            return 0;
+        }, &input);
+    ImGui::PopStyleColor();
+    const bool inputActive = ImGui::IsItemActive();
+    const ImVec2 anchor = ImGui::GetItemRectMin(), end = ImGui::GetItemRectMax();
+    record(key);
+    propertyLabels[key + ":value"] = caption;
+    propertyLabels[key + ":query"] = buffer;
+    if (!inputActive && ImGui::IsItemHovered() && ImGui::CalcTextSize(caption.c_str()).x + 2 * style.FramePadding.x > end.x - anchor.x)
+        ImGui::SetTooltip("%s", caption.c_str());
+
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!openDxFontSchemePicker);
+    const bool choose = ImGui::Button(chooseLabel);
+    record(key + ":choose");
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(unset && buffer.empty());
+    const bool clear = ImGui::Button(clearLabel);
+    record(key + ":clear");
+    ImGui::EndDisabled();
+    if (choose || clear) {
+        if (owned) query = {};
+        if (choose) openDxFontSchemePicker(id, path, current);
+        else if (!unset) queueDxFontScheme(id, path, -1);
+        return;
+    }
+
+    const auto popup = "##dx-font-suggestions-" + std::to_string(inputId);
+    auto& gui = *ImGui::GetCurrentContext();
+    const auto* previous = ImGui::FindWindowByName(popup.c_str());
+    const bool mouseOnResults = owned && previous && ((gui.HoveredWindow == previous && ImGui::IsMouseDown(ImGuiMouseButton_Left)) ||
+        (gui.ActiveIdWindow == previous && gui.ActiveId != 0));
+    if (gui.IO.AppFocusLost || field.readOnly || (!inputActive && !entered && !mouseOnResults) ||
+        ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
+        if (owned) query = {};
+        return;
+    }
+    const bool changed = !owned || query.text != buffer;
+    if (!owned) query = {inputId, id, caption};
+    query.text = std::move(buffer);
+    if (query.text == caption || trimSearchTerm(query.text).empty()) return;
+
+    struct Candidate {
+        int id, score;
+        std::string caption, original;
+    };
+    const DxFontSchemeFilter filter(query.text);
+    std::vector<Candidate> choices;
+    for (auto it = field.enums.begin(); it != field.enums.end(); ++it) {
+        const int scheme = pr::intOr(*it, -1);
+        if (scheme < 0) continue;
+        const auto number = std::to_string(scheme);
+        const auto name = trimSearchTerm(it.key().substr(number.size()));
+        const int score = filter.score(scheme, name);
+        if (score >= 0) choices.push_back({scheme, score, name.empty() ? number : number + ' ' + name, it.key()});
+    }
+    std::sort(choices.begin(), choices.end(), [](const Candidate& left, const Candidate& right) {
+        return left.score == right.score ? left.id < right.id : left.score < right.score;
+    });
+    if (changed) query.highlighted = 0;
+    query.highlighted = std::clamp(query.highlighted + input.move, 0, std::max(0, int(choices.size()) - 1));
+    if (entered && !imeBlocked) {
+        if (!choices.empty()) {
+            queueDxFontScheme(id, path, choices[query.highlighted].id);
+            query = {};
+            return;
+        }
+        query.refocus = true;
+    }
+
+    const auto* viewport = ImGui::GetWindowViewport();
+    constexpr int visibleRows = 7;
+    const float width = std::min(viewport->WorkSize.x, std::max(end.x - anchor.x, 280 * scale_));
+    const float idealHeight = ImGui::GetTextLineHeightWithSpacing() * std::clamp(int(choices.size()), 1, visibleRows) +
+        2 * style.WindowPadding.y;
+    const float below = viewport->WorkPos.y + viewport->WorkSize.y - end.y;
+    const float above = anchor.y - viewport->WorkPos.y;
+    const bool showBelow = below >= idealHeight || below >= above;
+    const float height = std::max(1.0f, std::min(idealHeight, showBelow ? below : above));
+    const float x = std::clamp(anchor.x, viewport->WorkPos.x, viewport->WorkPos.x + viewport->WorkSize.x - width);
+    ImGui::SetNextWindowViewport(viewport->ID);
+    ImGui::SetNextWindowPos(ImVec2(x, showBelow ? end.y : anchor.y - height));
+    ImGui::SetNextWindowSize(ImVec2(width, height));
+    if (changed) ImGui::SetNextWindowScroll(ImVec2(0, 0));
+    if (ImGui::Begin(popup.c_str(), nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove |
+        ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking |
+        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav)) {
+        ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
+        if (choices.empty()) ImGui::TextDisabled("%s", chinese ? "未找到匹配的字体方案" : "No matching font schemes");
+        ImGuiListClipper clipper;
+        clipper.Begin(int(choices.size()));
+        if (input.move && !choices.empty()) clipper.IncludeItemByIndex(query.highlighted);
+        while (clipper.Step()) for (int index = clipper.DisplayStart; index < clipper.DisplayEnd; ++index) {
+            const auto& row = choices[index];
+            ImGui::PushID(row.id);
+            const auto position = ImGui::GetCursorScreenPos();
+            const bool clicked = ImGui::Selectable("##choice", index == query.highlighted,
+                ImGuiSelectableFlags_SelectOnClick, ImVec2(0, ImGui::GetTextLineHeight()));
+            ImGui::GetWindowDrawList()->AddText(position, ImGui::GetColorU32(ImGuiCol_Text), row.caption.c_str());
+            record(key + ":choice:" + std::to_string(row.id));
+            record(key + ":option:" + row.original);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", row.caption.c_str());
+            if (index == query.highlighted && input.move) ImGui::SetScrollHereY();
+            ImGui::PopID();
+            if (clicked) {
+                queueDxFontScheme(id, path, row.id);
+                query = {};
+            }
+        }
+    }
+    ImGui::End();
+    if (query.input == inputId && !inputActive && mouseOnResults && !ImGui::IsMouseDown(ImGuiMouseButton_Left))
+        query.refocus = true;
 }
 
 void Inspector::drawDxLabelScheme(int id, int depth, Property field) {
@@ -5187,6 +5462,7 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
     if (document_ != &document || drawnNode_ != nodeId) {
         finishTextEdit();
         richTextWidthRequest_ = 0;
+        fontSchemeQuery_ = {};
     }
     if (!referenceIdentity_.empty()) {
         referenceDrafts_.clear(); referenceIdentity_.clear(); referenceOpacityFocused_ = false; error.clear();

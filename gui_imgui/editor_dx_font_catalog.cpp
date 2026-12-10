@@ -6,9 +6,13 @@
 #include "editor_preview.h"
 #include "editor_test_driver.h"
 #include "editor_workspace.h"
+#include "editor_ai_controller.h"
+#include "editor_platform.h"
 
 #include <algorithm>
 #include <cmath>
+#include <set>
+#include <string_view>
 #include <utility>
 
 namespace editor {
@@ -35,39 +39,56 @@ std::string colorKey(std::string name) {
     return name;
 }
 
+ordered_json catalogRequest(const Panel& panel) {
+    return {{"project", panel.project}, {"productUiRoot", panel.resource},
+        {"resource_key", workspacePathKey(panel.resource)}};
+}
+
 void startJob(Panel& panel, ordered_json action = nullptr, ordered_json openReferences = ordered_json::array()) {
     if (panel.task.valid() || panel.resource.empty()) return;
-    ordered_json request{{"project", panel.project}, {"productUiRoot", panel.resource},
-        {"resource_key", workspacePathKey(panel.resource)}};
+    auto request = catalogRequest(panel);
     panel.saving = !action.is_null();
     if (panel.saving) {
         request["action"] = std::move(action);
         request["openReferences"] = std::move(openReferences);
         request["diskRevision"] = panel.snapshot.value("diskRevision", "");
-    }
-    panel.status = panel.saving ? "正在检查引用并保存制作配置…" : "正在读取制作配置并扫描引用…";
+    } else request["includeReferences"] = false;
+    panel.status = panel.saving ? "正在检查引用并保存制作配置…" : "正在读取制作配置…";
     panel.task = std::async(std::launch::async, ccreator::updateDxFontCatalog, std::move(request));
 }
 
 void refreshFontPreviews(Application& app, WorkspaceState& st, Panel& panel) {
     std::string error;
     pr::dxTextCatalogFor(u8path(panel.resource), error, true);
-    if (!error.empty()) panel.status += "\n预览读取失败：" + error;
+    if (!error.empty()) {
+        if (!panel.status.empty()) panel.status += '\n';
+        panel.status += "预览读取失败：" + error;
+    }
     ++app.gameFontGeneration;
     const auto root = workspacePathKey(panel.resource);
     const auto invalidate = [&](WorkspaceState& view) {
         if (!view.hdProject) return;
         const auto paths = pr::detectProjectPaths(documentContextPath(view));
         if (paths.productUiRoot.empty() || workspacePathKey(paths.productUiRoot) != root) return;
+        view.panels.inspectorUi.invalidateDxFontSchemeChoices();
         invalidateViewTexturePreview(view);
     };
     if (app.sessionReady) for (auto& view : app.session.workspaces) invalidate(*view);
     else invalidate(st);
 }
 
+void cancelEdit(Panel& panel) {
+    panel.edit = Edit::None;
+    panel.form = {};
+    panel.draft = nullptr;
+    panel.originalDraft = nullptr;
+    panel.staleDraft = false;
+}
+
 void pollJob(Application& app, WorkspaceState& st, Panel& panel) {
     if (!panel.task.valid() || panel.task.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
     const auto saving = std::exchange(panel.saving, false);
+    const auto reloading = std::exchange(panel.reloading, false);
     try {
         auto result = panel.task.get();
         if (!result.value("ok", false)) {
@@ -76,85 +97,400 @@ void pollJob(Application& app, WorkspaceState& st, Panel& panel) {
         }
         if (saving) {
             panel.selected = panel.edit == Edit::Remove ? -1 : result.value("selected", panel.selected);
-            panel.edit = Edit::None;
-            panel.draft = nullptr;
+            if (!panel.showColors && !panel.colorSelection && panel.selected >= 0) {
+                panel.search.clear();
+                panel.scrollToSelected = true;
+            }
+            cancelEdit(panel);
         }
         panel.snapshot = std::move(result);
+        ++panel.catalogGeneration;
+        panel.referencesRequested = !pr::member(panel.snapshot, "references").is_object();
+        panel.referenceStatus.clear();
         panel.sampleKey = nullptr;
-        panel.status = saving ? "制作配置已保存" : "";
-        if (saving) refreshFontPreviews(app, st, panel);
+        panel.status = saving ? "制作配置已保存" : reloading ? "已重新载入" : "";
+        if (!selectedRow(panel)) panel.selected = -1;
+        if (saving || reloading) refreshFontPreviews(app, st, panel);
     } catch (const std::exception& exception) {
         panel.status = exception.what();
     }
 }
 
-bool inputString(const char* label, std::string& input) {
-    return ImGui::InputText(label, input.data(), input.capacity() + 1, ImGuiInputTextFlags_CallbackResize,
-        [](ImGuiInputTextCallbackData* data) {
-            auto& value = *static_cast<std::string*>(data->UserData);
-            value.resize(size_t(data->BufTextLen));
-            data->Buf = value.data();
-            return 0;
-        }, &input);
+void pollReferences(Panel& panel) {
+    if (panel.referenceTask.valid() &&
+        panel.referenceTask.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        const bool current = panel.referenceGeneration == panel.catalogGeneration && panel.snapshot.is_object();
+        try {
+            auto result = panel.referenceTask.get();
+            if (current) {
+                if (!result.value("ok", false)) panel.referenceStatus = result.value("error", "无法读取引用");
+                else if (result.value("diskRevision", "") != panel.snapshot.value("diskRevision", ""))
+                    panel.referenceStatus = "制作配置已变化，请重新载入查看引用";
+                else panel.snapshot["references"] = std::move(result["references"]);
+            }
+        } catch (const std::exception& error) {
+            if (current) panel.referenceStatus = error.what();
+        }
+    }
+    if (panel.referencesRequested && !panel.referenceTask.valid() && !panel.task.valid()) {
+        panel.referenceGeneration = panel.catalogGeneration;
+        panel.referencesRequested = false;
+        panel.referenceTask = std::async(std::launch::async, ccreator::updateDxFontCatalog, catalogRequest(panel));
+    }
 }
 
-void colorChoice(const Panel& panel, const char* label, ordered_json& value) {
-    const auto current = pr::strOr(value, "");
-    if (!ImGui::BeginCombo(label, current.c_str())) return;
-    for (const auto& color : pr::member(catalog(panel), "colors")) {
-        const auto& name = color["name"].get_ref<const std::string&>();
-        if (ImGui::Selectable(name.c_str(), colorKey(current) == colorKey(name))) value = name;
+bool inputString(const char* label, std::string& input, const char* hint = nullptr, int* direction = nullptr) {
+    struct State { std::string& text; int* direction; } state{input, direction};
+    const auto callback = [](ImGuiInputTextCallbackData* data) {
+        auto& state = *static_cast<State*>(data->UserData);
+        if (data->EventFlag == ImGuiInputTextFlags_CallbackHistory) {
+            *state.direction = data->EventKey == ImGuiKey_UpArrow ? -1 : 1;
+        } else {
+            state.text.resize(size_t(data->BufTextLen));
+            data->Buf = state.text.data();
+        }
+        return 0;
+    };
+    ImGuiInputTextFlags flags = ImGuiInputTextFlags_CallbackResize;
+    if (direction) flags |= ImGuiInputTextFlags_CallbackHistory | ImGuiInputTextFlags_EnterReturnsTrue;
+    if (hint) return ImGui::InputTextWithHint(label, hint, input.data(), input.capacity() + 1, flags, callback, &state);
+    return ImGui::InputText(label, input.data(), input.capacity() + 1, flags, callback, &state);
+}
+
+std::string fieldSearchKey(std::string text) {
+    text.erase(std::remove_if(text.begin(), text.end(), [](char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+    }), text.end());
+    return colorKey(std::move(text));
+}
+
+const ordered_json* findColorRow(const Panel& panel, const std::string& name) {
+    const auto key = colorKey(name);
+    for (const auto& row : pr::member(catalog(panel), "colors")) {
+        if (colorKey(row.value("name", "")) == key) return &row;
     }
-    ImGui::EndCombo();
+    return nullptr;
+}
+
+bool isShadowedColor(const Panel& panel, const ordered_json& row) {
+    return findColorRow(panel, row.value("name", "")) != &row;
+}
+
+using Rgb = std::array<int, 3>;
+
+bool validColorRgb(const Rgb& rgb) {
+    return std::all_of(rgb.begin(), rgb.end(), [](int channel) { return channel >= 0 && channel <= 255; });
+}
+
+std::string colorHex(const Rgb& rgb) {
+    constexpr char digits[] = "0123456789ABCDEF";
+    std::string hex = "#";
+    for (const int channel : rgb) {
+        const auto value = std::clamp(channel, 0, 255);
+        hex.push_back(digits[value / 16]);
+        hex.push_back(digits[value % 16]);
+    }
+    return hex;
+}
+
+bool parseColorHex(std::string hex, Rgb& rgb) {
+    constexpr std::string_view digits = "0123456789abcdef";
+    hex = colorKey(std::move(hex));
+    if (!hex.empty() && hex.front() == '#') hex.erase(0, 1);
+    if (hex.size() != 6) return false;
+    for (size_t i = 0; i < rgb.size(); ++i) {
+        const auto high = digits.find(hex[i * 2]);
+        const auto low = digits.find(hex[i * 2 + 1]);
+        if (high == digits.npos || low == digits.npos) return false;
+        rgb[i] = static_cast<int>(high * 16 + low);
+    }
+    return true;
+}
+
+std::string colorRgbText(const Rgb& rgb) {
+    return std::to_string(rgb[0]) + ", " + std::to_string(rgb[1]) + ", " + std::to_string(rgb[2]);
+}
+
+bool colorMatches(const ordered_json& row, const std::string& query) {
+    if (query.empty()) return true;
+    const auto rgb = row["rgb"].get<Rgb>();
+    const auto key = fieldSearchKey(query);
+    return fieldSearchKey(row.value("name", "") + " " + colorRgbText(rgb) + " " + colorHex(rgb)).find(key) != std::string::npos;
+}
+
+ImVec4 colorSwatchValue(const Rgb& rgb) {
+    return {std::clamp(rgb[0], 0, 255) / 255.0f, std::clamp(rgb[1], 0, 255) / 255.0f,
+            std::clamp(rgb[2], 0, 255) / 255.0f, 1.0f};
 }
 
 std::string fontLabel(const ordered_json& font) {
     auto name = font.value("name", "");
     if (name.empty()) name = font.value("asset", "");
-    return std::to_string(font.value("id", 0)) + " · " + name;
+    const double size = font.value("size", 0.0);
+    auto sizeText = std::to_string(size);
+    if (const auto dot = sizeText.find('.'); dot != std::string::npos) {
+        sizeText.erase(sizeText.find_last_not_of('0') + 1);
+        if (sizeText.back() == '.') sizeText.pop_back();
+    }
+    return std::to_string(font.value("id", 0)) + " · " + name + " · " + sizeText + "px";
 }
 
-void fontChoice(const Panel& panel, ordered_json& value) {
+template <typename Value>
+void rememberChoice(std::vector<Value>& recent, const Value& value) {
+    recent.erase(std::remove(recent.begin(), recent.end(), value), recent.end());
+    recent.insert(recent.begin(), value);
+    if (recent.size() > 6) recent.pop_back();
+}
+
+struct FormOption {
+    const ordered_json* row;
+    std::string key;
+    std::string label;
+    std::string tooltip;
+    bool current;
+    int rank;
+};
+
+struct FormSearch {
+    bool enter;
+    bool edited;
+    int direction;
+};
+
+FormSearch drawFormSearch(Application& app, Panel& panel, WorkspaceState& st, const std::string& control, const char* hint) {
+    auto& form = panel.form;
+    if (ImGui::IsWindowAppearing()) {
+        form.search.clear();
+        form.activeResult = -1;
+        form.focusSearch = true;
+    }
+    if (std::exchange(form.focusSearch, false)) ImGui::SetKeyboardFocusHere();
+    ImGui::SetNextItemWidth(-1);
+    const auto previous = form.search;
+    const bool composing = aiImeComposing(app);
+    const bool escape = !composing && ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    int direction = 0;
+    const bool enter = inputString("##search", form.search, hint, &direction);
+    recordUiControl(st, control + "-search");
+    if (escape) ImGui::CloseCurrentPopup();
+    const bool blocked = aiImeEnterBlocked(app);
+    if (enter && blocked) form.focusSearch = true;
+    return {enter && !blocked, form.search != previous, composing ? 0 : direction};
+}
+
+const ordered_json* drawFormOptions(Panel& panel, WorkspaceState& st, const std::string& control,
+                                    const FormSearch& search, std::vector<FormOption>& options, bool showSwatches) {
+    if (options.empty()) {
+        panel.form.activeResult = -1;
+        ImGui::TextDisabled("没有匹配项");
+        return nullptr;
+    }
+    std::stable_sort(options.begin(), options.end(), [](const FormOption& a, const FormOption& b) { return a.rank < b.rank; });
+    const bool hasRecent = panel.form.search.empty() && options.front().rank < options.back().rank;
+    auto& active = panel.form.activeResult;
+    const bool reset = search.edited || active < 0;
+    if (reset) {
+        const auto current = std::find_if(options.begin(), options.end(), [](const FormOption& option) { return option.current; });
+        active = hasRecent || !panel.form.search.empty() || current == options.end() ? 0 : int(current - options.begin());
+    }
+    const int count = int(options.size());
+    const int previous = active;
+    active = std::clamp(active + search.direction, 0, count - 1);
+    const ordered_json* picked = search.enter ? options[active].row : nullptr;
+    const float rowHeight = ImGui::GetTextLineHeightWithSpacing();
+    const float boxHeight = rowHeight * std::min(count, 8) + ImGui::GetStyle().WindowPadding.y * 2.0f;
+    if (hasRecent) ImGui::TextDisabled("最近使用在前");
+    if (ImGui::BeginChild("##options", {0, boxHeight})) {
+        ImGuiListClipper clipper;
+        clipper.Begin(count, rowHeight);
+        if (reset || active != previous) clipper.IncludeItemByIndex(active);
+        while (clipper.Step()) for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+            const auto& option = options[i];
+            ImGui::PushID(option.key.c_str());
+            const auto pos = ImGui::GetCursorScreenPos();
+            const float width = ImGui::GetContentRegionAvail().x;
+            if (ImGui::Selectable("##choice", i == active, 0, {0, ImGui::GetTextLineHeight()})) picked = option.row;
+            if (ImGui::IsItemVisible()) {
+                recordUiControl(st, control + "-option:" + option.key);
+                auto* draw = ImGui::GetWindowDrawList();
+                const float swatch = ImGui::GetTextLineHeight() * 0.75f;
+                const float padding = ImGui::GetStyle().FramePadding.x;
+                const float textWidth = width - (showSwatches ? swatch + padding * 2.0f : 0.0f);
+                draw->PushClipRect(pos, {pos.x + std::max(0.0f, textWidth), pos.y + rowHeight}, true);
+                draw->AddText(pos, ImGui::GetColorU32(ImGuiCol_Text), option.label.c_str());
+                draw->PopClipRect();
+                if (showSwatches && textWidth > 0.0f) {
+                    const ImVec2 min{pos.x + width - swatch - padding, pos.y + (ImGui::GetTextLineHeight() - swatch) * 0.5f};
+                    const ImVec2 max{min.x + swatch, min.y + swatch};
+                    draw->AddRectFilled(min, max, ImGui::GetColorU32(colorSwatchValue((*option.row)["rgb"].get<Rgb>())));
+                    draw->AddRect(min, max, ImGui::GetColorU32(ImGuiCol_Border));
+                }
+                if (!option.tooltip.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("%s", option.tooltip.c_str());
+            }
+            if (i == active && (reset || active != previous)) ImGui::SetScrollHereY(0.5f);
+            ImGui::PopID();
+        }
+    }
+    ImGui::EndChild();
+    if (picked) ImGui::CloseCurrentPopup();
+    return picked;
+}
+
+void fontChoice(Application& app, Panel& panel, WorkspaceState& st, ordered_json& value) {
+    const std::string control = "dx-font-resource";
     const int id = value.get<int>();
     const auto& fonts = pr::member(catalog(panel), "fonts");
     const auto found = std::find_if(fonts.begin(), fonts.end(), [id](const auto& font) { return font.value("id", -1) == id; });
     const auto current = found == fonts.end() ? std::string("请选择字体") : fontLabel(*found);
-    if (!ImGui::BeginCombo("字体资源", current.c_str())) return;
+    const bool opened = ImGui::BeginCombo("字体资源", current.c_str(), ImGuiComboFlags_HeightLarge);
+    if (!opened) {
+        recordUiControl(st, control);
+        if (found != fonts.end() && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+            ImGui::SetTooltip("%s\n%s", current.c_str(), found->value("asset", "").c_str());
+        return;
+    }
+    const auto search = drawFormSearch(app, panel, st, control, "编号、字体名称、字号或文件");
+    const auto query = fieldSearchKey(panel.form.search);
+    auto options = std::vector<FormOption>();
     for (const auto& font : fonts) {
-        const int choice = font.value("id", -1);
-        if (ImGui::Selectable(fontLabel(font).c_str(), choice == id)) value = choice;
+        const int candidate = font.value("id", -1);
+        auto key = std::to_string(candidate);
+        auto label = fontLabel(font);
+        auto file = font.value("asset", "");
+        if (!query.empty() && fieldSearchKey(label + " " + file).find(query) == std::string::npos) continue;
+        const auto& recent = panel.recentFontResources;
+        const auto rank = query.empty() ? int(std::find(recent.begin(), recent.end(), candidate) - recent.begin()) : int(query != key);
+        options.push_back({&font, std::move(key), std::move(label), std::move(file), candidate == id, rank});
+    }
+    if (const auto* picked = drawFormOptions(panel, st, control, search, options, false)) {
+        const int candidate = picked->value("id", -1);
+        value = candidate;
+        rememberChoice(panel.recentFontResources, candidate);
     }
     ImGui::EndCombo();
+    recordUiControl(st, control);
 }
 
-void drawFields(Panel& panel, WorkspaceState& st) {
+ordered_json& schemeColorField(ordered_json& draft, Panel::ColorField field) {
+    if (field == Panel::ColorField::Outline) return draft["outline"]["color"];
+    if (field == Panel::ColorField::Shadow) return draft["shadow"]["color"];
+    return draft["color"];
+}
+
+void colorChoice(Application& app, Panel& panel, WorkspaceState& st, const char* label, const std::string& control, Panel::ColorField field) {
+    auto& value = schemeColorField(panel.draft, field);
+    const auto current = pr::strOr(value, "");
+    const auto* currentRow = findColorRow(panel, current);
+    ImGui::PushID(control.c_str());
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(label);
+    ImGui::SameLine();
+    const auto& style = ImGui::GetStyle();
+    const auto fieldWidth = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("管理").x - 2.0f * style.FramePadding.x - style.ItemSpacing.x;
+    ImGui::SetNextItemWidth(std::max(1.0f, fieldWidth));
+    const bool opened = ImGui::BeginCombo("##color", current.c_str(), ImGuiComboFlags_HeightLarge);
+    if (opened) {
+        const auto search = drawFormSearch(app, panel, st, control, "名称、RGB 或十六进制");
+        auto options = std::vector<FormOption>();
+        std::set<std::string> names;
+        for (const auto& row : pr::member(catalog(panel), "colors")) {
+            const auto name = row.value("name", "");
+            const auto key = colorKey(name);
+            if (!names.insert(key).second || !colorMatches(row, panel.form.search)) continue;
+            const auto& recent = panel.recentColors;
+            const auto rank = panel.form.search.empty() ? int(std::find(recent.begin(), recent.end(), key) - recent.begin()) : int(key != fieldSearchKey(panel.form.search));
+            const auto rgb = row["rgb"].get<Rgb>();
+            options.push_back({&row, name, name + " · " + colorRgbText(rgb), colorHex(rgb), &row == currentRow, rank});
+        }
+        if (const auto* picked = drawFormOptions(panel, st, control, search, options, true)) {
+            const auto name = picked->value("name", "");
+            value = name;
+            rememberChoice(panel.recentColors, colorKey(name));
+        }
+        ImGui::EndCombo();
+    }
+    recordUiControl(st, control);
+    if (currentRow) {
+        const auto last = ImGui::GetItemRectMax();
+        const float frame = ImGui::GetFrameHeight();
+        const float side = frame * 0.52f;
+        const ImVec2 max{last.x - frame - style.FramePadding.x, last.y - (frame - side) * 0.5f};
+        const ImVec2 min{max.x - side, max.y - side};
+        auto* draw = ImGui::GetWindowDrawList();
+        draw->AddRectFilled(min, max, ImGui::GetColorU32(colorSwatchValue((*currentRow)["rgb"].get<Rgb>())));
+        draw->AddRect(min, max, ImGui::GetColorU32(ImGuiCol_Border));
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("管理")) panel.manageColorField = field;
+    recordUiControl(st, control + "-manage");
+    ImGui::PopID();
+}
+
+void drawColorFields(Panel& panel, WorkspaceState& st) {
+    auto& value = panel.draft["rgb"];
+    auto rgb = value.get<Rgb>();
+    const auto swatch = colorSwatchValue(rgb);
+    float channels[]{swatch.x, swatch.y, swatch.z};
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("颜色");
+    ImGui::SameLine();
+    if (ImGui::ColorEdit3("##picker", channels, ImGuiColorEditFlags_Uint8 | ImGuiColorEditFlags_NoInputs)) {
+        for (size_t i = 0; i < rgb.size(); ++i) rgb[i] = static_cast<int>(std::lround(channels[i] * 255.0f));
+        value = rgb;
+        panel.form.hex = colorHex(rgb);
+        panel.form.hexValid = true;
+    }
+    recordUiControl(st, "dx-font-color-picker");
+    if (ImGui::InputInt3("RGB", rgb.data())) {
+        value = rgb;
+        if (validColorRgb(rgb)) {
+            panel.form.hex = colorHex(rgb);
+            panel.form.hexValid = true;
+        }
+    }
+    recordUiControl(st, "dx-font-rgb");
+    if (inputString("十六进制", panel.form.hex, "#RRGGBB")) {
+        panel.form.hexValid = parseColorHex(panel.form.hex, rgb);
+        if (panel.form.hexValid) value = rgb;
+    }
+    recordUiControl(st, "dx-font-hex");
+    if (!panel.form.hexValid) ImGui::TextWrapped("请输入六位十六进制颜色，例如 #FF9900。");
+    else if (!validColorRgb(value.get<Rgb>())) ImGui::TextWrapped("RGB 各通道必须为 0 到 255 的整数。");
+}
+
+void drawSchemeEffect(Application& app, Panel& panel, WorkspaceState& st, Panel::ColorField field, const char* label,
+                      const char* colorLabel, const char* sizeLabel, const std::string& control, const char* sizeKey) {
+    auto& effect = panel.draft[field == Panel::ColorField::Outline ? "outline" : "shadow"];
+    auto& remembered = field == Panel::ColorField::Outline ? panel.form.outlineWidth : panel.form.shadowSize;
+    int size = effect.value(sizeKey, 0);
+    bool enabled = size > 0;
+    if (ImGui::Checkbox(label, &enabled)) {
+        size = enabled ? remembered : 0;
+        effect[sizeKey] = size;
+    }
+    recordUiControl(st, control + "-enabled");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(ImGui::GetFrameHeight() * 4);
+    if (ImGui::InputInt(sizeLabel, &size, 0)) {
+        effect[sizeKey] = size;
+        if (size > 0) remembered = size;
+    }
+    recordUiControl(st, control + (field == Panel::ColorField::Outline ? "-width" : "-size"));
+    colorChoice(app, panel, st, colorLabel, control + "-color", field);
+}
+
+void drawFields(Application& app, Panel& panel, WorkspaceState& st) {
     auto& draft = panel.draft;
     if (!panel.showColors && panel.edit == Edit::Update) ImGui::Text("编号 %d", panel.selected);
     inputString("名称", draft["name"].get_ref<std::string&>());
     recordUiControl(st, "dx-font-name");
-    if (panel.showColors) {
-        auto rgb = draft["rgb"].get<std::array<int, 3>>();
-        float color[] = {rgb[0] / 255.0f, rgb[1] / 255.0f, rgb[2] / 255.0f};
-        if (ImGui::ColorEdit3("RGB", color, ImGuiColorEditFlags_Uint8 | ImGuiColorEditFlags_DisplayRGB)) {
-            for (size_t i = 0; i < rgb.size(); ++i) rgb[i] = std::clamp(int(std::lround(color[i] * 255.0f)), 0, 255);
-            draft["rgb"] = rgb;
-        }
-        recordUiControl(st, "dx-font-rgb");
-        return;
-    }
-    fontChoice(panel, draft["font"]);
-    recordUiControl(st, "dx-font-resource");
+    if (panel.showColors) { drawColorFields(panel, st); return; }
+    fontChoice(app, panel, st, draft["font"]);
     ImGui::InputDouble("缩放", &draft["scale"].get_ref<double&>(), 0.05, 0.25, "%.4g");
     recordUiControl(st, "dx-font-scale");
-    colorChoice(panel, "文字颜色", draft["color"]);
-    int width = draft["outline"].value("width", 0);
-    if (ImGui::InputInt("描边宽度", &width)) draft["outline"]["width"] = width;
-    recordUiControl(st, "dx-font-outline-width");
-    colorChoice(panel, "描边颜色", draft["outline"]["color"]);
-    int size = draft["shadow"].value("size", 0);
-    if (ImGui::InputInt("投影大小", &size)) draft["shadow"]["size"] = size;
-    recordUiControl(st, "dx-font-shadow-size");
-    colorChoice(panel, "投影颜色", draft["shadow"]["color"]);
+    colorChoice(app, panel, st, "文字颜色", "dx-font-text-color", Panel::ColorField::Text);
+    drawSchemeEffect(app, panel, st, Panel::ColorField::Outline, "字边", "字边颜色", "字边宽度", "dx-font-outline", "width");
+    drawSchemeEffect(app, panel, st, Panel::ColorField::Shadow, "阴影", "阴影颜色", "阴影大小", "dx-font-shadow", "size");
 }
 
 void drawReferences(Panel& panel, const ordered_json& selected) {
@@ -164,7 +500,7 @@ void drawReferences(Panel& panel, const ordered_json& selected) {
     const auto count = summary.is_object() ? summary.value("count", 0) : 0;
     const auto heading = std::string(panel.showColors ? "预制和 Lua 引用" : "制作预制引用") + "（" +
         std::to_string(count) + " 处）###font-reference-files";
-    if (ImGui::CollapsingHeader(heading.c_str())) {
+    if (reference.is_object() && ImGui::CollapsingHeader(heading.c_str())) {
         const auto& paths = pr::member(summary, "paths");
         if (paths.empty()) ImGui::TextDisabled("无");
         else {
@@ -181,15 +517,17 @@ void drawReferences(Panel& panel, const ordered_json& selected) {
         std::vector<const ordered_json*> matches;
         for (const auto& scheme : pr::member(catalog(panel), "schemes")) {
             const auto text = colorKey(scheme.value("color", ""));
-            const auto outline = colorKey(scheme.at("outline").value("color", ""));
-            const auto shadow = colorKey(scheme.at("shadow").value("color", ""));
-            if (key == text || key == outline || key == shadow) matches.push_back(&scheme);
+            const auto& outline = pr::member(scheme, "outline");
+            const auto& shadow = pr::member(scheme, "shadow");
+            const auto outlineColor = colorKey(pr::strOr(pr::member(outline, "color"), ""));
+            const auto shadowColor = colorKey(pr::strOr(pr::member(shadow, "color"), ""));
+            if (key == text || key == outlineColor || key == shadowColor) matches.push_back(&scheme);
         }
         const auto label = "引用此颜色的字体方案（" + std::to_string(matches.size()) + "）###font-reference-schemes";
         if (!ImGui::CollapsingHeader(label.c_str())) return;
         if (matches.empty()) { ImGui::TextDisabled("无"); return; }
         ImGui::BeginChild("##font-reference-schemes", ImVec2(0, ImGui::GetFrameHeight() * 6), ImGuiChildFlags_Borders);
-        ImGui::BeginDisabled(panel.edit != Edit::None);
+        ImGui::BeginDisabled(panel.edit != Edit::None || panel.colorSelection.has_value());
         for (const auto* scheme : matches) {
             const int id = scheme->value("id", -1);
             const auto display = std::to_string(id) + " · " + scheme->value("name", "");
@@ -197,6 +535,7 @@ void drawReferences(Panel& panel, const ordered_json& selected) {
                 panel.showColors = false;
                 panel.selected = id;
                 panel.search.clear();
+                panel.scrollToSelected = true;
             }
         }
         ImGui::EndDisabled();
@@ -207,6 +546,7 @@ void drawReferences(Panel& panel, const ordered_json& selected) {
 void beginEdit(Panel& panel, Edit edit, const ordered_json* row) {
     panel.edit = edit;
     panel.status.clear();
+    panel.form = {};
     if (edit == Edit::Remove) return;
     if (edit != Edit::Add) {
         panel.draft = *row;
@@ -221,11 +561,19 @@ void beginEdit(Panel& panel, Edit edit, const ordered_json* row) {
         const auto& fonts = pr::member(catalog(panel), "fonts");
         const auto& colors = pr::member(catalog(panel), "colors");
         const auto color = colors.empty() ? "" : colors.front().value("name", "");
-        panel.draft = {{"name", ""}, {"font", fonts.empty() ? -1 : fonts.front().value("id", -1)},
+        const int defaultFont = fonts.empty() ? -1 : fonts.front().value("id", -1);
+        const int font = row ? row->value("font", defaultFont) : defaultFont;
+        panel.draft = {{"name", ""}, {"font", font},
             {"scale", 1.0}, {"color", color}, {"outline", {{"width", 0}, {"color", "black"}}},
             {"shadow", {{"size", 0}, {"color", "black"}}}};
     }
-    if (!panel.showColors) panel.draft["scale"] = panel.draft.value("scale", 1.0);
+    if (panel.showColors) {
+        panel.form.hex = colorHex(panel.draft["rgb"].get<Rgb>());
+    } else {
+        panel.draft["scale"] = panel.draft.value("scale", 1.0);
+        panel.form.outlineWidth = std::max(1, panel.draft["outline"].value("width", 0));
+        panel.form.shadowSize = std::max(1, panel.draft["shadow"].value("size", 0));
+    }
 }
 
 ordered_json unsavedReferences(const Application& app, const WorkspaceState& st, const Panel& panel,
@@ -261,12 +609,29 @@ ordered_json unsavedReferences(const Application& app, const WorkspaceState& st,
     return references;
 }
 
-void drawEdit(Application& app, Panel& panel, WorkspaceState& st, const ordered_json* selected) {
-    if (panel.edit == Edit::Remove) {
-        ImGui::TextWrapped("确认删除 %s？", selected->at("name").get_ref<const std::string&>().c_str());
-        drawReferences(panel, *selected);
-    } else drawFields(panel, st);
-    if (ImGui::Button(panel.edit == Edit::Remove ? "确认删除" : "保存到制作配置")) {
+float footerButtonWidth(const char* label) {
+    return ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2;
+}
+
+void alignFooterRight(float width) {
+    ImGui::SameLine();
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.f, ImGui::GetContentRegionAvail().x - width));
+}
+
+void drawEditActions(Application& app, Panel& panel, WorkspaceState& st, const ordered_json* selected) {
+    const char* save = panel.edit == Edit::Remove ? "确认删除" : panel.showColors ? "保存颜色" : "保存方案";
+    alignFooterRight(footerButtonWidth("取消编辑") + ImGui::GetStyle().ItemSpacing.x + footerButtonWidth(save));
+    const bool cancel = ImGui::Button("取消编辑");
+    recordUiControl(st, "dx-font-cancel");
+    if (cancel) {
+        cancelEdit(panel);
+        panel.status.clear();
+        return;
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(panel.staleDraft || (panel.showColors && panel.edit != Edit::Remove &&
+        (!panel.form.hexValid || !validColorRgb(panel.draft["rgb"].get<Rgb>()))));
+    if (ImGui::Button(save)) {
         ordered_json action{{"collection", collection(panel)}};
         if (panel.edit == Edit::Remove) {
             action["action"] = "remove";
@@ -282,13 +647,7 @@ void drawEdit(Application& app, Panel& panel, WorkspaceState& st, const ordered_
         startJob(panel, std::move(action), unsavedReferences(app, st, panel, selected));
     }
     recordUiControl(st, "dx-font-save");
-    ImGui::SameLine();
-    if (ImGui::Button("取消")) {
-        panel.edit = Edit::None;
-        panel.draft = nullptr;
-        panel.status.clear();
-    }
-    recordUiControl(st, "dx-font-cancel");
+    ImGui::EndDisabled();
 }
 
 inspector::SchemeSample makeSample(const ordered_json& row, const std::string& resource,
@@ -375,100 +734,423 @@ void drawSchemeSample(Application& app, WorkspaceState& st, Panel& panel, const 
     }
 }
 
-void drawList(Panel& panel, WorkspaceState& st, float scale) {
-    inputString("搜索##font-catalog", panel.search);
+std::string schemeFontDescription(const Panel& panel, const ordered_json& scheme) {
+    const int fontId = scheme.value("font", -1);
+    const auto& fonts = pr::member(catalog(panel), "fonts");
+    const auto resource = std::find_if(fonts.begin(), fonts.end(), [fontId](const auto& row) {
+        return row.value("id", -1) == fontId;
+    });
+    if (resource == fonts.end()) return "字体资源 " + std::to_string(fontId) + " 不可用";
+    auto name = resource->value("name", "");
+    if (name.empty()) name = resource->value("asset", "");
+    return name + " · " + std::to_string(resource->value("size", 0)) + "px";
+}
+
+ImU32 colorSwatch(const ordered_json& row) {
+    return ImGui::GetColorU32(colorSwatchValue(row["rgb"].get<Rgb>()));
+}
+
+ImU32 schemeSwatch(const Panel& panel, const std::string& name) {
+    if (name.empty()) return 0;
+    const auto* row = findColorRow(panel, name);
+    return row ? colorSwatch(*row) : 0;
+}
+
+struct ListChoice {
+    int id;
+    bool activate;
+};
+
+std::optional<ListChoice> drawList(Panel& panel, WorkspaceState& st) {
+    if (std::exchange(panel.focusSearch, false)) ImGui::SetKeyboardFocusHere();
+    ImGui::SetNextItemWidth(-1);
+    const bool changed = inputString("##font-catalog-search", panel.search,
+        panel.showColors ? "搜索名称、RGB 或 Hex" : "搜索编号或名称");
     recordUiControl(st, "dx-font-search");
-    ImGui::BeginChild("##dx-font-catalog-list", ImVec2(0, 185 * scale), ImGuiChildFlags_Borders);
-    const auto filter = colorKey(panel.search);
+
+    struct Match { int id, score; const ordered_json* row; };
+    std::vector<Match> matches;
+    const inspector::DxFontSchemeFilter filter(panel.search);
     int index = 0;
     for (const auto& row : rows(panel)) {
         const int id = panel.showColors ? index++ : row.value("id", -1);
-        auto text = row.value("name", "");
-        if (!panel.showColors) text = std::to_string(id) + " · " + text;
-        if (!filter.empty() && colorKey(text).find(filter) == std::string::npos) continue;
+        const int score = panel.showColors ? (colorMatches(row, panel.search) ? 0 : -1)
+            : filter.score(id, row.value("name", ""));
+        if (score >= 0) matches.push_back({id, score, &row});
+    }
+    if (!panel.search.empty() && !panel.showColors) {
+        std::stable_sort(matches.begin(), matches.end(), [](const Match& a, const Match& b) { return a.score < b.score; });
+    }
+    ImGui::TextDisabled("%zu / %zu 条", matches.size(), rows(panel).size());
+
+    std::optional<ListChoice> clicked;
+    ImGui::BeginChild("##dx-font-catalog-list", ImVec2(0, 0));
+    if (changed) ImGui::SetScrollY(0);
+    if (matches.empty() && panel.snapshot.is_object()) ImGui::TextDisabled("没有匹配的条目");
+    const auto spacing = ImGui::GetStyle().ItemSpacing;
+    const float textHeight = ImGui::GetTextLineHeight();
+    const float rowHeight = 2 * textHeight + spacing.y;
+    ImGuiListClipper clipper;
+    clipper.Begin(int(matches.size()));
+    if (panel.scrollToSelected) {
+        const auto active = std::find_if(matches.begin(), matches.end(), [&](const Match& item) { return item.id == panel.selected; });
+        if (active != matches.end()) clipper.IncludeItemByIndex(int(active - matches.begin()));
+    }
+    while (clipper.Step()) for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+        const auto& [id, score, row] = matches[i];
         ImGui::PushID(id);
-        if (ImGui::Selectable(text.c_str(), id == panel.selected)) panel.selected = id;
+        if (ImGui::Selectable("##row", id == panel.selected, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(0, rowHeight)))
+            clicked = ListChoice{id, ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)};
         recordUiControl(st, "dx-font-row:" + std::to_string(id));
+        if (panel.scrollToSelected && id == panel.selected) ImGui::SetScrollHereY(0.35f);
+        auto min = ImGui::GetItemRectMin();
+        const auto max = ImGui::GetItemRectMax();
+        const float pad = textHeight * 0.35f;
+        min.x += pad;
+        min.y += spacing.y * 0.5f;
+        auto* draw = ImGui::GetWindowDrawList();
+        draw->PushClipRect(min, max, true);
+        const auto name = row->value("name", "");
+        const auto label = panel.showColors ? name : std::to_string(id) + " · " + name;
+        draw->AddText(min, ImGui::GetColorU32(ImGuiCol_Text), label.c_str());
+        min.y += textHeight;
+        ImU32 swatches[3]{};
+        int count = 0;
+        std::string summary;
+        if (panel.showColors) {
+            summary = colorRgbText((*row)["rgb"].get<Rgb>());
+            if (isShadowedColor(panel, *row)) summary += "  ·  被遮蔽";
+            swatches[count++] = colorSwatch(*row);
+        } else {
+            summary = schemeFontDescription(panel, *row);
+            swatches[count++] = schemeSwatch(panel, row->value("color", ""));
+            const auto& outline = pr::member(*row, "outline");
+            const auto& shadow = pr::member(*row, "shadow");
+            swatches[count++] = pr::intOr(pr::member(outline, "width"), 0) > 0
+                ? schemeSwatch(panel, pr::strOr(pr::member(outline, "color"), "")) : 0;
+            swatches[count++] = pr::intOr(pr::member(shadow, "size"), 0) > 0
+                ? schemeSwatch(panel, pr::strOr(pr::member(shadow, "color"), "")) : 0;
+        }
+        const float swatchSize = textHeight * 0.7f;
+        const float stride = swatchSize + pad;
+        const float swatchLeft = max.x - count * stride;
+        draw->PushClipRect(min, {swatchLeft - pad, max.y}, true);
+        draw->AddText(min, ImGui::GetColorU32(ImGuiCol_TextDisabled), summary.c_str());
+        draw->PopClipRect();
+        for (int j = 0; j < count; ++j) {
+            const ImVec2 a(swatchLeft + j * stride, min.y + (textHeight - swatchSize) * 0.5f);
+            const ImVec2 b(a.x + swatchSize, a.y + swatchSize);
+            if (swatches[j]) draw->AddRectFilled(a, b, swatches[j], 2.f);
+            draw->AddRect(a, b, ImGui::GetColorU32(ImGuiCol_Border), 2.f);
+        }
+        draw->PopClipRect();
         ImGui::PopID();
     }
+    panel.scrollToSelected = false;
     ImGui::EndChild();
+    return clicked;
+}
+
+bool prepareCatalog(Application& app, const WorkspaceState& st, bool colors) {
+    auto& panel = app.dxFontCatalog;
+    if (panel.task.valid()) return false;
+    const auto paths = pr::detectProjectPaths(documentContextPath(st));
+    Panel next;
+    if (workspacePathKey(panel.resource) == workspacePathKey(paths.productUiRoot)) {
+        next.recentFontResources = std::move(panel.recentFontResources);
+        next.recentColors = std::move(panel.recentColors);
+    }
+    next.referenceTask = std::move(panel.referenceTask);
+    next.sampleJob = std::move(panel.sampleJob);
+    next.sampleText = std::move(panel.sampleText);
+    next.sampleLight = panel.sampleLight;
+    next.showColors = colors;
+    next.project = paths.projectRoot;
+    next.resource = paths.productUiRoot;
+    next.requested = true;
+    next.focusSearch = true;
+    if (!paths.isHd || next.resource.empty()) next.status = "未找到当前 DX 工程的制作配置";
+    else startJob(next);
+    panel = std::move(next);
+    return true;
+}
+
+void changePage(Panel& panel, bool colors) {
+    panel.showColors = colors;
+    panel.selected = -1;
+    panel.search.clear();
+    panel.status.clear();
+    panel.focusSearch = true;
+}
+
+void startEdit(Panel& panel, Edit edit, const ordered_json* row) {
+    beginEdit(panel, edit, row);
+    panel.originalDraft = panel.draft;
+}
+
+bool hasDraftChanges(const Panel& panel) {
+    return panel.edit != Edit::None && panel.edit != Edit::Remove &&
+        (panel.draft != panel.originalDraft || (panel.showColors && !panel.form.hexValid));
+}
+
+void enterColorSelection(Panel& panel) {
+    const auto field = std::exchange(panel.manageColorField, Panel::ColorField::None);
+    const auto current = colorKey(pr::strOr(schemeColorField(panel.draft, field), ""));
+    const auto* selected = panel.edit == Edit::Update ? selectedRow(panel) : nullptr;
+    panel.colorSelection.emplace(Panel::ColorSelection{field, panel.edit, panel.selected, panel.staleDraft,
+        std::move(panel.search), std::move(panel.draft), std::move(panel.originalDraft),
+        selected ? *selected : ordered_json{}, std::move(panel.form)});
+    cancelEdit(panel);
+    changePage(panel, true);
+    int index = 0;
+    for (const auto& row : rows(panel)) {
+        if (colorKey(row.value("name", "")) == current) {
+            panel.selected = index;
+            panel.scrollToSelected = true;
+            break;
+        }
+        ++index;
+    }
+}
+
+void returnToScheme(Panel& panel, const std::string& color = {}) {
+    auto previous = std::move(*panel.colorSelection);
+    panel.colorSelection.reset();
+    changePage(panel, false);
+    panel.edit = previous.edit;
+    panel.selected = previous.scheme;
+    panel.search = std::move(previous.search);
+    panel.draft = std::move(previous.draft);
+    panel.originalDraft = std::move(previous.originalDraft);
+    panel.form = std::move(previous.form);
+    panel.focusSearch = false;
+    panel.scrollToSelected = true;
+    const auto* current = selectedRow(panel);
+    panel.staleDraft = previous.staleDraft || (!previous.originalScheme.is_null() &&
+        (!current || *current != previous.originalScheme));
+    if (panel.staleDraft) panel.status = "磁盘上的原方案已变化，请取消编辑后重新打开该方案";
+    if (!color.empty()) {
+        schemeColorField(panel.draft, previous.field) = color;
+        rememberChoice(panel.recentColors, colorKey(color));
+    }
+}
+
+bool validTarget(Application& app, const WorkspaceState& st, const Panel::Target& target) {
+    return target.document.lock() == st.editDocument && target.token &&
+        st.editDocument->objectToken(target.component) == target.token && !aiDocumentBusy(app, st);
+}
+
+bool applySelection(Application& app, WorkspaceState& st, Panel& panel) {
+    if (panel.colorSelection) {
+        const auto* color = selectedRow(panel);
+        if (color && !isShadowedColor(panel, *color)) returnToScheme(panel, color->value("name", ""));
+        return false;
+    }
+    if (!panel.target) return false;
+    const auto& target = *panel.target;
+    if (!validTarget(app, st, target)) {
+        panel.status = "原控件已失效，请从属性栏重新打开字体方案";
+        return false;
+    }
+    auto& ui = st.panels.inspectorUi;
+    if (!ui.applyDxFontScheme(*st.editDocument, target.component, target.path, panel.selected)) {
+        panel.status = ui.error;
+        return false;
+    }
+    return true;
+}
+
+bool leaveEdit(Panel& panel, Panel::LeaveEdit action, int row = -1) {
+    using Leave = Panel::LeaveEdit;
+    cancelEdit(panel);
+    if (action == Leave::Close) return true;
+    if (action == Leave::ReturnToScheme) returnToScheme(panel);
+    if (action == Leave::SelectRow) {
+        panel.selected = row;
+        panel.status.clear();
+    }
+    if (action == Leave::Reload) {
+        panel.reloading = true;
+        panel.scrollToSelected = true;
+        startJob(panel);
+    }
+    return false;
+}
+
+bool requestLeaveEdit(Panel& panel, Panel::LeaveEdit action, int row = -1) {
+    if (!hasDraftChanges(panel)) return leaveEdit(panel, action, row);
+    panel.leaveEdit = action;
+    panel.nextRow = row;
+    ImGui::OpenPopup("未保存的修改");
+    return false;
+}
+
+bool drawDiscardPrompt(Panel& panel) {
+    bool closing = false;
+    if (!ImGui::BeginPopupModal("未保存的修改", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return false;
+    ImGui::TextUnformatted("当前修改尚未保存。可以继续编辑后保存，也可以放弃修改。");
+    if (ImGui::Button("继续编辑")) ImGui::CloseCurrentPopup();
+    ImGui::SameLine();
+    if (ImGui::Button("放弃修改")) {
+        closing = leaveEdit(panel, panel.leaveEdit, panel.nextRow);
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+    return closing;
+}
+
+void drawDetails(Application& app, WorkspaceState& st, Panel& panel) {
+    const auto* row = selectedRow(panel);
+    if (panel.edit == Edit::None && panel.snapshot.is_object()) {
+        if (ImGui::Button(panel.showColors ? "新增颜色" : "新增方案")) startEdit(panel, Edit::Add, row);
+        recordUiControl(st, "dx-font-add");
+        ImGui::BeginDisabled(!row);
+        ImGui::SameLine();
+        if (ImGui::Button("复制")) startEdit(panel, Edit::Copy, row);
+        recordUiControl(st, "dx-font-copy");
+        ImGui::SameLine();
+        if (ImGui::Button("编辑")) startEdit(panel, Edit::Update, row);
+        recordUiControl(st, "dx-font-edit");
+        ImGui::SameLine();
+        if (ImGui::Button("删除")) startEdit(panel, Edit::Remove, row);
+        recordUiControl(st, "dx-font-remove");
+        ImGui::EndDisabled();
+    }
+    if (panel.edit != Edit::None) {
+        if (panel.edit == Edit::Remove) {
+            ImGui::TextWrapped("确认删除 %s？", row->at("name").get_ref<const std::string&>().c_str());
+            drawReferences(panel, *row);
+        } else {
+            if (!panel.showColors) drawSchemeSample(app, st, panel, panel.draft);
+            drawFields(app, panel, st);
+        }
+        return;
+    }
+    if (!row) {
+        if (panel.snapshot.is_object()) ImGui::TextDisabled("从左侧列表选择一项");
+        return;
+    }
+    const auto name = row->value("name", "");
+    const auto caption = panel.showColors ? name : std::to_string(panel.selected) + " · " + name;
+    ImGui::Spacing();
+    ImGui::TextWrapped("%s", caption.c_str());
+    if (!panel.showColors) {
+        recordUiControl(st, "dx-font-selected:" + std::to_string(panel.selected));
+        ImGui::TextDisabled("%s", schemeFontDescription(panel, *row).c_str());
+        drawSchemeSample(app, st, panel, *row);
+    } else {
+        const auto rgb = row->value("rgb", Rgb{});
+        if (validColorRgb(rgb)) {
+            ImGui::ColorButton("##color-sample", colorSwatchValue(rgb));
+            ImGui::SameLine();
+            ImGui::Text("%s   RGB %s", colorHex(rgb).c_str(), colorRgbText(rgb).c_str());
+        }
+        if (isShadowedColor(panel, *row)) ImGui::TextDisabled("同名颜色的首条记录生效");
+    }
+    if (panel.referencesRequested || (panel.referenceTask.valid() && panel.referenceGeneration == panel.catalogGeneration &&
+        !pr::member(panel.snapshot, "references").is_object())) ImGui::TextDisabled("正在扫描引用…");
+    if (!panel.referenceStatus.empty()) ImGui::TextWrapped("%s", panel.referenceStatus.c_str());
+    drawReferences(panel, *row);
 }
 
 } // namespace
 
 void requestDxFontCatalog(Application& app, const WorkspaceState& st, bool colors) {
+    prepareCatalog(app, st, colors);
+}
+
+void requestDxFontSchemePicker(Application& app, const WorkspaceState& st, int component,
+                               const std::string& path, int current) {
+    const auto token = st.editDocument->objectToken(component);
+    if (!token || !prepareCatalog(app, st, false)) return;
     auto& panel = app.dxFontCatalog;
-    if (!panel.task.valid()) {
-        const auto paths = pr::detectProjectPaths(documentContextPath(st));
-        panel = {};
-        panel.showColors = colors;
-        panel.project = paths.projectRoot;
-        panel.resource = paths.productUiRoot;
-        if (!paths.isHd || panel.resource.empty()) panel.status = "未找到当前 DX 工程的制作配置";
-        else startJob(panel);
-    }
-    panel.requested = true;
+    panel.target = Panel::Target{st.editDocument, token, component, path};
+    panel.selected = current;
+    panel.scrollToSelected = true;
 }
 
 void drawDxFontCatalog(Application& app, WorkspaceState& st) {
     auto& panel = app.dxFontCatalog;
     pollJob(app, st, panel);
+    pollReferences(panel);
     if (std::exchange(panel.requested, false)) ImGui::OpenPopup(title);
-    ImGui::SetNextWindowSize(ImVec2(650 * app.theme.scale, 660 * app.theme.scale), ImGuiCond_Appearing);
+    const auto work = ImGui::GetMainViewport()->WorkSize;
+    const float scale = app.theme.scale;
+    ImGui::SetNextWindowSize(ImVec2(std::min(work.x - 20, 990 * scale), std::min(work.y - 20, 680 * scale)),
+        ImGuiCond_Appearing);
     if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_NoSavedSettings)) return;
+
     const bool loading = panel.task.valid();
     ImGui::BeginDisabled(loading || panel.edit != Edit::None);
-    if (ImGui::RadioButton("字体方案", !panel.showColors) && panel.showColors) {
-        panel.showColors = false;
-        panel.selected = -1;
-        panel.search.clear();
-    }
-    ImGui::SameLine();
-    if (ImGui::RadioButton("公共颜色库", panel.showColors) && !panel.showColors) {
-        panel.showColors = true;
-        panel.selected = -1;
-        panel.search.clear();
-    }
-    if (panel.snapshot.is_object()) {
-        auto file = u8path(panel.snapshot.value("source", ""));
-        if (panel.showColors) file = file.parent_path() / "Color.txt";
-        ImGui::TextWrapped("制作配置 %s", file.u8string().c_str());
-        if (panel.edit == Edit::None) drawList(panel, st, app.theme.scale);
+    if (panel.colorSelection) {
+        const auto field = panel.colorSelection->field;
+        ImGui::TextUnformatted(field == Panel::ColorField::Text ? "选择文字颜色" :
+            field == Panel::ColorField::Outline ? "选择字边颜色" : "选择阴影颜色");
+    } else {
+        if (ImGui::RadioButton("字体方案", !panel.showColors) && panel.showColors) changePage(panel, false);
+        ImGui::SameLine();
+        if (ImGui::RadioButton("颜色管理", panel.showColors) && !panel.showColors) changePage(panel, true);
     }
     ImGui::EndDisabled();
 
-    const auto* row = selectedRow(panel);
+    const auto available = ImGui::GetContentRegionAvail();
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    const float statusHeight = ImGui::GetTextLineHeightWithSpacing() * 2;
+    const float buttonsHeight = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
+    const float bodyHeight = std::max(1.f, available.y - buttonsHeight - statusHeight);
+    const float leftWidth = std::floor((available.x - gap) * 0.39f);
+    std::optional<ListChoice> listChoice;
     ImGui::BeginDisabled(loading);
-    if (panel.edit != Edit::None) drawEdit(app, panel, st, row);
-    else if (panel.snapshot.is_object()) {
-        if (ImGui::Button("新增")) beginEdit(panel, Edit::Add, row);
-        recordUiControl(st, "dx-font-add");
-        ImGui::BeginDisabled(!row);
-        ImGui::SameLine();
-        if (ImGui::Button("复制")) beginEdit(panel, Edit::Copy, row);
-        recordUiControl(st, "dx-font-copy");
-        ImGui::SameLine();
-        if (ImGui::Button("编辑")) beginEdit(panel, Edit::Update, row);
-        recordUiControl(st, "dx-font-edit");
-        ImGui::SameLine();
-        if (ImGui::Button("删除")) beginEdit(panel, Edit::Remove, row);
-        recordUiControl(st, "dx-font-remove");
-        ImGui::EndDisabled();
-        if (row) drawReferences(panel, *row);
+    if (ImGui::BeginChild("##font-catalog-choices", ImVec2(leftWidth, bodyHeight), ImGuiChildFlags_Borders)) {
+        if (panel.snapshot.is_object()) listChoice = drawList(panel, st);
     }
-    if (!panel.showColors && panel.edit != Edit::Remove) {
-        if (panel.edit != Edit::None) drawSchemeSample(app, st, panel, panel.draft);
-        else if (row) drawSchemeSample(app, st, panel, *row);
+    ImGui::EndChild();
+    ImGui::EndDisabled();
+    bool closing = false;
+    if (listChoice) {
+        if (panel.edit != Edit::None) {
+            if (panel.selected != listChoice->id || listChoice->activate)
+                requestLeaveEdit(panel, Panel::LeaveEdit::SelectRow, listChoice->id);
+        } else {
+            panel.selected = listChoice->id;
+            panel.status.clear();
+            if (listChoice->activate && (panel.colorSelection || (!panel.showColors && panel.target)))
+                closing = applySelection(app, st, panel);
+        }
     }
-    if (panel.edit == Edit::None && !panel.resource.empty()) {
-        if (ImGui::Button("重新载入")) startJob(panel);
-        recordUiControl(st, "dx-font-reload");
-        ImGui::SameLine();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(loading);
+    if (ImGui::BeginChild("##font-catalog-details", ImVec2(0, bodyHeight), ImGuiChildFlags_Borders)) {
+        drawDetails(app, st, panel);
     }
-    if (ImGui::Button("关闭")) ImGui::CloseCurrentPopup();
+    ImGui::EndChild();
+    if (panel.manageColorField != Panel::ColorField::None) enterColorSelection(panel);
+
+    if (ImGui::Button("重新载入")) requestLeaveEdit(panel, Panel::LeaveEdit::Reload);
+    recordUiControl(st, "dx-font-reload");
+    ImGui::SameLine();
+    if (ImGui::Button(panel.colorSelection ? "返回字体方案" : "关闭")) {
+        closing |= requestLeaveEdit(panel, panel.colorSelection ? Panel::LeaveEdit::ReturnToScheme : Panel::LeaveEdit::Close);
+    }
     recordUiControl(st, "dx-font-close");
+    const bool selectColor = panel.colorSelection.has_value();
+    if (panel.edit != Edit::None) drawEditActions(app, panel, st, selectedRow(panel));
+    else if (selectColor || (!panel.showColors && panel.target)) {
+        const auto* selected = selectedRow(panel);
+        const bool canApply = selected && (selectColor
+            ? !isShadowedColor(panel, *selected) : validTarget(app, st, *panel.target));
+        const char* action = selectColor ? "使用此颜色" : "应用到当前控件";
+        alignFooterRight(footerButtonWidth(action));
+        ImGui::BeginDisabled(!canApply);
+        if (ImGui::Button(action)) closing |= applySelection(app, st, panel);
+        recordUiControl(st, selectColor ? "dx-font-use-color" : "dx-font-apply");
+        ImGui::EndDisabled();
+    }
     ImGui::EndDisabled();
     if (!panel.status.empty()) ImGui::TextWrapped("%s", panel.status.c_str());
+    else if (panel.target && !validTarget(app, st, *panel.target)) ImGui::TextDisabled("原控件已失效");
+    closing |= drawDiscardPrompt(panel);
+    if (closing) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
 

@@ -14,6 +14,7 @@
 #include <deque>
 #include <limits>
 #include <mutex>
+#include <string_view>
 #include <thread>
 
 namespace pr { class AssetIndex; struct DxTextCatalog; }
@@ -83,6 +84,16 @@ struct AssetCatalog {
     std::string error;
 };
 
+class DxFontSchemeFilter {
+public:
+    explicit DxFontSchemeFilter(std::string_view query);
+    int score(int id, std::string_view name) const;
+
+private:
+    std::u32string query_;
+    std::vector<std::u32string> words_;
+};
+
 class Inspector {
 public:
     struct PreviewInfo {
@@ -111,6 +122,8 @@ public:
     std::function<int(int)> dxTogglePreviewOption;
     std::function<void(int, int)> setDxTogglePreviewOption;
     std::function<void(int)> openDxStringPicker;
+    std::function<void(int, const std::string&, int)> openDxFontSchemePicker;
+    std::function<bool()> dxFontInputImeBlocked;
     // 仅请求宿主定位，不改变 Inspector 当前节点或引用值。
     std::function<void(EditDocument&, int, uint64_t)> revealNodeReference;
     void restoreNodeReferenceFocus() { restoreReferenceFocus_ = !referenceFocusKey_.empty(); }
@@ -126,6 +139,9 @@ public:
     // Call before ImGui::NewFrame(), which processes default window scrolling.
     void prepareWheel(bool enabled);
     bool commitAll(EditDocument& document);
+    std::string validateDxFontScheme(EditDocument& document, int component, const std::string& path, int schemeId);
+    bool applyDxFontScheme(EditDocument& document, int component, const std::string& path, int schemeId);
+    void invalidateDxFontSchemeChoices() { nextSchemeCheck_ = 0; schemeChoices_.clear(); }
     void externalReloaded();
     bool flush(EditDocument& document);
     void reset();
@@ -224,6 +240,7 @@ private:
         std::string elementType;
         bool textFontPreset = false;
         bool luaArrayMember = false;
+        bool dxFontScheme = false;
     };
     std::string validateStateFont(EditDocument&, const Action&);
     std::string syncSpriteSize(EditDocument&, const Action&);
@@ -333,10 +350,19 @@ private:
     ordered_json labelFontChoices_, labelColorChoices_;
     std::set<int> validLabelSchemes_;
     std::string labelSchemeError_;
+    struct FontSchemeQuery {
+        ImGuiID input = 0;
+        int component = -1;
+        std::string text;
+        int highlighted = 0;
+        bool refocus = false;
+    } fontSchemeQuery_;
     void refreshDxLabelSchemes();
     bool dxLabelFontLocked(int labelId);
     bool dxLabelManualFontLocked(int id, const std::string& path);
     void drawDxLabelScheme(int id, int depth, Property field);
+    void drawDxFontSchemeInput(int id, const std::string& path, const Property& field, const ordered_json& value);
+    void queueDxFontScheme(int id, const std::string& path, int schemeId);
     bool dxButtonGroup(int id, const Property& property);
     void drawDxHoverAnimation(int id, int depth, const std::vector<Property>& fields);
     void drawDxTogglePreview(int id);
