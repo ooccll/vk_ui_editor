@@ -94,6 +94,54 @@ def test_usage(exe):
     assert {key for key in filtered["controls"] if key.startswith(PREFIX + "used:")} == {toggle}
 
 
+def test_inspector_binding(exe):
+    field = "3:/key"
+    scroll = [act(3, "scroll", y=1500)]
+    actions = scroll + ui.copy_text(8, field) + ui.text_edit(20, field, "Keep") + [act(29, "save")]
+    edited, _, after = run(exe, "dx_strings_inspector_edit", actions)
+    saved = json.loads(after)
+    assert edited["propertyLabels"][field + ":label"] == "字符串ID"
+    assert edited["clipboard"] == SHARED
+    assert not edited["dirty"] and not edited["error"]
+    assert saved[3] == {**fixture()[3], "key": "Keep"}
+
+    actions = scroll + hover_click(8, field + ":choose") + [act(12, "wait", ms=100)]
+    actions += ui.text_edit(16, PREFIX + "search-id", "Shared", enter=False)
+    actions += [act(23, "layout-checkpoint")]
+    actions += ui.text_edit(26, PREFIX + "search-content", "切换提示", enter=False)
+    actions += [act(33, "layout-checkpoint")]
+    actions += ui.text_edit(36, PREFIX + "search-id", "Toggle", enter=False)
+    actions += hover_click(44, PREFIX + "row:" + TOGGLE) + hover_click(50, PREFIX + "bind")
+    actions += [act(57, "save")]
+    bound, _, after = run(exe, "dx_strings_inspector_pick_other_table", actions, data=saved)
+    matches = [{key for key in event["controls"] if key.startswith(PREFIX + "row:Scheme/Case/")}
+               for event in bound["events"] if event["op"] == "layout-checkpoint"]
+    assert matches == [{f"{PREFIX}row:{PRIMARY}:{SHARED}"}, set()]
+    saved = json.loads(after)
+    assert not bound["dirty"] and not bound["error"]
+    assert saved[3] == {**fixture()[3], "tablePath": TIPS, "key": TOGGLE}
+    assert saved[2] == fixture()[2] and saved[6] == fixture()[6]
+
+    actions = scroll + hover_click(8, field + ":clear") + [act(16, "save")]
+    cleared, _, after = run(exe, "dx_strings_inspector_clear", actions, data=saved)
+    saved = json.loads(after)
+    assert not cleared["dirty"] and not cleared["error"]
+    assert saved[3] == {**fixture()[3], "tablePath": "", "key": ""}
+
+    actions = scroll + ui.text_edit(8, field, "UnknownStringId")
+    invalid, before, after = run(exe, "dx_strings_inspector_unknown_id", actions, data=saved)
+    assert invalid["error"] and not invalid["dirty"] and before == after
+    assert invalid["document"] == saved
+
+    row = f"{PREFIX}row:{TIPS}:{TOGGLE}"
+    actions += hover_click(18, field + ":choose") + [act(23, "wait", ms=100)]
+    actions += hover_click(28, row)
+    actions += [act(31, "click", target=row), act(32, "release", target=field), act(37, "save")]
+    rebound, _, after = run(exe, "dx_strings_inspector_double_click", actions, data=saved)
+    assert not rebound["dirty"] and not rebound["error"]
+    assert json.loads(after)[3] == {**fixture()[3], "tablePath": TIPS, "key": TOGGLE}
+
+
 def maintenance(table):
     return open_panel() + hover_click(16, PREFIX + "maintain") + pick_table(22, table)
 
@@ -133,7 +181,8 @@ def test_crud(exe, primary, tips):
     assert_no_prefab_edit(unicode_edit, before, after)
     assert tips.read_bytes() == BOM + (HEADER + "\n").encode() + encoded_row(TOGGLE, tip_replacement, "utf-8", "\n")
 
-    actions = open_panel() + pick_table(18, PRIMARY) + hover_click(30, PREFIX + "row:" + ADDED)
+    actions = open_panel() + pick_table(18, PRIMARY) + [act(27, "wait", ms=100)]
+    actions += hover_click(30, PREFIX + "row:" + ADDED)
     actions += hover_click(38, PREFIX + "bind") + [act(46, "save")]
     bound, _, after = run(exe, "dx_strings_bind_new_entry", actions)
     saved = json.loads(after)
@@ -201,6 +250,7 @@ def test_locale(exe, primary, product):
     assert translation.read_bytes() == (HEADER + "\n").encode() + encoded_row(SHARED, replacement, "utf-8", "\n")
     actions = open_panel() + pick_table(18, PRIMARY)
     actions += hover_click(30, PREFIX + "locale") + hover_click(36, PREFIX + "locale:en_US")
+    actions += [act(40, "wait", ms=100)]
     browse, _, _ = run(exe, "dx_strings_locale_fallback", actions)
     assert PREFIX + "row:Keep" in browse["controls"] and PREFIX + "row:" + SHARED in browse["controls"]
     maintain, _, _ = run(exe, "dx_strings_locale_source_only", actions + hover_click(43, PREFIX + "maintain"))
@@ -222,7 +272,7 @@ def test_vk(exe):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
-    parser.add_argument("--stage", choices=("usage", "crud", "references", "locale", "vk"))
+    parser.add_argument("--stage", choices=("usage", "inspector", "crud", "references", "locale", "vk"))
     args = parser.parse_args()
     with TemporaryDirectory(prefix="dx-localization-") as directory:
         root = Path(directory)
@@ -231,6 +281,8 @@ def main():
         exe = args.exe.resolve()
         if args.stage in (None, "usage"):
             test_usage(exe)
+        if args.stage in (None, "inspector"):
+            test_inspector_binding(exe)
         if args.stage in (None, "crud"):
             test_crud(exe, primary, tips)
         if args.stage in (None, "references"):

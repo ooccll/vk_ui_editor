@@ -12,6 +12,7 @@ namespace {
 using Panel = DxLocalizationPanel;
 constexpr char panelTitle[] = "DX 多语言字符串表";
 constexpr char editTitle[] = "维护词条";
+constexpr int browsePageSize = 100;
 
 std::string lower(std::string value) {
     for (auto& c : value) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
@@ -24,15 +25,6 @@ bool matches(const std::string& value, const std::string& query) {
 
 void syncEntries(Panel& panel) {
     panel.entries = panel.source ? std::shared_ptr<const pr::DxStringTable>{panel.source, &panel.source->table} : nullptr;
-    panel.browseEntries = panel.entries;
-    if (panel.table.empty() || panel.locale.empty() || !panel.status.empty()) return;
-    const auto base = pr::dxStringTableFor(panel.root, panel.table, {}, panel.status);
-    if (!panel.entries) panel.browseEntries = base;
-    else if (base) {
-        auto merged = std::make_shared<pr::DxStringTable>(*base);
-        for (const auto& [key, text] : panel.entries->entries) merged->entries.insert_or_assign(key, text);
-        panel.browseEntries = std::move(merged);
-    }
 }
 
 void loadTable(Panel& panel) {
@@ -43,9 +35,73 @@ void loadTable(Panel& panel) {
     syncEntries(panel);
 }
 
-void openPanel(WorkspaceState& st) {
+Panel::BrowseData loadBrowseTables(const std::filesystem::path& root, const std::vector<std::string>& tables,
+                                  const std::string& locale) {
+    Panel::BrowseData result;
+    for (const auto& name : tables) {
+        std::string error;
+        auto base = pr::dxStringTableFor(root, name, {}, error);
+        if (!error.empty() && result.error.empty()) result.error = name + "：" + error;
+        if (!locale.empty()) {
+            auto translation = pr::dxStringTableFor(root, name, locale, error);
+            if (!error.empty() && result.error.empty()) result.error = name + "：" + error;
+            if (!base) base = std::move(translation);
+            else if (translation) {
+                auto merged = std::make_shared<pr::DxStringTable>(*base);
+                for (const auto& [key, value] : translation->entries) merged->entries.insert_or_assign(key, value);
+                base = std::move(merged);
+            }
+        }
+        if (base) result.tables.push_back({name, std::move(base)});
+    }
+    return result;
+}
+
+void startBrowseLoad(Application& app, Panel& panel) {
+    panel.browseRows.clear();
+    panel.browse = {};
+    panel.selectedRow = -1;
+    panel.browsePage = 0;
+    panel.resetBrowseScroll = true;
+    auto task = std::make_shared<std::packaged_task<Panel::BrowseData()>>(
+        [root = panel.root, tables = panel.tables, locale = panel.locale] { return loadBrowseTables(root, tables, locale); });
+    panel.browseLoad = task->get_future();
+    app.jobs.launch([task] { (*task)(); });
+}
+
+void filterBrowseRows(Panel& panel) {
+    panel.browseRows.clear();
+    panel.selectedRow = -1;
+    panel.browsePage = 0;
+    panel.resetBrowseScroll = true;
+    const auto id = lower(inspector::dxbutton::trim(panel.idFilter));
+    const auto content = lower(inspector::dxbutton::trim(panel.contentFilter));
+    for (const auto& table : panel.browse.tables) {
+        if (!panel.tableFilter.empty() && panel.tableFilter != table.name) continue;
+        for (const auto& entry : table.data->entries) {
+            if (!matches(entry.first, id) || !matches(entry.second, content)) continue;
+            if (panel.selectedTable == table.name && panel.selectedId == entry.first)
+                panel.selectedRow = static_cast<int>(panel.browseRows.size());
+            panel.browseRows.push_back({&table.name, &entry});
+        }
+    }
+    panel.scrollToSelection = panel.selectedRow >= 0;
+    if (panel.scrollToSelection) panel.browsePage = panel.selectedRow / browsePageSize;
+}
+
+void pollBrowseLoad(Panel& panel) {
+    if (!panel.browseLoad.valid() || panel.browseLoad.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    try {
+        panel.browse = panel.browseLoad.get();
+        filterBrowseRows(panel);
+    } catch (const std::exception& error) {
+        panel.browse.error = error.what();
+    }
+}
+
+void openPanel(Application& app, WorkspaceState& st) {
     auto& panel = st.dxLocalization;
-    panel = {};
+    panel.requested = false;
     const auto context = documentContextPath(st);
     const auto paths = pr::detectProjectPaths(context.empty() ? st.prefabRoot : context);
     panel.root = u8path(paths.productUiRoot);
@@ -58,8 +114,9 @@ void openPanel(WorkspaceState& st) {
         panel.locales = pr::dxStringLocales(panel.root, error);
         if (std::find(panel.locales.begin(), panel.locales.end(), st.preview.dxLocale) != panel.locales.end())
             panel.locale = st.preview.dxLocale;
-        panel.table = panel.tables.front();
-        loadTable(panel);
+        panel.table = std::find(panel.tables.begin(), panel.tables.end(), panel.selectedTable) != panel.tables.end()
+            ? panel.selectedTable : panel.tables.front();
+        startBrowseLoad(app, panel);
     }
     ImGui::OpenPopup(panelTitle);
 }
@@ -167,52 +224,151 @@ bool drawProjectReferences(Application& app, WorkspaceState& st) {
     return true;
 }
 
+bool targetComponentValid(const WorkspaceState& st) {
+    const auto& panel = st.dxLocalization;
+    const auto& document = *st.editDocument;
+    return panel.targetToken != 0 && panel.documentIdentity == document.identity() &&
+        document.objectToken(panel.targetComponent) == panel.targetToken;
+}
+
+bool canBindSelected(const WorkspaceState& st) {
+    const auto& panel = st.dxLocalization;
+    const auto& objects = st.editDocument->doc.arr;
+    int node = st.selection.selectedNodeId;
+    if (panel.targetComponent >= 0) {
+        if (!targetComponentValid(st)) return false;
+        if (inspector::objectType(objects[panel.targetComponent]) != inspector::dxbutton::localizationType) return false;
+        node = nodeOfComponent(objects, panel.targetComponent);
+    }
+    return inspector::dxbutton::hasTextComponent(objects, node) &&
+        inspector::dxbutton::component(objects, node, "cc.ClearFlag") < 0;
+}
+
 std::string bindSelected(WorkspaceState& st) {
     auto& document = *st.editDocument;
     if (!st.panels.inspectorUi.commitAll(document)) return st.panels.inspectorUi.error;
-    const int node = st.selection.selectedNodeId;
+    if (!canBindSelected(st)) return "绑定目标已失效，请重新打开字符串表";
     const auto& panel = st.dxLocalization;
+    const auto& row = panel.browseRows[panel.selectedRow];
+    const auto& table = *row.table;
+    const auto& key = row.entry->first;
+    if (panel.targetComponent >= 0) return document.setDxStringBinding(panel.targetComponent, table, key);
+    const int node = st.selection.selectedNodeId;
     const int existing = inspector::dxbutton::component(document.doc.arr, node, inspector::dxbutton::localizationType);
-    if (existing >= 0) return document.setDxStringBinding(existing, panel.table, panel.selected);
+    if (existing >= 0) return document.setDxStringBinding(existing, table, key);
     return document.applyAtomic([&](inspector::EditDocument& staged) -> std::string {
         int component = -1;
         if (auto error = staged.addComponent(node, inspector::dxbutton::localizationType, &component); !error.empty()) return error;
-        if (auto error = staged.set(component, "/tablePath", panel.table); !error.empty()) return error;
-        return staged.set(component, "/key", panel.selected);
+        if (auto error = staged.set(component, "/tablePath", table); !error.empty()) return error;
+        return staged.set(component, "/key", key);
     });
 }
 
-void drawFilters(WorkspaceState& st, float scale) {
+bool drawTableFilter(WorkspaceState& st, std::string& selected, bool allowAll) {
     auto& panel = st.dxLocalization;
-    if (panel.page != Panel::Page::Used) {
-        ImGui::SetNextItemWidth(235 * scale);
-        if (ImGui::BeginCombo("##string-table", panel.table.empty() ? "字符串表" : panel.table.c_str())) {
-            for (const auto& table : panel.tables) {
-                if (ImGui::Selectable(table.c_str(), table == panel.table) && panel.table != table) {
-                    panel.table = table;
-                    loadTable(panel);
-                }
-                recordUiControl(st, "dx-strings-table:" + table);
+    bool changed = false;
+    const char* empty = allowAll ? "全部字符串表" : "字符串表";
+    if (ImGui::BeginCombo("##string-table", selected.empty() ? empty : selected.c_str())) {
+        const auto option = [&](const std::string& name, const char* label, const std::string& id) {
+            if (ImGui::Selectable(label, selected == name) && selected != name) {
+                selected = name;
+                changed = true;
             }
-            ImGui::EndCombo();
+            recordUiControl(st, "dx-strings-table:" + id);
+        };
+        if (allowAll) option({}, empty, "all");
+        for (const auto& name : panel.tables) option(name, name.c_str(), name);
+        ImGui::EndCombo();
+    }
+    recordUiControl(st, "dx-strings-table");
+    return changed;
+}
+
+bool drawLocale(WorkspaceState& st) {
+    auto& panel = st.dxLocalization;
+    bool changed = false;
+    if (ImGui::BeginCombo("##string-locale", panel.locale.empty() ? "基础语言" : panel.locale.c_str())) {
+        const auto option = [&](const std::string& locale, const char* label) {
+            if (ImGui::Selectable(label, locale == panel.locale) && panel.locale != locale) {
+                panel.locale = locale;
+                changed = true;
+            }
+            recordUiControl(st, "dx-strings-locale:" + locale);
+        };
+        option({}, "基础语言");
+        for (const auto& locale : panel.locales) option(locale, locale.c_str());
+        ImGui::EndCombo();
+    }
+    recordUiControl(st, "dx-strings-locale");
+    return changed;
+}
+
+void drawBrowseFilters(Application& app, WorkspaceState& st) {
+    auto& panel = st.dxLocalization;
+    const bool showLocale = !panel.locales.empty();
+    if (!ImGui::BeginTable("##browse-filters", showLocale ? 4 : 3,
+                           ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoPadOuterX)) return;
+    ImGui::TableSetupColumn("字符串表", ImGuiTableColumnFlags_WidthStretch, 1.3f);
+    ImGui::TableSetupColumn("词条 ID", ImGuiTableColumnFlags_WidthStretch, 1);
+    ImGui::TableSetupColumn("内容", ImGuiTableColumnFlags_WidthStretch, 1);
+    if (showLocale) ImGui::TableSetupColumn("预览语言", ImGuiTableColumnFlags_WidthStretch, 0.7f);
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+    ImGui::TextUnformatted("字符串表");
+    ImGui::SetNextItemWidth(-1);
+    const bool tableChanged = drawTableFilter(st, panel.tableFilter, true);
+    ImGui::TableNextColumn();
+    ImGui::TextUnformatted("词条 ID");
+    ImGui::SetNextItemWidth(-1);
+    const bool idChanged = ImGui::InputTextWithHint("##id-filter", "按 ID 筛选", panel.idFilter, sizeof(panel.idFilter));
+    recordUiControl(st, "dx-strings-search-id");
+    recordUiControl(st, "dx-strings-search");
+    ImGui::TableNextColumn();
+    ImGui::TextUnformatted("内容");
+    ImGui::SetNextItemWidth(-1);
+    const bool contentChanged = ImGui::InputTextWithHint("##content-filter", "按内容筛选",
+                                                        panel.contentFilter, sizeof(panel.contentFilter));
+    recordUiControl(st, "dx-strings-search-content");
+    bool localeChanged = false;
+    if (showLocale) {
+        ImGui::TableNextColumn();
+        ImGui::TextUnformatted("预览语言");
+        ImGui::SetNextItemWidth(-1);
+        localeChanged = drawLocale(st);
+    }
+    ImGui::EndTable();
+    if (tableChanged || idChanged || contentChanged) {
+        panel.selectedTable.clear();
+        panel.selectedId.clear();
+        panel.status.clear();
+        filterBrowseRows(panel);
+    }
+    if (localeChanged) {
+        panel.status.clear();
+        startBrowseLoad(app, panel);
+    }
+}
+
+void drawFilters(Application& app, WorkspaceState& st) {
+    auto& panel = st.dxLocalization;
+    if (panel.page == Panel::Page::Browse) {
+        drawBrowseFilters(app, st);
+        return;
+    }
+    if (panel.page == Panel::Page::Maintain) {
+        ImGui::SetNextItemWidth(235 * app.theme.scale);
+        if (drawTableFilter(st, panel.table, false)) {
+            panel.tableFilter = panel.table;
+            filterBrowseRows(panel);
+            loadTable(panel);
         }
-        recordUiControl(st, "dx-strings-table");
         ImGui::SameLine();
         if (!panel.locales.empty()) {
-            ImGui::SetNextItemWidth(115 * scale);
-            if (ImGui::BeginCombo("##string-locale", panel.locale.empty() ? "基础语言" : panel.locale.c_str())) {
-                const auto draw = [&](const std::string& locale, const char* label) {
-                    if (ImGui::Selectable(label, locale == panel.locale) && panel.locale != locale) {
-                        panel.locale = locale;
-                        loadTable(panel);
-                    }
-                    recordUiControl(st, "dx-strings-locale:" + locale);
-                };
-                draw({}, "基础语言");
-                for (const auto& locale : panel.locales) draw(locale, locale.c_str());
-                ImGui::EndCombo();
+            ImGui::SetNextItemWidth(115 * app.theme.scale);
+            if (drawLocale(st)) {
+                loadTable(panel);
+                startBrowseLoad(app, panel);
             }
-            recordUiControl(st, "dx-strings-locale");
             ImGui::SameLine();
         }
     }
@@ -220,6 +376,87 @@ void drawFilters(WorkspaceState& st, float scale) {
     ImGui::InputTextWithHint("##string-search", panel.page == Panel::Page::Used ? "搜索表名或 ID" : "搜索 ID 或内容",
                              panel.search, sizeof(panel.search));
     recordUiControl(st, "dx-strings-search");
+}
+
+void drawBrowsePager(WorkspaceState& st) {
+    auto& panel = st.dxLocalization;
+    const int count = static_cast<int>(panel.browseRows.size());
+    const int pages = std::max(1, (count + browsePageSize - 1) / browsePageSize);
+    if (panel.browseLoad.valid()) ImGui::TextDisabled("正在读取字符串表…");
+    else ImGui::Text("共 %d 条  ·  每页 %d 条", count, browsePageSize);
+    ImGui::SameLine();
+    const auto pageButton = [&](const char* label, const char* control, int page) {
+        ImGui::BeginDisabled(page < 0 || page >= pages);
+        if (ImGui::Button(label)) {
+            panel.browsePage = page;
+            panel.selectedRow = -1;
+            panel.selectedTable.clear();
+            panel.selectedId.clear();
+            panel.scrollToSelection = false;
+            panel.resetBrowseScroll = true;
+        }
+        recordUiControl(st, control);
+        ImGui::EndDisabled();
+    };
+    pageButton("上一页", "dx-strings-previous", panel.browsePage - 1);
+    ImGui::SameLine();
+    ImGui::Text("%d / %d", panel.browsePage + 1, pages);
+    ImGui::SameLine();
+    pageButton("下一页", "dx-strings-next", panel.browsePage + 1);
+}
+
+bool drawBrowseRows(WorkspaceState& st, float height) {
+    auto& panel = st.dxLocalization;
+    if (!ImGui::BeginTable("##browse-rows", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV |
+                          ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp,
+                          ImVec2(0, height))) return false;
+    ImGui::TableSetupScrollFreeze(0, 1);
+    ImGui::TableSetupColumn("字符串表", ImGuiTableColumnFlags_WidthStretch, 1.3f);
+    ImGui::TableSetupColumn("词条 ID", ImGuiTableColumnFlags_WidthStretch, 1);
+    ImGui::TableSetupColumn("内容", ImGuiTableColumnFlags_WidthStretch, 2.2f);
+    ImGui::TableHeadersRow();
+    if (panel.resetBrowseScroll) {
+        ImGui::SetScrollY(0);
+        panel.resetBrowseScroll = false;
+    }
+    bool confirm = false;
+    const int first = panel.browsePage * browsePageSize;
+    ImGuiListClipper clipper;
+    clipper.Begin(std::min(browsePageSize, static_cast<int>(panel.browseRows.size()) - first));
+    if (panel.scrollToSelection) clipper.IncludeItemByIndex(panel.selectedRow - first);
+    while (clipper.Step()) for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+        const int index = first + i;
+        const auto& row = panel.browseRows[index];
+        const auto& [key, content] = *row.entry;
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        ImGui::PushID(index);
+        const auto filename = row.table->c_str() + pr::kDxStringTablePrefix.size();
+        if (ImGui::Selectable(filename, panel.selectedRow == index, ImGuiSelectableFlags_SpanAllColumns |
+                    ImGuiSelectableFlags_AllowDoubleClick | ImGuiSelectableFlags_NoAutoClosePopups)) {
+            panel.selectedRow = index;
+            panel.selectedTable = *row.table;
+            panel.selectedId = key;
+            panel.status.clear();
+            confirm = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+        }
+        if (ImGui::IsItemVisible()) {
+            recordUiControl(st, "dx-strings-row:" + key);
+            recordUiControl(st, "dx-strings-row:" + *row.table + ":" + key);
+        }
+        if (panel.scrollToSelection && panel.selectedRow == index) {
+            ImGui::SetScrollHereY(0.5f);
+            panel.scrollToSelection = false;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s", row.table->c_str(), content.c_str());
+        ImGui::TableSetColumnIndex(1);
+        ImGui::TextUnformatted(key.c_str());
+        ImGui::TableSetColumnIndex(2);
+        ImGui::TextUnformatted(content.data(), content.data() + std::min(content.size(), content.find('\n')));
+        ImGui::PopID();
+    }
+    ImGui::EndTable();
+    return confirm;
 }
 
 void drawRows(WorkspaceState& st, const Usage& used, float height) {
@@ -244,7 +481,7 @@ void drawRows(WorkspaceState& st, const Usage& used, float height) {
             ImGui::TableSetColumnIndex(2); ImGui::Text("%zu", count);
             recordUiControl(st, "dx-strings-used:" + table + ":" + key + ":" + std::to_string(count));
         }
-    } else if (const auto& entries = panel.page == Panel::Page::Browse ? panel.browseEntries : panel.entries) {
+    } else if (const auto& entries = panel.entries) {
         using Entry = decltype(pr::DxStringTable::entries)::value_type;
         std::vector<const Entry*> rows;
         for (const auto& entry : entries->entries)
@@ -326,6 +563,7 @@ void drawEdit(Application& app, WorkspaceState& st, const Usage& used) {
         if (auto updated = pr::editDxStringTableSource(*panel.source, edit, oldKey, key, value, panel.status)) {
             panel.source = std::move(updated);
             syncEntries(panel);
+            startBrowseLoad(app, panel);
             panel.edit = Panel::Edit::None;
             panel.selected = key;
             panel.status = deleting ? "已删除词条" : "已保存词条";
@@ -347,37 +585,62 @@ void drawEdit(Application& app, WorkspaceState& st, const Usage& used) {
 
 } // namespace
 
-void requestDxLocalization(WorkspaceState& st) { st.dxLocalization.requested = true; }
+void requestDxLocalization(WorkspaceState& st, int component) {
+    auto& panel = st.dxLocalization;
+    panel = {};
+    panel.requested = true;
+    panel.targetComponent = component;
+    if (component < 0 || !st.editDocument->validObject(component)) return;
+    panel.documentIdentity = st.editDocument->identity();
+    panel.targetToken = st.editDocument->objectToken(component);
+    const auto& object = st.editDocument->doc.arr[component];
+    panel.selectedTable = pr::strOr(pr::member(object, "tablePath"), "");
+    panel.selectedId = pr::strOr(pr::member(object, "key"), "");
+}
 
 void drawDxLocalization(Application& app, WorkspaceState& st) {
     auto& panel = st.dxLocalization;
-    if (panel.requested) openPanel(st);
+    if (panel.requested) openPanel(app, st);
     const float scale = app.theme.scale;
     const auto work = ImGui::GetMainViewport()->WorkSize;
-    ImGui::SetNextWindowSize(ImVec2(std::min(work.x - 20, 820 * scale), std::min(work.y - 20, 560 * scale)), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(ImVec2(std::min(work.x - 20, 1040 * scale), std::min(work.y - 20, 680 * scale)), ImGuiCond_Appearing);
     if (!ImGui::BeginPopupModal(panelTitle, nullptr, ImGuiWindowFlags_NoSavedSettings)) return;
+    pollBrowseLoad(panel);
     const auto pageButton = [&](Panel::Page page, const char* label, const char* id) {
-        if (ImGui::RadioButton(label, panel.page == page)) panel.page = page;
+        if (ImGui::RadioButton(label, panel.page == page) && panel.page != page) {
+            panel.page = page;
+            panel.status.clear();
+            if (page == Panel::Page::Maintain) {
+                if (!panel.tableFilter.empty()) panel.table = panel.tableFilter;
+                loadTable(panel);
+            }
+        }
         recordUiControl(st, id);
     };
     pageButton(Panel::Page::Browse, "字符串词条", "dx-strings-browse"); ImGui::SameLine();
     pageButton(Panel::Page::Used, "本预制用表", "dx-strings-used"); ImGui::SameLine();
     pageButton(Panel::Page::Maintain, "维护词条", "dx-strings-maintain");
 
-    drawFilters(st, scale);
+    drawFilters(app, st);
     const auto used = panel.page == Panel::Page::Used || panel.edit != Panel::Edit::None ? currentUsage(st) : Usage{};
-    drawRows(st, used, std::max(40 * scale, ImGui::GetContentRegionAvail().y - 65 * scale));
+    const auto rowsHeight = [&] { return std::max(40 * scale, ImGui::GetContentRegionAvail().y - 65 * scale); };
     if (panel.page == Panel::Page::Browse) {
-        ImGui::BeginDisabled(!panel.browseEntries || !panel.browseEntries->entries.count(panel.selected) || aiDocumentBusy(app, st) ||
-            !inspector::dxbutton::hasTextComponent(st.editDocument->doc.arr, st.selection.selectedNodeId));
-        if (ImGui::Button("绑定到节点")) {
+        drawBrowsePager(st);
+        const bool doubleClick = drawBrowseRows(st, rowsHeight());
+        const bool canBind = panel.selectedRow >= 0 && canBindSelected(st) && !aiDocumentBusy(app, st);
+        ImGui::BeginDisabled(!canBind);
+        const bool bind = ImGui::Button("绑定到节点");
+        recordUiControl(st, "dx-strings-bind");
+        ImGui::EndDisabled();
+        if (canBind && (bind || doubleClick)) {
             panel.status = bindSelected(st);
             if (panel.status.empty()) { st.preview.previewInvalidated = true; ImGui::CloseCurrentPopup(); }
         }
-        recordUiControl(st, "dx-strings-bind");
-        ImGui::EndDisabled();
         ImGui::SameLine();
-    } else if (panel.page == Panel::Page::Maintain) {
+    } else {
+        drawRows(st, used, rowsHeight());
+    }
+    if (panel.page == Panel::Page::Maintain) {
         const bool editable = panel.source && panel.source->editable;
         ImGui::BeginDisabled(!editable);
         if (ImGui::Button("新增")) beginEdit(panel, Panel::Edit::Add);
@@ -389,14 +652,22 @@ void drawDxLocalization(Application& app, WorkspaceState& st) {
         recordUiControl(st, "dx-strings-delete");
         ImGui::EndDisabled(); ImGui::EndDisabled();
         ImGui::SameLine();
-        if (ImGui::Button("刷新")) loadTable(panel);
+        if (ImGui::Button("刷新")) {
+            loadTable(panel);
+            startBrowseLoad(app, panel);
+        }
         recordUiControl(st, "dx-strings-refresh"); ImGui::SameLine();
         if (!editable && panel.status.empty())
             panel.status = panel.source ? panel.source->readOnlyReason : "当前语言没有可维护的源字符串表";
     }
     if (ImGui::Button("关闭")) ImGui::CloseCurrentPopup();
     recordUiControl(st, "dx-strings-close");
-    if (panel.edit == Panel::Edit::None && !panel.status.empty()) ImGui::TextWrapped("%s", panel.status.c_str());
+    if (panel.edit == Panel::Edit::None) {
+        const auto& status = panel.page == Panel::Page::Browse && panel.status.empty() ? panel.browse.error : panel.status;
+        if (!status.empty()) ImGui::TextWrapped("%s", status.c_str());
+        else if (panel.page == Panel::Page::Browse && panel.targetComponent >= 0 && !targetComponentValid(st))
+            ImGui::TextDisabled("绑定目标已失效，请重新打开字符串表");
+    }
     drawEdit(app, st, used);
     ImGui::EndPopup();
 }

@@ -325,6 +325,9 @@ void drawInspectorContents(Application& app, WorkspaceState& st) {
         reveal.document = st.editDocument;
         reveal.node = node; reveal.token = token; reveal.requested = true;
     };
+    st.panels.inspectorUi.openDxStringPicker = [&st](int component) {
+        requestDxLocalization(st, component);
+    };
     ImGui::BeginDisabled(bool(st.canvas.moveDrag) || aiDocumentBusy(app, st));
     st.panels.inspectorUi.draw(*st.editDocument, st.selection.selectedNodeId, documentContextPath(st), app.theme.scale,
         app.session.componentClipboard, st.preview.visualProbeIndex, selectedNodeIds(st, st.selection.selectedNodeId));

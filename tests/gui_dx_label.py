@@ -217,8 +217,9 @@ def test_localization(exe, creator_project):
     unbound = report["document"]
     key = f"{binding}:/key"
     pick = [act(3, "scroll", y=1500)] + hover_click(8, key + ":choose")
-    pick += hover_click(16, key + ":entry:Register")
-    pick += [capture(23, "base_locale"), act(27, "undo"), act(30, "tree-checkpoint"), act(34, "redo"), act(39, "save")]
+    pick += [act(13, "wait", ms=100)] + hover_click(18, "dx-strings-row:Register")
+    pick += hover_click(24, "dx-strings-bind")
+    pick += [capture(30, "base_locale"), act(34, "undo"), act(37, "tree-checkpoint"), act(41, "redo"), act(46, "save")]
     report, _, saved_bytes = run(exe, "localization_bind", pick, data=unbound)
     saved = json.loads(saved_bytes)
     assert saved[LABEL] == original[LABEL]

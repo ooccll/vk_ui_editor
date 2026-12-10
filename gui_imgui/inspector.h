@@ -110,6 +110,7 @@ public:
     std::function<ordered_json(int)> effectiveContentSize;
     std::function<int(int)> dxTogglePreviewOption;
     std::function<void(int, int)> setDxTogglePreviewOption;
+    std::function<void(int)> openDxStringPicker;
     // 仅请求宿主定位，不改变 Inspector 当前节点或引用值。
     std::function<void(EditDocument&, int, uint64_t)> revealNodeReference;
     void restoreNodeReferenceFocus() { restoreReferenceFocus_ = !referenceFocusKey_.empty(); }
@@ -202,6 +203,7 @@ private:
         std::string buffer;
         ordered_json original;
         ordered_json storedOriginal;
+        std::optional<ordered_json> dxStringTable;
         bool conflicted = false;
         bool externalConflict = false;
         int id = -1;
@@ -357,7 +359,9 @@ private:
     } polygon_;
     void drawPolygonField(int id, const Property& property);
     void polygonEditor();
-    void drawDxStringBinding(int id, bool localization);
+    void drawDxLocalizationBinding(int id);
+    void drawDxStringBinding(int id);
+    void drawDxStringPreview(const std::string& control, const std::string& table, const std::string& key);
     void drawDxTargetLabel(int id, int depth, const Property& property, bool toggle);
     ordered_json groups_;
     int drawnNode_ = -1;
@@ -425,6 +429,7 @@ private:
                     const ordered_json& value, const char* label = "##value", const std::string& controlKey = "");
     void drawScalarInput(Draft& draft, const Property& property, const char* label, bool showError, bool liveText = false);
     bool commitDraft(Draft& draft);
+    std::string setDxLocalizationId(int id, const std::string& previousTable, const std::string& key);
     void adjustWithWheel(Draft& draft, const Property& property);
     double numericWheelTicks(bool inPicker = false, bool slider = false);
     void queue(int id, const std::string& path, const ordered_json& value, bool luaArrayMember = false);

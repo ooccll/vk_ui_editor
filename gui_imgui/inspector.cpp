@@ -1301,6 +1301,26 @@ void Inspector::itemTooltip(const std::string& text, float scale) {
 void Inspector::finishTextEdit() {
     liveTextDraft_ = nullptr; liveTextSession_ = 0; liveTextInput_ = 0; liveTextFrame_ = -1;
 }
+std::string Inspector::setDxLocalizationId(int id, const std::string& previousTable, const std::string& key) {
+    if (key.empty()) return document_->setDxStringBinding(id, "", "");
+    const auto hasKey = [&](const std::string& table) {
+        std::string readError;
+        const auto entries = pr::dxStringTableFor(dxResources_, table, {}, readError);
+        return entries && entries->entries.count(key);
+    };
+    const bool hasPreviousTable = pr::isDxStringTable(previousTable);
+    if (hasPreviousTable && hasKey(previousTable)) return document_->setDxStringBinding(id, previousTable, key);
+
+    std::string table, listError;
+    for (const auto& candidate : pr::dxStringTables(dxResources_, listError)) {
+        if (candidate == previousTable || !hasKey(candidate)) continue;
+        if (!table.empty()) return "多个字符串表包含此 ID，请点击「选择」指定词条";
+        table = candidate;
+    }
+    if (table.empty() && hasPreviousTable) table = previousTable;
+    if (table.empty()) return listError.empty() ? "未找到此字符串 ID，请点击「选择」查找词条" : listError;
+    return document_->setDxStringBinding(id, table, key);
+}
 bool Inspector::commitDraft(Draft& d) {
     if (!d.touched) return true;
     if (dxLabelManualFontLocked(d.id, d.path)) {
@@ -1322,12 +1342,29 @@ bool Inspector::commitDraft(Draft& d) {
     std::string cap = d.widgetOffset;
     if (!cap.empty()) cap[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(cap[0])));
     if (!document_->validObject(d.id) || document_->value(d.id, d.path) != d.storedOriginal ||
+        (d.dxStringTable && document_->value(d.id, "/tablePath") != *d.dxStringTable) ||
         (!cap.empty() && propertyValue(document_->doc.arr[d.id], propertyFor(document_->doc.arr[d.id], "isAbsolute" + cap)) != d.originalAbsolute)) {
         d.conflicted = true;
         d.error = "此属性已在其他分页修改，请恢复当前值后重新输入";
         return false;
     }
     const std::string text(d.buffer.c_str());
+    if (d.dxStringTable) {
+        const auto key = dxbutton::trim(text);
+        if (key != d.original)
+            d.error = setDxLocalizationId(d.id, pr::strOr(*d.dxStringTable, ""), key);
+        else d.error.clear();
+        if (!d.error.empty()) return false;
+        if (key != text) {
+            d.buffer = key;
+            d.buffer.resize(d.buffer.size() + 128, '\0');
+        }
+        d.original = key;
+        d.storedOriginal = document_->value(d.id, d.path);
+        d.dxStringTable = document_->value(d.id, "/tablePath");
+        d.touched = d.conflicted = false;
+        return true;
+    }
     if (!d.widgetOffset.empty()) {
         d.error = document_->setWidgetOffset(d.id, d.widgetOffset, text);
         if (!d.error.empty()) return false;
@@ -3248,15 +3285,91 @@ bool Inspector::dxButtonGroup(int id, const Property& p) {
 
 #include "inspector_button_polygon.inl"
 
-void Inspector::drawDxStringBinding(int id, bool localization) {
+void Inspector::drawDxStringPreview(const std::string& control, const std::string& table, const std::string& key) {
+    if (table.empty() || key.empty()) return;
+    std::string readError;
+    const auto resolved = pr::resolveDxString(dxResources_, table, key, {}, readError);
+    const auto content = resolved.value_or(readError.empty() ? "未找到词条" : readError);
+    ImGui::TextDisabled("%s", table.c_str());
+    ImGui::TextWrapped("%s", content.c_str());
+    propertyLabels[control + ":content"] = content;
+}
+
+void Inspector::drawDxLocalizationBinding(int id) {
+    const auto& objects = document_->doc.arr;
+    const auto storedTable = document_->value(id, "/tablePath");
+    const auto storedKey = document_->value(id, "/key");
+    const auto table = pr::strOr(storedTable, "");
+    const auto key = pr::strOr(storedKey, "");
+    const auto control = fieldId(id, "/key");
+    const int node = nodeOfComponent(objects, id);
+    const bool canBind = dxbutton::hasTextComponent(objects, node) &&
+        dxbutton::component(objects, node, "cc.ClearFlag") < 0;
+    auto& draft = drafts_[control];
+    if (draft.id != id || (!draft.touched && (draft.storedOriginal != storedKey ||
+        !draft.dxStringTable || *draft.dxStringTable != storedTable))) {
+        draft = {};
+        draft.id = id;
+        draft.path = "/key";
+        draft.original = key;
+        draft.storedOriginal = storedKey;
+        draft.dxStringTable = storedTable;
+        draft.buffer = key;
+        draft.buffer.resize(key.size() + 128, '\0');
+    }
+
+    ImGui::PushID(control.c_str());
+    ImGui::TableNextRow();
+    ImGui::TableSetColumnIndex(0);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextWrapped("字符串ID");
+    record(control + ":label");
+    propertyLabels[control + ":label"] = "字符串ID";
+    ImGui::TableSetColumnIndex(1);
+    const auto& style = ImGui::GetStyle();
+    const float buttonsWidth = ImGui::CalcTextSize("选择").x + ImGui::CalcTextSize("清除").x +
+        4 * style.FramePadding.x + 2 * style.ItemSpacing.x;
+    ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - buttonsWidth));
+    if (canBind) drawScalarInput(draft, Property{}, "##id", false);
+    else ImGui::InputText("##id", draft.buffer.data(), draft.buffer.size(), ImGuiInputTextFlags_ReadOnly);
+    record(control);
+    if (draft.conflicted && ImGui::BeginPopupContextItem("##string-id-conflict")) {
+        if (ImGui::MenuItem("恢复当前值")) {
+            draft = {};
+            error.clear();
+        }
+        record("draft-restore:" + control);
+        ImGui::EndPopup();
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!canBind || !openDxStringPicker);
+    const bool choose = ImGui::Button("选择");
+    record(control + ":choose");
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(table.empty() && key.empty() && !draft.touched);
+    const bool clear = ImGui::Button("清除");
+    record(control + ":clear");
+    ImGui::EndDisabled();
+    if (choose || clear) {
+        drafts_.erase(control);
+        error.clear();
+        if (choose) openDxStringPicker(id);
+        else queue(id, "@dxStringBinding", ordered_json::array({"", ""}));
+    } else if (!draft.error.empty()) {
+        ImGui::TextWrapped("%s", draft.error.c_str());
+    }
+    if (!canBind) ImGui::TextWrapped("需要同节点的 Label 或 RichText，且未添加 ClearFlag。");
+    drawDxStringPreview(control, table, key);
+    ImGui::PopID();
+}
+
+void Inspector::drawDxStringBinding(int id) {
     const auto& objects = document_->doc.arr;
     const auto& component = objects[id];
-    const auto table = pr::strOr(pr::member(component, localization ? "tablePath" : "buttonTipsTable"), "");
-    const auto key = pr::strOr(pr::member(component, localization ? "key" : "buttonTipsKey"), "");
-    const auto control = fieldId(id, localization ? "/key" : "/buttonTipsKey");
-    const int nodeId = nodeOfComponent(objects, id);
-    const bool canBind = !localization || (dxbutton::hasTextComponent(objects, nodeId) &&
-        dxbutton::component(objects, nodeId, "cc.ClearFlag") < 0);
+    const auto table = pr::strOr(pr::member(component, "buttonTipsTable"), "");
+    const auto key = pr::strOr(pr::member(component, "buttonTipsKey"), "");
+    const auto control = fieldId(id, "/buttonTipsKey");
     const auto update = [&](const std::string& selectedTable, const std::string& selectedKey) {
         queue(id, "@dxStringBinding", ordered_json::array({selectedTable, selectedKey}));
     };
@@ -3267,7 +3380,6 @@ void Inspector::drawDxStringBinding(int id, bool localization) {
     ImGui::TextUnformatted("多语言");
     record(control + ":label");
     ImGui::TableSetColumnIndex(1);
-    ImGui::BeginDisabled(!canBind);
     const auto caption = key.empty() ? std::string("选择词条") : key;
     const float clearWidth = (table.empty() && key.empty()) ? 0.0f :
         ImGui::CalcTextSize("清除").x + ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetStyle().ItemSpacing.x;
@@ -3275,7 +3387,6 @@ void Inspector::drawDxStringBinding(int id, bool localization) {
         ImGui::GetStyle().FramePadding.x * 2 - clearWidth) + "###choose";
     const bool choose = ImGui::Button(buttonLabel.c_str());
     record(control + ":choose");
-    ImGui::EndDisabled();
     if (choose) {
         stringPickerSearch_[0] = 0;
         stringPickerTables_ = pr::dxStringTables(dxResources_, stringPickerError_);
@@ -3287,20 +3398,9 @@ void Inspector::drawDxStringBinding(int id, bool localization) {
         if (ImGui::SmallButton("清除")) update("", "");
         record(control + ":clear");
     }
-    if (!canBind) {
-        ImGui::TextWrapped("%s", "需要同节点的 Label 或 RichText，且未添加 ClearFlag。");
-    }
-    if (!table.empty() && !key.empty()) {
-        std::string readError;
-        const auto resolved = pr::resolveDxString(dxResources_, table, key, {}, readError);
-        const auto content = resolved.value_or(readError.empty() ? "未找到词条" : readError);
-        ImGui::TextDisabled("%s", table.c_str());
-        ImGui::TextWrapped("%s", content.c_str());
-        propertyLabels[control + ":content"] = content;
-    }
+    drawDxStringPreview(control, table, key);
     ImGui::SetNextWindowSize(ImVec2(530 * scale_, 390 * scale_), ImGuiCond_Appearing);
     if (ImGui::BeginPopup("词条选择")) {
-        if (!canBind) ImGui::CloseCurrentPopup();
         if (!stringPickerError_.empty()) ImGui::TextWrapped("%s", stringPickerError_.c_str());
         ImGui::SetNextItemWidth(-1);
         if (ImGui::BeginCombo("##table", pendingStringTable_.c_str())) {
@@ -3333,7 +3433,7 @@ void Inspector::drawDxStringBinding(int id, bool localization) {
                 while (clipper.Step()) for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
                     const auto& [entry, content] = *matches[i];
                     ImGui::PushID(entry.c_str());
-                    if (ImGui::Selectable("##entry", entry == key && pendingStringTable_ == table) && canBind) {
+                    if (ImGui::Selectable("##entry", entry == key && pendingStringTable_ == table)) {
                         update(pendingStringTable_, entry);
                         ImGui::CloseCurrentPopup();
                     }
@@ -3509,7 +3609,7 @@ void Inspector::drawProperties(int id, int depth) {
     const auto& o = document_->doc.arr[id];
     const auto type = objectType(o);
     if (type == dxbutton::localizationType) {
-        if (isDx_) drawDxStringBinding(id, true);
+        if (isDx_) drawDxLocalizationBinding(id);
         return;
     }
     const bool dxToggle = isDx_ && type == "cc.Toggle";
@@ -3578,7 +3678,7 @@ void Inspector::drawProperties(int id, int depth) {
             if (dxButton && p.name == "buttonHitPolygonEnabled") { drawPolygonField(id,p); continue; }
             if (p.name == "buttonTipsEnabled") {
                 if (dxButtonGroup(id,p) && propertyValue(o,p) == true) {
-                    drawDxStringBinding(id, false);
+                    drawDxStringBinding(id);
                     for (const auto& child : fields) {
                         if (child.name.rfind("buttonTips",0) != 0 || child.name == p.name ||
                             child.name == "buttonTipsTable" || child.name == "buttonTipsKey") continue;
