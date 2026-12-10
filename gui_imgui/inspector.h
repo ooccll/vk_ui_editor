@@ -123,6 +123,7 @@ public:
     std::function<void(int, int)> setDxTogglePreviewOption;
     std::function<void(int)> openDxStringPicker;
     std::function<void(int, const std::string&, int)> openDxFontSchemePicker;
+    std::function<void(int, const std::string&, const std::string&)> openDxNamedColorPicker;
     std::function<bool()> dxFontInputImeBlocked;
     // 仅请求宿主定位，不改变 Inspector 当前节点或引用值。
     std::function<void(EditDocument&, int, uint64_t)> revealNodeReference;
@@ -141,6 +142,7 @@ public:
     bool commitAll(EditDocument& document);
     std::string validateDxFontScheme(EditDocument& document, int component, const std::string& path, int schemeId);
     bool applyDxFontScheme(EditDocument& document, int component, const std::string& path, int schemeId);
+    bool applyDxNamedColor(EditDocument& document, int component, const std::string& path, const std::string& name);
     void invalidateDxFontSchemeChoices() { nextSchemeCheck_ = 0; schemeChoices_.clear(); }
     void externalReloaded();
     bool flush(EditDocument& document);
@@ -347,7 +349,7 @@ private:
     std::string schemeError_;
     double nextSchemeCheck_ = 0;
     std::shared_ptr<const pr::DxTextCatalog> labelSchemeCatalog_;
-    ordered_json labelFontChoices_, labelColorChoices_;
+    ordered_json labelFontChoices_;
     std::set<int> validLabelSchemes_;
     std::string labelSchemeError_;
     struct FontSchemeQuery {
@@ -362,6 +364,7 @@ private:
     bool dxLabelManualFontLocked(int id, const std::string& path);
     void drawDxLabelScheme(int id, int depth, Property field);
     void drawDxFontSchemeInput(int id, const std::string& path, const Property& field, const ordered_json& value);
+    void drawDxNamedColorInput(int id, const std::string& path, const ordered_json& value);
     void queueDxFontScheme(int id, const std::string& path, int schemeId);
     bool dxButtonGroup(int id, const Property& property);
     void drawDxHoverAnimation(int id, int depth, const std::vector<Property>& fields);

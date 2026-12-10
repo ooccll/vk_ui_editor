@@ -119,6 +119,62 @@ def test_picker(exe, root, fixture):
     assert [file.read_bytes() for file in configs] == original
 
 
+def test_color_reload(exe, root, fixture):
+    color_table = root / "JX3Native/ui/Scheme/Elem/Color.txt"
+    original = color_table.read_bytes()
+    header, *rows = original.decode("utf-8").splitlines()
+    blue_index = next(index for index, row in enumerate(rows) if row.startswith("blue\t"))
+    reordered = "\n".join((header, rows.pop(blue_index), *rows, ""))
+    data = deepcopy(fixture)
+    data[label.EXT]["fontSchemeColorName"] = "gold"
+    second = len(data)
+    data[1]["_children"] = [ui.ref(second)]
+    data.extend([ui.node("Other caption", parent=1, components=(second + 1, second + 2)),
+                 ui.label(second, "Other caption"), {**data[label.EXT], "node": ui.ref(second)}])
+    actions = [act(3, "scroll", y=1500)] + hover_click(8, label.COLOR_SCHEME + ":choose")
+    actions += [act(13, "wait", ms=950)] + hover_click(23, "dx-font-color-row:blue")
+    actions += [act(28, "layout-checkpoint"), act(30, "external-write-text", path=str(color_table), text=reordered)]
+    actions += hover_click(36, "dx-font-reload") + [act(41, "wait", ms=950), act(46, "layout-checkpoint")]
+    actions += [act(49, "inspect", id=second)] + hover_click(53, "dx-font-use-color") + [act(60, "save")]
+    try:
+        report, _, after = label.run(exe, "dx_color_reload_by_name", actions, data=data)
+        before_reload, after_reload = [event["controls"] for event in report["events"] if event["op"] == "layout-checkpoint"]
+        assert "dx-font-selected-color:blue" in before_reload and "dx-font-selected-color:blue" in after_reload
+        assert before_reload["dx-font-color-row:blue"] == before_reload[f"dx-font-row:{blue_index}"]
+        assert after_reload["dx-font-color-row:blue"] == after_reload["dx-font-row:0"]
+        data[label.EXT]["fontSchemeColorName"] = "blue"
+        assert report["document"] == json.loads(after) == data and not report["dirty"] and not report["error"]
+        assert color_table.read_text(encoding="utf-8") == reordered
+    finally:
+        color_table.write_bytes(original)
+
+
+def test_color_copy(exe, root, fixture):
+    color_table = root / "JX3Native/ui/Scheme/Elem/Color.txt"
+    original = color_table.read_bytes()
+    data = deepcopy(fixture)
+    data[label.EXT]["fontSchemeColorName"] = "gold"
+    actions = [act(3, "scroll", y=1500)] + hover_click(8, label.COLOR_SCHEME + ":choose")
+    actions += [act(13, "wait", ms=950)] + hover_click(23, "dx-font-copy")
+    actions += ui.text_edit(30, "dx-font-hex", "#AA33DZ", enter=False)
+    actions += hover_click(40, "dx-font-save") + [act(46, "layout-checkpoint")]
+    actions += ui.text_edit(50, "dx-font-hex", "#AA33DD", enter=False)
+    actions += hover_click(60, "dx-font-save") + [act(67, "wait", ms=950), act(73, "tree-checkpoint")]
+    actions += hover_click(78, "dx-font-use-color") + [act(85, "save")]
+    try:
+        report, _, after = label.run(exe, "dx_color_copy_and_apply", actions, data=data)
+        invalid_hex = next(event for event in report["events"] if event["op"] == "layout-checkpoint")
+        assert "dx-font-cancel" in invalid_hex["controls"]
+        saved_color = next(event for event in report["events"] if event["op"] == "tree-checkpoint")
+        assert saved_color["document"] == data and not saved_color["dirty"]
+        rows = color_table.read_text(encoding="utf-8").splitlines()
+        assert "gold\t255\t255\t0" in rows and "gold 副本\t170\t51\t221" in rows
+        data[label.EXT]["fontSchemeColorName"] = "gold 副本"
+        assert report["document"] == json.loads(after) == data and not report["dirty"] and not report["error"]
+    finally:
+        color_table.write_bytes(original)
+
+
 def test_close_and_footer(exe, root, fixture):
     config = root / "JX3Native/ui/Scheme/Elem/Font.ini"
     original = config.read_bytes()
@@ -150,7 +206,7 @@ def test_close_and_footer(exe, root, fixture):
     check_footer(opened, "dx-font-title-close", ("dx-font-reload", "dx-font-close", "dx-font-apply"))
     check_footer(guarded, "dx-font-discard-title-close", ("dx-font-continue-edit", "dx-font-discard-edit"))
     check_footer(kept, "dx-font-title-close", ("dx-font-reload", "dx-font-close", "dx-font-cancel", "dx-font-save"))
-    check_footer(colors, "dx-font-title-close", ("dx-font-reload", "dx-font-close", "dx-font-use-color"))
+    check_footer(colors, "dx-font-title-close", ("dx-font-reload", "dx-font-close", "dx-font-remove", "dx-font-use-color"))
     assert "dx-font-discard-title-close" not in kept and "dx-font-save" in returned
     assert "dx-font-discard-edit" in prompted
     assert all("dx-font-title-close" not in state for state in (discarded, closed))
@@ -208,13 +264,13 @@ def test_scheme_samples(exe, root, fixture):
     choices = actions + hover_click(42, "dx-font-edit") + hover_click(50, "dx-font-resource")
     choices += ui.text_edit(57, "dx-font-resource-search", "Caption.ttf", enter=False)
     choices += hover_click(66, "dx-font-resource-option:0") + hover_click(75, "dx-font-text-color")
-    choices += ui.text_edit(82, "dx-font-text-color-search", "#ffff00", enter=False)
-    choices += hover_click(91, "dx-font-text-color-option:gold")
+    choices += ui.text_edit(82, "dx-font-search", "#ffff00", enter=False)
+    choices += hover_click(91, "dx-font-color-row:gold") + hover_click(97, "dx-font-use-color")
     gold, state = sample("dx_scheme_sample_named_color", choices)
     assert state["ready"] and colored_box(gold, 0, 1)
     managed = edits + hover_click(63, "dx-font-text-color-manage")
     managed += ui.text_edit(71, "dx-font-search", "#ffff00", enter=False)
-    managed += hover_click(81, "dx-font-row:3") + hover_click(89, "dx-font-use-color")
+    managed += hover_click(81, "dx-font-color-row:gold") + hover_click(89, "dx-font-use-color")
     returned, state = sample("dx_scheme_sample_color_manager", managed)
     returned_box = colored_box(returned, 0, 1)
     assert state["ready"] and returned_box and (returned_box[2] - returned_box[0]) > 1.4 * (normal[2] - normal[0])
@@ -247,6 +303,8 @@ def main():
         fixture[label.EXT]["fontSchemeId"] = 7
         test_scaled_previews(args.exe.resolve(), root, fixture)
         test_picker(args.exe.resolve(), root, fixture)
+        test_color_reload(args.exe.resolve(), root, fixture)
+        test_color_copy(args.exe.resolve(), root, fixture)
         test_close_and_footer(args.exe.resolve(), root, fixture)
         test_maintenance(args.exe.resolve(), root, fixture)
         test_scheme_samples(args.exe.resolve(), root, fixture)

@@ -1589,6 +1589,33 @@ bool Inspector::applyDxFontScheme(EditDocument& document, int component, const s
     queueDxFontScheme(component, path, schemeId);
     return flush(document);
 }
+bool Inspector::applyDxNamedColor(EditDocument& document, int component, const std::string& path, const std::string& name) {
+    const auto& objects = document.doc.arr;
+    if (!document.isDxProject() || !document.validObject(component) || objectType(objects[component]) != "cc.LabelExt" ||
+        dxbutton::component(objects, nodeOfComponent(objects, component), "cc.Label") < 0) {
+        error = "颜色方案的原组件已失效";
+        return false;
+    }
+    const auto property = document.describeProperty(component, "fontSchemeColorName");
+    if (property.key.empty() || property.readOnly || path != "/" + token(storageKey(objects[component], property))) {
+        error = "颜色方案的属性已失效";
+        return false;
+    }
+    error.clear();
+    std::string colorName;
+    if (!name.empty()) {
+        const auto catalog = pr::dxTextCatalogFor(dxResources_, error, true);
+        if (!catalog) return false;
+        const auto* color = catalog->findColor(name);
+        if (!color) {
+            error = "颜色方案已不存在，请重新载入后选择";
+            return false;
+        }
+        colorName = color->name;
+    }
+    queue(component, path, colorName);
+    return flush(document);
+}
 std::string Inspector::syncSpriteSize(EditDocument& document, const Action& a) {
     if (document.validObject(a.id) && objectType(document.doc.arr[a.id]) == "cc.Sprite" &&
              (a.path == "/_spriteFrame" || a.path == "/_sizeMode")) {
@@ -2633,6 +2660,8 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
     ImGui::BeginDisabled(p.readOnly && !nodeReference && !spriteFrameReference);
     if (isDx_ && dxFontSchemeProperty(document_->doc.arr, id, p.name)) {
         drawDxFontSchemeInput(id, path, p, v);
+    } else if (isDx_ && ownerType == "cc.LabelExt" && p.name == "fontSchemeColorName") {
+        drawDxNamedColorInput(id, path, v);
     } else if (isDx_ && ownerType == dxcomponent::loadPrefab && p.name == "prefabPath") {
         drawScalar(id, path, p, v.is_string() ? v : ordered_json(""), "##value", controlKey);
     } else if (spriteFrameReference) {
@@ -3582,7 +3611,6 @@ void Inspector::refreshDxLabelSchemes() {
     auto catalog = pr::dxTextCatalogFor(dxResources_, error);
     if (catalog == labelSchemeCatalog_ && error == labelSchemeError_ && labelFontChoices_.is_object()) return;
     labelFontChoices_ = {{"None", -1}};
-    labelColorChoices_ = {{"None", ""}};
     validLabelSchemes_.clear();
     labelSchemeError_ = std::move(error);
     labelSchemeCatalog_ = std::move(catalog);
@@ -3593,10 +3621,6 @@ void Inspector::refreshDxLabelSchemes() {
         validLabelSchemes_.insert(id);
         const auto caption = std::to_string(id) + (scheme.name.empty() ? "" : " " + scheme.name);
         labelFontChoices_[caption] = id;
-    }
-    for (const auto& entry : labelSchemeCatalog_->colors) {
-        const auto& name = entry.second.name;
-        labelColorChoices_[name == "None" ? "None (颜色)" : name] = name;
     }
 }
 
@@ -3788,19 +3812,72 @@ void Inspector::drawDxFontSchemeInput(int id, const std::string& path, const Pro
         query.refocus = true;
 }
 
+void Inspector::drawDxNamedColorInput(int id, const std::string& path, const ordered_json& value) {
+    const bool chinese = language_ == InspectorLanguage::Chinese;
+    const char* chooseLabel = chinese ? "选择" : "Select";
+    const char* clearLabel = chinese ? "清空" : "Clear";
+    const auto current = pr::strOr(value, "");
+    const bool unset = value.is_null() || value == "";
+    const auto* color = labelSchemeCatalog_ ? labelSchemeCatalog_->findColor(current) : nullptr;
+    const auto name = color ? color->name : (value.is_string() ? current : value.dump());
+    const auto caption = unset ? std::string(chinese ? "未设置" : "Not set") :
+        name + (color ? "" : chinese ? "（颜色不可用）" : " (Unavailable)");
+    const auto key = fieldId(id, path);
+    propertyLabels[key + ":value"] = unset ? "" : name;
+
+    const auto& style = ImGui::GetStyle();
+    const float buttonSpace = ImGui::CalcTextSize(chooseLabel).x + ImGui::CalcTextSize(clearLabel).x +
+        4 * style.FramePadding.x + 2 * style.ItemSpacing.x;
+    const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x - buttonSpace);
+    ImGui::BeginDisabled(!openDxNamedColorPicker);
+    const bool openCurrent = ImGui::Button("##current-color", ImVec2(width, 0));
+    record(key + ":current");
+    const auto min = ImGui::GetItemRectMin();
+    const auto max = ImGui::GetItemRectMax();
+    auto* draw = ImGui::GetWindowDrawList();
+    ImVec2 textPos(min.x + style.FramePadding.x, min.y + (max.y - min.y - ImGui::GetTextLineHeight()) * 0.5f);
+    if (color) {
+        const float side = ImGui::GetTextLineHeight() * 0.75f;
+        const ImVec2 start(textPos.x, min.y + (max.y - min.y - side) * 0.5f);
+        const ImVec2 end(start.x + side, start.y + side);
+        draw->PushClipRect(min, max, true);
+        draw->AddRectFilled(start, end, ImGui::GetColorU32(IM_COL32(color->rgb[0], color->rgb[1], color->rgb[2], 255)));
+        draw->AddRect(start, end, ImGui::GetColorU32(ImGuiCol_Border));
+        draw->PopClipRect();
+        textPos.x = end.x + style.ItemInnerSpacing.x;
+    }
+    const float textWidth = max.x - style.FramePadding.x - textPos.x;
+    if (textWidth > 0.0f)
+        clippedText(draw, textPos, textWidth, caption, ImGui::GetColorU32(unset ? ImGuiCol_TextDisabled : ImGuiCol_Text));
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) &&
+        ((!unset && !color) || ImGui::CalcTextSize(caption.c_str()).x > textWidth))
+        ImGui::SetTooltip("%s", caption.c_str());
+
+    ImGui::SameLine();
+    const bool choose = ImGui::Button(chooseLabel);
+    record(key);
+    record(key + ":choose");
+    ImGui::EndDisabled();
+    if (openCurrent || choose) openDxNamedColorPicker(id, path, current);
+
+    ImGui::SameLine();
+    ImGui::BeginDisabled(unset);
+    if (ImGui::Button(clearLabel)) {
+        queue(id, path, "");
+        error.clear();
+    }
+    record(key + ":clear");
+    ImGui::EndDisabled();
+}
+
 void Inspector::drawDxLabelScheme(int id, int depth, Property field) {
     const auto& objects = document_->doc.arr;
     if (dxbutton::component(objects, nodeOfComponent(objects, id), "cc.Label") < 0) return;
     refreshDxLabelSchemes();
     const auto& object = objects[id];
-    field.enums = field.name == "fontSchemeId" ? labelFontChoices_ : labelColorChoices_;
+    if (field.name == "fontSchemeId") field.enums = labelFontChoices_;
     if (!labelSchemeError_.empty()) field.tooltip += "\n" + labelSchemeError_;
-    auto value = propertyValue(object, field);
-    if (field.name == "fontSchemeColorName" && labelSchemeCatalog_ && value.is_string()) {
-        if (const auto* color = labelSchemeCatalog_->findColor(value.get_ref<const std::string&>()))
-            value = color->name;
-    }
-    drawValue(id, "/" + token(storageKey(object, field)), field, value, depth);
+    drawValue(id, "/" + token(storageKey(object, field)), field, propertyValue(object, field), depth);
 }
 
 void Inspector::drawDxTargetLabel(int id, int depth, const Property& p, bool toggle) {

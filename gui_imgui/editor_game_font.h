@@ -26,10 +26,12 @@ struct DxFontCatalogPanel {
         bool focusSearch = false, hexValid = true;
     };
     struct Target {
+        enum class Kind { FontScheme, NamedColor };
         std::weak_ptr<inspector::EditDocument> document;
         uint64_t token;
         int component;
         std::string path;
+        Kind kind;
     };
     struct ColorSelection {
         ColorField field;
@@ -51,8 +53,7 @@ struct DxFontCatalogPanel {
     std::optional<Target> target;
     std::optional<ColorSelection> colorSelection;
     std::vector<int> recentFontResources;
-    std::vector<std::string> recentColors;
-    std::string project, resource, status, search;
+    std::string project, resource, status, search, initialColor;
     ordered_json snapshot, draft, originalDraft;
     std::future<ordered_json> task;
     std::future<ordered_json> referenceTask;
@@ -76,5 +77,7 @@ void drawGameFontMenu(Application& app, WorkspaceState& st);
 void requestDxFontCatalog(Application& app, const WorkspaceState& st, bool colors);
 void requestDxFontSchemePicker(Application& app, const WorkspaceState& st, int component,
                                const std::string& path, int current);
+void requestDxNamedColorPicker(Application& app, const WorkspaceState& st, int component,
+                               const std::string& path, const std::string& current);
 void drawDxFontCatalog(Application& app, WorkspaceState& st);
 }

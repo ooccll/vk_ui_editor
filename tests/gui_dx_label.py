@@ -162,9 +162,11 @@ def test_schemes(exe, creator_project):
     actions = [act(3, "scroll", y=1500)] + ui.text_edit(8, FONT_SCHEME, "7 标", enter=False)
     actions += hover_click(18, FONT_SCHEME + ":choice:7")
     actions += [capture(22, "scheme"), act(24, "layout-checkpoint")]
-    actions += hover_click(30, COLOR_SCHEME) + hover_click(37, COLOR_SCHEME + ":option:gold")
-    actions += [capture(43, "named"), act(47, "undo"), act(50, "tree-checkpoint"),
-                act(53, "redo"), act(56, "save")]
+    actions += hover_click(30, COLOR_SCHEME) + [act(36, "wait", ms=950)]
+    actions += ui.text_edit(42, "dx-font-search", "#FFFF00", enter=False)
+    actions += hover_click(51, "dx-font-color-row:gold") + hover_click(57, "dx-font-use-color")
+    actions += [capture(64, "named"), act(68, "undo"), act(71, "tree-checkpoint"),
+                act(74, "redo"), act(77, "save")]
     result, _, saved_bytes = run(exe, "appearance_choose", actions, data=original)
     saved = json.loads(saved_bytes)
     assert saved[LABEL] == original[LABEL]
@@ -201,6 +203,46 @@ def test_schemes(exe, creator_project):
         assert scheme["schemeId"] == 7 and scheme["colorOverride"] == {"r": 255, "g": 255, "b": 0, "a": 255}, scheme
         assert export_binary(saved, "fontName") == "Fonts/Caption.ttf"
         assert export_binary(saved, "fontSize") == 48
+
+
+def test_color_picker(exe):
+    data = fixture()
+    data[EXT].update(fontSchemeId=7, fontSchemeColorName="gold")
+    color_table = ui.OUT / "JX3Native/ui/Scheme/Elem/Color.txt"
+    original_table = color_table.read_bytes()
+
+    actions = [act(3, "scroll", y=1500)] + hover_click(8, COLOR_SCHEME + ":choose")
+    actions += [act(13, "wait", ms=950), act(17, "layout-checkpoint")]
+    actions += ui.text_edit(22, "dx-font-search", "0, 0, 255", enter=False)
+    actions += hover_click(31, "dx-font-color-row:blue")
+    actions += [act(35, "layout-checkpoint"), act(36, "tree-checkpoint")]
+    actions += hover_click(41, "dx-font-title-close") + [act(45, "tree-checkpoint")]
+    actions += hover_click(49, COLOR_SCHEME + ":choose") + [act(54, "wait", ms=950)]
+    actions += ui.text_edit(58, "dx-font-search", "blue", enter=False)
+    actions += hover_click(67, "dx-font-color-row:blue")
+    actions += [act(70, "click", target="dx-font-color-row:blue"), act(71, "pointer", x=-1, y=-1, down=False)]
+    actions += [act(76, "layout-checkpoint"), act(77, "tree-checkpoint"), act(80, "save")]
+    report, _, after = run(exe, "appearance_color_picker", actions, data=data)
+
+    opened, browsed, closed = [event["controls"] for event in report["events"] if event["op"] == "layout-checkpoint"]
+    assert "dx-font-selected-color:gold" in opened
+    assert "dx-font-selected-color:blue" in browsed and "dx-font-color-row:gold" not in browsed
+    assert "dx-font-title-close" not in closed
+    pending, cancelled, applied = [event for event in report["events"] if event["op"] == "tree-checkpoint"]
+    assert all(event["document"] == data and not event["dirty"] for event in (pending, cancelled))
+    expected = json.loads(after)
+    assert applied["document"] == expected and applied["dirty"]
+    assert expected[EXT] == {**data[EXT], "fontSchemeColorName": "blue"}
+    assert expected[:EXT] == data[:EXT] and not report["error"]
+    assert color_table.read_bytes() == original_table
+
+    clear = [act(3, "scroll", y=1500)] + hover_click(8, COLOR_SCHEME + ":clear")
+    result, _, cleared_bytes = run(
+        exe, "appearance_clear_color", clear + [capture(18, "scheme_color_fallback"), act(22, "save")], data=expected
+    )
+    assert json.loads(cleared_bytes)[EXT] == {**data[EXT], "fontSchemeColorName": ""}
+    assert result["propertyLabels"][COLOR_SCHEME + ":value"] == ""
+    assert count_color("scheme_color_fallback", red=True) > 0
 
 
 def test_scheme_input(exe):
@@ -436,6 +478,7 @@ def main():
             test_creation(exe, args.creator_project)
         if args.stage in (None, "appearance"):
             test_schemes(exe, args.creator_project)
+            test_color_picker(exe)
             test_scheme_input(exe)
         if args.stage in (None, "localization"):
             test_localization(exe, args.creator_project)
