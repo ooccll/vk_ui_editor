@@ -12,8 +12,10 @@ from gui_list_view import hover_click
 
 PRIMARY = "Scheme/Case/string_ui.txt"
 TIPS = "Scheme/Case/string_tips.txt"
+EXTRA = "Scheme/Case/string_zz_extra.txt"
 SHARED = "SharedText"
 TOGGLE = "ToggleTip"
+EXTRA_ID = "ExtraCaption"
 ADDED = "AddedCaption"
 ORIGINAL = "旧版正文"
 UPDATED = "替换后的正文"
@@ -71,8 +73,13 @@ def open_panel():
     return hover_click(4, "menu-tools") + hover_click(10, ENTRY)
 
 
-def pick_table(start, table):
-    return hover_click(start, PREFIX + "table") + hover_click(start + 6, PREFIX + "table:" + table)
+def close_table_filter(frame):
+    return [act(frame, "key", key="escape", down=True), act(frame + 1, "key", key="escape", down=False)]
+
+
+def pick_table(start, table, browse=False):
+    actions = hover_click(start, PREFIX + "table") + hover_click(start + 6, PREFIX + "table:" + table)
+    return actions + close_table_filter(start + 8) if browse else actions
 
 
 def assert_no_prefab_edit(report, before, after, data=None):
@@ -84,7 +91,7 @@ def test_usage(exe):
     actions = open_panel() + hover_click(16, PREFIX + "used")
     report, before, after = run(exe, "dx_strings_used", actions)
     assert_no_prefab_edit(report, before, after)
-    shared = f"{PREFIX}used:{PRIMARY}:{SHARED}:3"
+    shared = f"{PREFIX}used:{PRIMARY}:{SHARED}:4"
     toggle = f"{PREFIX}used:{TIPS}:{TOGGLE}:1"
     assert {key for key in report["controls"] if key.startswith(PREFIX + "used:")} == {shared, toggle}
 
@@ -92,6 +99,51 @@ def test_usage(exe):
     filtered, before, after = run(exe, "dx_strings_used_key_filter", actions)
     assert_no_prefab_edit(filtered, before, after)
     assert {key for key in filtered["controls"] if key.startswith(PREFIX + "used:")} == {toggle}
+
+
+def test_table_filter(exe, product):
+    (product / EXTRA).write_text(HEADER + "\n" + f"{EXTRA_ID}\t0\t扩展词条\n", encoding="utf-8")
+    primary_row = f"{PREFIX}row:{PRIMARY}:{SHARED}"
+    keep_row = f"{PREFIX}row:{PRIMARY}:Keep"
+    tips_row = f"{PREFIX}row:{TIPS}:{TOGGLE}"
+    extra_row = f"{PREFIX}row:{EXTRA}:{EXTRA_ID}"
+    actions = open_panel() + [act(14, "wait", ms=100), act(17, "layout-checkpoint")]
+    actions += hover_click(21, PREFIX + "table")
+    actions += ui.text_edit(27, PREFIX + "table-search", "STRING_UI", enter=False)
+    actions += [act(34, "layout-checkpoint")]
+    actions += hover_click(38, PREFIX + "table:" + PRIMARY)
+    actions += [act(43, "layout-checkpoint")]
+    actions += ui.text_edit(47, PREFIX + "table-search", "string_", enter=False)
+    actions += hover_click(57, PREFIX + "table:" + TIPS)
+    actions += [act(62, "layout-checkpoint")]
+    actions += hover_click(66, PREFIX + "table:all") + close_table_filter(70)
+    report, before, after = run(exe, "dx_strings_table_filter", actions)
+    assert_no_prefab_edit(report, before, after)
+    checkpoints = [event["controls"] for event in report["events"] if event["op"] == "layout-checkpoint"]
+    def rows(controls):
+        return {key for key in controls if key.startswith(PREFIX + "row:Scheme/Case/")}
+
+    assert rows(checkpoints[0]) == {primary_row, keep_row, tips_row, extra_row}
+    search_results = {key for key in checkpoints[1] if key.startswith(PREFIX + "table:Scheme/Case/")}
+    assert search_results == {PREFIX + "table:" + PRIMARY}
+    assert rows(checkpoints[2]) == {primary_row, keep_row}
+    assert rows(checkpoints[3]) == {primary_row, keep_row, tips_row}
+    assert rows(report["controls"]) == {primary_row, keep_row, tips_row, extra_row}
+
+    data = fixture()
+    data[13]["tablePath"] = "Scheme/Case/string_disabled.txt"
+    field = "3:/key"
+    actions = [act(3, "scroll", y=1500)] + hover_click(8, field + ":choose")
+    actions += [act(13, "wait", ms=100), act(17, "layout-checkpoint")]
+    actions += hover_click(21, extra_row) + hover_click(27, PREFIX + "bind")
+    actions += hover_click(34, field + ":choose") + [act(39, "layout-checkpoint")]
+    actions += hover_click(43, PREFIX + "close") + hover_click(49, field + ":clear")
+    actions += hover_click(56, field + ":choose") + [act(61, "layout-checkpoint")]
+    report, _, _ = run(exe, "dx_strings_table_usage_count", actions, data=data)
+    usage_keys = [{key for key in event["controls"] if key.startswith(PREFIX + "usage:")}
+                  for event in report["events"] if event["op"] == "layout-checkpoint"]
+    assert usage_keys == [{PREFIX + "usage:3/5"}, {PREFIX + "usage:4/5"}, {PREFIX + "usage:3/5"}]
+    assert report["document"][3] == {**data[3], "tablePath": "", "key": ""}
 
 
 def test_inspector_binding(exe):
@@ -142,6 +194,20 @@ def test_inspector_binding(exe):
     assert json.loads(after)[3] == {**fixture()[3], "tablePath": TIPS, "key": TOGGLE}
 
 
+def test_refresh(exe, primary):
+    replacement = "ReloadedStringId"
+    actions = open_panel() + [act(14, "wait", ms=100), act(17, "layout-checkpoint")]
+    actions += [act(18, "external-write-text", path=str(primary),
+                    text=f"{HEADER}\n{replacement}\t12\t更新后\n")]
+    actions += hover_click(22, PREFIX + "refresh") + [act(28, "wait", ms=100)]
+    report, before, after = run(exe, "dx_strings_refresh", actions)
+    assert_no_prefab_edit(report, before, after)
+    checkpoint = next(event["controls"] for event in report["events"] if event["op"] == "layout-checkpoint")
+    assert f"{PREFIX}row:{PRIMARY}:{SHARED}" in checkpoint
+    assert f"{PREFIX}row:{PRIMARY}:{SHARED}" not in report["controls"]
+    assert f"{PREFIX}row:{PRIMARY}:{replacement}" in report["controls"]
+
+
 def maintenance(table):
     return open_panel() + hover_click(16, PREFIX + "maintain") + pick_table(22, table)
 
@@ -181,7 +247,7 @@ def test_crud(exe, primary, tips):
     assert_no_prefab_edit(unicode_edit, before, after)
     assert tips.read_bytes() == BOM + (HEADER + "\n").encode() + encoded_row(TOGGLE, tip_replacement, "utf-8", "\n")
 
-    actions = open_panel() + pick_table(18, PRIMARY) + [act(27, "wait", ms=100)]
+    actions = open_panel() + pick_table(18, PRIMARY, browse=True) + [act(28, "wait", ms=100)]
     actions += hover_click(30, PREFIX + "row:" + ADDED)
     actions += hover_click(38, PREFIX + "bind") + [act(46, "save")]
     bound, _, after = run(exe, "dx_strings_bind_new_entry", actions)
@@ -248,7 +314,7 @@ def test_locale(exe, primary, product):
     assert_no_prefab_edit(report, before, after)
     assert primary.read_bytes() == original
     assert translation.read_bytes() == (HEADER + "\n").encode() + encoded_row(SHARED, replacement, "utf-8", "\n")
-    actions = open_panel() + pick_table(18, PRIMARY)
+    actions = open_panel() + pick_table(18, PRIMARY, browse=True)
     actions += hover_click(30, PREFIX + "locale") + hover_click(36, PREFIX + "locale:en_US")
     actions += [act(40, "wait", ms=100)]
     browse, _, _ = run(exe, "dx_strings_locale_fallback", actions)
@@ -272,7 +338,7 @@ def test_vk(exe):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
-    parser.add_argument("--stage", choices=("usage", "inspector", "crud", "references", "locale", "vk"))
+    parser.add_argument("--stage", choices=("usage", "inspector", "crud", "references", "locale", "vk", "table-filter", "refresh"))
     args = parser.parse_args()
     with TemporaryDirectory(prefix="dx-localization-") as directory:
         root = Path(directory)
@@ -289,6 +355,10 @@ def main():
             test_project_references(exe, primary)
         if args.stage in (None, "locale"):
             test_locale(exe, primary, root / "JX3Native/i18n/en_US/ui")
+        if args.stage in (None, "table-filter"):
+            test_table_filter(exe, root / "JX3Native/ui")
+        if args.stage in (None, "refresh"):
+            test_refresh(exe, primary)
         if args.stage in (None, "vk"):
             test_vk(exe)
 

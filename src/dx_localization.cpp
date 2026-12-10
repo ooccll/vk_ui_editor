@@ -137,8 +137,13 @@ bool parseTextRows(const fs::path& file, std::string text, DxStringTable& table,
             error = file.u8string() + ":" + std::to_string(lineNumber) + "：字符串表存在无效行";
             return false;
         }
-        auto inserted = table.entries.try_emplace(line.substr(0, tab), unescapeText(std::string_view(line).substr(value + 1)));
-        if (rows && inserted.second) rows->emplace(inserted.first->first, lineNumber - 1);
+        const auto [entry, inserted] = table.entries.try_emplace(
+            line.substr(0, tab), unescapeText(std::string_view(line).substr(value + 1)));
+        if (inserted) {
+            table.lengths.emplace(entry->first, line.substr(tab + 1, value - tab - 1));
+            table.orderedIds.push_back(entry->first);
+            if (rows) rows->emplace(entry->first, lineNumber - 1);
+        }
     }
     return true;
 }
@@ -172,6 +177,7 @@ bool parseKbt(const fs::path& file, DxStringTable& table, std::string& error) {
         text = bytes.substr(begin, end - begin);
         return decodeDxTableText(text, error);
     };
+    table.orderedIds.reserve(count);
     for (size_t i = 0; i < count; ++i) {
         const size_t row = headerSize + i * rowSize;
         std::string key, value;
@@ -179,7 +185,11 @@ bool parseKbt(const fs::path& file, DxStringTable& table, std::string& error) {
             error = file.u8string() + "：无效的 KBT 字符串";
             return false;
         }
-        table.entries.try_emplace(std::move(key), std::move(value));
+        const auto [entry, inserted] = table.entries.try_emplace(std::move(key), std::move(value));
+        if (inserted) {
+            table.lengths.emplace(entry->first, std::to_string(word(row + 4)));
+            table.orderedIds.push_back(entry->first);
+        }
     }
     return true;
 }

@@ -3,6 +3,7 @@
 #include "dx_localization.h"
 #include <cstdint>
 #include <future>
+#include <set>
 
 namespace editor {
 
@@ -27,7 +28,9 @@ struct DxLocalizationPanel {
     };
     struct BrowseRow {
         const std::string* table;
-        const decltype(pr::DxStringTable::entries)::value_type* entry;
+        const pr::DxStringTable* data;
+        const std::string* id;
+        size_t ordinal;
     };
 
     bool requested = false;
@@ -44,8 +47,9 @@ struct DxLocalizationPanel {
     std::vector<char> key, text;
     std::shared_ptr<const pr::DxStringTableSource> source;
     std::shared_ptr<const pr::DxStringTable> entries;
-    std::string tableFilter, selectedTable, selectedId;
-    char idFilter[256] = {}, contentFilter[256] = {};
+    std::set<std::string> tableFilter;
+    std::string selectedTable, selectedId;
+    char tableSearch[256] = {}, idFilter[256] = {}, contentFilter[256] = {};
     int browsePage = 0, selectedRow = -1;
     bool scrollToSelection = false, resetBrowseScroll = true;
     std::future<BrowseData> browseLoad;

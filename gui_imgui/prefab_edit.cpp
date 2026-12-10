@@ -952,11 +952,12 @@ ComponentPasteResult prepareComponentPaste(const EditDocument& document, int nod
     const bool changesBindings = std::any_of(result.items.begin(), result.items.end(), [&](const auto& item) {
         if (item.targetId < 0 || !dxbutton::usesStringBinding(item.type)) return false;
         const auto previous = document.validObject(item.targetId) ?
-            dxbutton::activeStringTable(document.doc.arr[item.targetId]) : std::string{};
-        const auto current = dxbutton::activeStringTable(next[item.targetId]);
+            dxbutton::storedStringTable(document.doc.arr[item.targetId]) : std::string{};
+        const auto current = dxbutton::storedStringTable(next[item.targetId]);
         return !current.empty() && current != previous;
     });
-    if (changesBindings && document.isDxProject()) result.error = dxbutton::tableLimit(next);
+    if (changesBindings && document.isDxProject())
+        result.error = dxbutton::tableLimit(document.doc.arr, dxbutton::storedStringTables(next));
     return result;
 }
 } // namespace
@@ -1295,10 +1296,10 @@ NodePasteResult EditDocument::pasteNodeSnapshotsAt(int parentId, const std::vect
         if (isDxProject()) {
             const auto first = next.begin() + doc.arr.size();
             const bool copiesBindings = std::any_of(first, next.end(), [](const auto& object) {
-                return !dxbutton::activeStringTable(object).empty();
+                return !dxbutton::storedStringTable(object).empty();
             });
             if (copiesBindings) {
-                result.error = dxbutton::tableLimit(next);
+                result.error = dxbutton::tableLimit(doc.arr, dxbutton::storedStringTables(next));
                 if (!result.error.empty()) { result.roots.clear(); return result; }
             }
         }
@@ -2318,14 +2319,13 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
             const auto table = localization ? value : dxbutton::trim(value);
             if (!table.empty() && !pr::isDxStringTable(table)) return "无效的 DX 字符串表";
         }
-        const auto table = dxbutton::activeStringTable(proposed);
-        if (!table.empty()) {
-            if (localization && !dxbutton::hasTextComponent(doc.arr, nodeOfComponent(doc.arr, id)))
-                return "需要同节点的 Label 或 RichText";
-            if (table != dxbutton::activeStringTable(o)) {
-                const auto message = dxbutton::tableLimit(doc.arr, id, table);
-                if (!message.empty()) return message;
-            }
+        if (localization && !dxbutton::activeStringTable(proposed).empty() &&
+            !dxbutton::hasTextComponent(doc.arr, nodeOfComponent(doc.arr, id)))
+            return "需要同节点的 Label 或 RichText";
+        const auto table = dxbutton::storedStringTable(proposed);
+        if (!table.empty() && table != dxbutton::storedStringTable(o)) {
+            const auto message = dxbutton::tableLimit(doc.arr, dxbutton::storedStringTables(doc.arr, id, table));
+            if (!message.empty()) return message;
         }
     }
     const bool dxButton = type == "cc.Button" && isDxProject();
@@ -2517,10 +2517,12 @@ std::string EditDocument::setDxStringBinding(int id, const std::string& table, c
     const auto* keyProperty = localization ? "/key" : "/buttonTipsKey";
     if (value(id, tableProperty) == table && value(id, keyProperty) == key) return {};
     return applyAtomic([&](EditDocument& next) {
-        auto message = next.set(id, keyProperty, "");
-        if (message.empty()) message = next.set(id, tableProperty, table);
-        if (message.empty() && !key.empty()) message = next.set(id, keyProperty, key);
-        return message;
+        if (key.empty() || (!localization && dxbutton::trim(key).empty())) {
+            if (auto error = next.set(id, keyProperty, key); !error.empty()) return error;
+            return next.set(id, tableProperty, table);
+        }
+        if (auto error = next.set(id, tableProperty, table); !error.empty()) return error;
+        return next.set(id, keyProperty, key);
     });
 }
 

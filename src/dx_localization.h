@@ -14,6 +14,9 @@ namespace pr {
 
 struct DxStringTable {
     std::map<std::string, std::string, std::less<>> entries;
+    // The Length field as stored in the table, including empty TXT fields.
+    std::map<std::string, std::string, std::less<>> lengths;
+    std::vector<std::string> orderedIds;
 };
 
 enum class DxStringEdit { Add, Update, Delete };
