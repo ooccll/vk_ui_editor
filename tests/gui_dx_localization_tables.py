@@ -77,9 +77,13 @@ def close_table_filter(frame):
     return [act(frame, "key", key="escape", down=True), act(frame + 1, "key", key="escape", down=False)]
 
 
-def pick_table(start, table, browse=False):
+def pick_table(start, table):
     actions = hover_click(start, PREFIX + "table") + hover_click(start + 6, PREFIX + "table:" + table)
-    return actions + close_table_filter(start + 8) if browse else actions
+    return actions + close_table_filter(start + 8)
+
+
+def entry(table, key):
+    return f"{PREFIX}row:{table}:{key}"
 
 
 def assert_no_prefab_edit(report, before, after, data=None):
@@ -208,31 +212,39 @@ def test_refresh(exe, primary):
     assert f"{PREFIX}row:{PRIMARY}:{replacement}" in report["controls"]
 
 
-def maintenance(table):
-    return open_panel() + hover_click(16, PREFIX + "maintain") + pick_table(22, table)
-
-
 def test_crud(exe, primary, tips):
     old_primary = primary.read_bytes()
     old_tips = tips.read_bytes()
-    actions = maintenance(PRIMARY) + hover_click(34, PREFIX + "add")
-    actions += ui.text_edit(40, PREFIX + "key", ADDED, enter=False)
-    actions += ui.text_edit(48, PREFIX + "text", NEW_LINES[0], enter=False)
-    actions += [act(55, "key", key="enter", down=True), act(56, "key", key="enter", down=False),
-                act(58, "text", value=NEW_LINES[1])]
-    actions += hover_click(65, PREFIX + "apply")
-    added, before, after = run(exe, "dx_strings_add_gb18030", actions)
-    assert_no_prefab_edit(added, before, after)
+    actions = open_panel() + pick_table(18, PRIMARY)
+    actions += ui.text_edit(30, PREFIX + "search-id", SHARED, enter=False)
+    actions += hover_click(39, PREFIX + "add") + ui.text_edit(46, PREFIX + "key", ADDED, enter=False)
+    actions += ui.text_edit(54, PREFIX + "text", NEW_LINES[0], enter=False)
+    actions += [act(61, "key", key="enter", down=True), act(62, "key", key="enter", down=False),
+                act(64, "text", value=NEW_LINES[1])]
+    actions += hover_click(70, PREFIX + "apply") + [act(76, "wait", ms=100), act(80, "layout-checkpoint")]
+    actions += hover_click(85, PREFIX + "bind") + [act(92, "save")]
+    added, _, after = run(exe, "dx_strings_add_gb18030_and_bind", actions)
+    saved = json.loads(after)
+    assert not added["dirty"] and not added["error"] and added["document"] == saved
+    assert saved[3] == {**fixture()[3], "key": ADDED}
+    assert saved[2] == fixture()[2]
+    checkpoint = next(event for event in added["events"] if event["op"] == "layout-checkpoint")
+    assert entry(PRIMARY, ADDED) in checkpoint["controls"]
     new_row = encoded_row(ADDED, "\\n".join(NEW_LINES), "gb18030", "\r\n")
     assert primary.read_bytes() == old_primary + new_row
     assert tips.read_bytes() == old_tips
 
-    actions = maintenance(PRIMARY) + [act(13, "tree-checkpoint")]
-    actions += hover_click(34, PREFIX + "row:" + SHARED) + hover_click(41, PREFIX + "edit")
-    actions += ui.text_edit(48, PREFIX + "text", UPDATED, enter=False)
-    actions += hover_click(59, PREFIX + "apply") + [act(67, "tree-checkpoint")]
+    actions = open_panel() + [act(13, "wait", ms=100), act(16, "tree-checkpoint")]
+    actions += ui.text_edit(20, PREFIX + "search-content", ORIGINAL, enter=False)
+    actions += hover_click(28, entry(PRIMARY, SHARED)) + hover_click(35, PREFIX + "edit")
+    actions += [act(39, "layout-checkpoint")]
+    actions += ui.text_edit(43, PREFIX + "text", UPDATED, enter=False)
+    actions += hover_click(54, PREFIX + "apply") + [act(62, "wait", ms=100), act(66, "tree-checkpoint")]
     edited, before, after = run(exe, "dx_strings_edit_refresh_preview", actions)
     assert_no_prefab_edit(edited, before, after)
+    editing = next(event["controls"] for event in edited["events"] if event["op"] == "layout-checkpoint")
+    assert PREFIX + "text" in editing and PREFIX + "key" not in editing
+    assert entry(PRIMARY, SHARED) in edited["controls"]
     revised_primary = old_primary.replace(f"{SHARED}\t0\t{ORIGINAL}\r\n".encode("gb18030"),
                                          encoded_row(SHARED, UPDATED, "gb18030", "\r\n"))
     assert primary.read_bytes() == revised_primary + new_row
@@ -240,21 +252,16 @@ def test_crud(exe, primary, tips):
     assert old_frame["renderedRevision"] == new_frame["renderedRevision"]
     assert old_frame["imageHash"] != new_frame["imageHash"]
 
-    actions = maintenance(TIPS) + hover_click(34, PREFIX + "row:" + TOGGLE) + hover_click(41, PREFIX + "edit")
+    actions = open_panel() + [act(14, "wait", ms=100)]
+    actions += hover_click(34, entry(TIPS, TOGGLE)) + hover_click(41, PREFIX + "edit")
     tip_replacement = "更新切换提示"
     actions += ui.text_edit(48, PREFIX + "text", tip_replacement, enter=False) + hover_click(59, PREFIX + "apply")
     unicode_edit, before, after = run(exe, "dx_strings_edit_utf8_bom", actions)
     assert_no_prefab_edit(unicode_edit, before, after)
     assert tips.read_bytes() == BOM + (HEADER + "\n").encode() + encoded_row(TOGGLE, tip_replacement, "utf-8", "\n")
 
-    actions = open_panel() + pick_table(18, PRIMARY, browse=True) + [act(28, "wait", ms=100)]
-    actions += hover_click(30, PREFIX + "row:" + ADDED)
+    actions = open_panel() + [act(14, "wait", ms=100)] + hover_click(30, entry(PRIMARY, ADDED))
     actions += hover_click(38, PREFIX + "bind") + [act(46, "save")]
-    bound, _, after = run(exe, "dx_strings_bind_new_entry", actions)
-    saved = json.loads(after)
-    assert not bound["dirty"] and bound["document"] == saved
-    assert saved[3]["tablePath"] == PRIMARY and saved[3]["key"] == ADDED
-    assert saved[2] == fixture()[2]
     unbound = fixture()
     unbound[1]["_components"] = [ui.ref(2)]
     unbound[3] = None
@@ -263,12 +270,35 @@ def test_crud(exe, primary, tips):
     binding = saved[saved[1]["_components"][-1]["__id__"]]
     assert not result["dirty"] and binding["__type__"] == "cc.Localization" and binding["key"] == ADDED
 
-    actions = maintenance(PRIMARY) + hover_click(34, PREFIX + "row:" + ADDED) + hover_click(41, PREFIX + "delete")
+    actions = open_panel() + [act(14, "wait", ms=100)]
+    actions += hover_click(34, entry(PRIMARY, ADDED), button=1) + hover_click(41, PREFIX + "delete")
     actions += [act(48, "wait", ms=100)] + hover_click(51, PREFIX + "confirm-delete")
     deleted, before, after = run(exe, "dx_strings_delete_entry", actions)
     assert_no_prefab_edit(deleted, before, after)
     assert primary.read_bytes() == revised_primary
-    assert PREFIX + "row:" + ADDED not in deleted["controls"]
+    assert entry(PRIMARY, ADDED) not in deleted["controls"]
+
+
+def test_cancel_duplicate(exe, primary, tips):
+    old_primary = primary.read_bytes()
+    old_tips = tips.read_bytes()
+    actions = open_panel() + [act(14, "wait", ms=100)]
+    actions += ui.text_edit(20, PREFIX + "search-id", TOGGLE, enter=False)
+    actions += hover_click(28, entry(TIPS, TOGGLE)) + hover_click(34, PREFIX + "add")
+    actions += hover_click(40, PREFIX + "edit-table") + hover_click(46, PREFIX + "edit-table:" + TIPS)
+    actions += ui.text_edit(52, PREFIX + "key", TOGGLE, enter=False)
+    actions += ui.text_edit(60, PREFIX + "text", "重复 ID 的内容", enter=False)
+    actions += hover_click(68, PREFIX + "apply") + [act(73, "layout-checkpoint")]
+    actions += hover_click(78, PREFIX + "cancel-edit") + [act(82, "layout-checkpoint")]
+    actions += hover_click(87, PREFIX + "bind") + [act(94, "save")]
+    cancelled, _, after = run(exe, "dx_strings_cancel_duplicate", actions)
+    assert not cancelled["dirty"] and not cancelled["error"]
+    duplicate, restored = (event["controls"] for event in cancelled["events"] if event["op"] == "layout-checkpoint")
+    assert PREFIX + "edit-key-error" in duplicate
+    rows = {key for key in restored if key.startswith(PREFIX + "row:Scheme/Case/")}
+    assert rows == {entry(TIPS, TOGGLE)}
+    assert json.loads(after)[3] == {**fixture()[3], "tablePath": TIPS, "key": TOGGLE}
+    assert primary.read_bytes() == old_primary and tips.read_bytes() == old_tips
 
 
 def test_project_references(exe, primary):
@@ -286,13 +316,13 @@ def test_project_references(exe, primary):
         PREFIX + "reference:assets/Prefab/Reference/Saved.prefab  /  " + node
         for node in ("Caption", "Caption/Button", "Caption/Rich", "Caption/Toggle")
     }
-    start = maintenance(PRIMARY) + hover_click(34, PREFIX + "row:" + SHARED)
+    start = open_panel() + [act(14, "wait", ms=100)] + hover_click(34, entry(PRIMARY, SHARED), button=1)
     actions = start + hover_click(41, PREFIX + "delete") + [act(50, "wait", ms=100)]
     delete, before, after = run(exe, "dx_strings_project_delete_references", actions)
     assert_no_prefab_edit(delete, before, after)
     assert {key for key in delete["controls"] if key.startswith(PREFIX + "reference:")} == expected
 
-    actions = start + hover_click(41, PREFIX + "edit")
+    actions = start + hover_click(41, PREFIX + "rename")
     actions += ui.text_edit(48, PREFIX + "key", "NewSharedText", enter=False) + [act(62, "wait", ms=100)]
     rename, before, after = run(exe, "dx_strings_project_rename_references", actions)
     assert_no_prefab_edit(rename, before, after)
@@ -305,22 +335,30 @@ def test_locale(exe, primary, product):
     translation = product / PRIMARY
     translation.write_bytes((HEADER + "\n" + f"{SHARED}\t0\tEnglish source\n").encode("utf-8"))
     original = primary.read_bytes()
-    actions = maintenance(PRIMARY) + hover_click(34, PREFIX + "locale")
-    actions += hover_click(40, PREFIX + "locale:en_US") + hover_click(46, PREFIX + "row:" + SHARED)
+    actions = open_panel() + pick_table(18, PRIMARY) + hover_click(30, PREFIX + "locale")
+    actions += hover_click(36, PREFIX + "locale:en_US") + [act(41, "wait", ms=100)]
+    actions += hover_click(46, entry(PRIMARY, SHARED))
     actions += hover_click(53, PREFIX + "edit")
     replacement = "Edited English translation"
     actions += ui.text_edit(60, PREFIX + "text", replacement, enter=False) + hover_click(71, PREFIX + "apply")
     report, before, after = run(exe, "dx_strings_edit_locale_file", actions)
     assert_no_prefab_edit(report, before, after)
     assert primary.read_bytes() == original
-    assert translation.read_bytes() == (HEADER + "\n").encode() + encoded_row(SHARED, replacement, "utf-8", "\n")
-    actions = open_panel() + pick_table(18, PRIMARY, browse=True)
+    revised_translation = (HEADER + "\n").encode() + encoded_row(SHARED, replacement, "utf-8", "\n")
+    assert translation.read_bytes() == revised_translation
+    actions = open_panel() + pick_table(18, PRIMARY)
     actions += hover_click(30, PREFIX + "locale") + hover_click(36, PREFIX + "locale:en_US")
     actions += [act(40, "wait", ms=100)]
     browse, _, _ = run(exe, "dx_strings_locale_fallback", actions)
     assert PREFIX + "row:Keep" in browse["controls"] and PREFIX + "row:" + SHARED in browse["controls"]
-    maintain, _, _ = run(exe, "dx_strings_locale_source_only", actions + hover_click(43, PREFIX + "maintain"))
-    assert PREFIX + "row:Keep" not in maintain["controls"] and PREFIX + "row:" + SHARED in maintain["controls"]
+
+    fallback = "New English translation"
+    actions += hover_click(46, entry(PRIMARY, "Keep")) + hover_click(53, PREFIX + "edit")
+    actions += ui.text_edit(60, PREFIX + "text", fallback, enter=False) + hover_click(71, PREFIX + "apply")
+    translated, before, after = run(exe, "dx_strings_locale_translate_fallback", actions)
+    assert_no_prefab_edit(translated, before, after)
+    assert primary.read_bytes() == original
+    assert translation.read_bytes() == revised_translation + encoded_row("Keep", fallback, "utf-8", "\n")
 
 
 def test_vk(exe):
@@ -351,6 +389,7 @@ def main():
             test_inspector_binding(exe)
         if args.stage in (None, "crud"):
             test_crud(exe, primary, tips)
+            test_cancel_duplicate(exe, primary, tips)
         if args.stage in (None, "references"):
             test_project_references(exe, primary)
         if args.stage in (None, "locale"):
