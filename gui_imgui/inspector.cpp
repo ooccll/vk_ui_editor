@@ -3470,6 +3470,13 @@ void Inspector::drawDxLocalizationBinding(int id) {
     ImGui::PopID();
 }
 
+namespace {
+bool closePopupHeader(const ImVec2& start, float width) {
+    const ImVec2 close(start.x + width - ImGui::GetFontSize(), start.y + ImGui::GetStyle().FramePadding.y);
+    return ImGui::CloseButton(ImGui::GetID("##popup-close"), close);
+}
+} // namespace
+
 void Inspector::drawDxStringBinding(int id) {
     const auto& objects = document_->doc.arr;
     const auto& component = objects[id];
@@ -3507,6 +3514,12 @@ void Inspector::drawDxStringBinding(int id) {
     drawDxStringPreview(control, table, key);
     ImGui::SetNextWindowSize(ImVec2(530 * scale_, 390 * scale_), ImGuiCond_Appearing);
     if (ImGui::BeginPopup("词条选择")) {
+        const auto titlePosition = ImGui::GetCursorScreenPos();
+        const float headerWidth = ImGui::GetContentRegionAvail().x;
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("词条选择");
+        const bool closeTitle = closePopupHeader(titlePosition, headerWidth);
+        record(control + ":close-x");
         if (!stringPickerError_.empty()) ImGui::TextWrapped("%s", stringPickerError_.c_str());
         ImGui::SetNextItemWidth(-1);
         if (ImGui::BeginCombo("##table", pendingStringTable_.c_str())) {
@@ -3520,6 +3533,7 @@ void Inspector::drawDxStringBinding(int id) {
         ImGui::SetNextItemWidth(-1);
         ImGui::InputTextWithHint("##search", "搜索 Key 或文案", stringPickerSearch_, sizeof(stringPickerSearch_));
         record(control + ":search");
+        ImGui::BeginChild("词条", ImVec2(0, -ImGui::GetFrameHeightWithSpacing()));
         if (pendingStringTable_.empty()) {
             if (stringPickerError_.empty()) ImGui::TextDisabled("未找到字符串表");
         } else {
@@ -3528,7 +3542,6 @@ void Inspector::drawDxStringBinding(int id) {
             if (!strings) {
                 ImGui::TextWrapped("%s", readError.empty() ? "未找到字符串表" : readError.c_str());
             } else {
-                ImGui::BeginChild("词条", ImVec2(0, 0));
                 std::vector<const decltype(pr::DxStringTable::entries)::value_type*> matches;
                 for (const auto& row : strings->entries) {
                     if (!stringPickerSearch_[0] || row.first.find(stringPickerSearch_) != std::string::npos ||
@@ -3551,9 +3564,14 @@ void Inspector::drawDxStringBinding(int id) {
                     }
                     ImGui::PopID();
                 }
-                ImGui::EndChild();
             }
         }
+        ImGui::EndChild();
+        const auto closeKey = control + ":close";
+        const ui::DialogButton buttons[] = {{"关闭", closeKey.c_str()}};
+        if (ui::dialogButtons([&](const char* key) { record(key); }, buttons,
+                             {-1, ui::DialogEnterPolicy::Disabled}) == 0 || closeTitle)
+            ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
     ImGui::PopID();
@@ -4270,19 +4288,38 @@ void Inspector::pickerDetails() {
     copyButton("##reference-copy", "复制路径和 UUID", picker_.logText.c_str());
     record("reference-copy");
 }
-void Inspector::pickerFooter(bool confirm, bool cancel) {
-    ImGui::Separator();
-    if (ImGui::Button("清除引用")) { selectPending(nullptr, "None"); setReferenceLog("None"); }
-    record("reference-clear");
-    ImGui::SameLine();
+namespace {
+enum class ReferenceAction { None = -1, Clear, Confirm, Cancel };
+
+template <class Record, class Clear>
+ReferenceAction referenceActions(bool dx, Record recordButton, Clear clearReference,
+                                 ui::DialogEnterPolicy enter = ui::DialogEnterPolicy::RespectInput) {
     const ui::DialogButton buttons[] = {
+        {"清除引用", "reference-clear"},
         {"确定", "reference-confirm", ui::kPrimaryButton},
         {"取消", "reference-close"},
     };
-    const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons,
-        {0, picker_.nineSliceInputConsumed ? ui::DialogEnterPolicy::Disabled : ui::DialogEnterPolicy::RespectInput, 1});
-    confirm = confirm || clicked == 0;
-    cancel = cancel || clicked == 1;
+    const int first = dx ? 0 : 1;
+    if (!dx) {
+        if (ImGui::Button(buttons[0].label)) clearReference();
+        recordButton(buttons[0].key);
+        ImGui::SameLine();
+    }
+    const int clicked = ui::dialogButtons(recordButton, buttons + first, 3 - first, {1 - first, enter, 2 - first});
+    if (clicked < 0) return ReferenceAction::None;
+    const auto action = static_cast<ReferenceAction>(clicked + first);
+    if (action == ReferenceAction::Clear) clearReference();
+    return action;
+}
+} // namespace
+
+void Inspector::pickerFooter(bool confirm, bool cancel) {
+    ImGui::Separator();
+    const auto action = referenceActions(isDx_, [&](const char* key) { record(key); },
+        [&] { selectPending(nullptr, "None"); setReferenceLog("None"); },
+        picker_.nineSliceInputConsumed ? ui::DialogEnterPolicy::Disabled : ui::DialogEnterPolicy::RespectInput);
+    confirm = confirm || action == ReferenceAction::Confirm;
+    cancel = cancel || action == ReferenceAction::Cancel;
     if (cancel || confirm) { closePicker(confirm && !cancel); ImGui::CloseCurrentPopup(); }
 }
 void Inspector::fontPicker() {
@@ -4753,16 +4790,10 @@ void Inspector::legacyReferencePicker() {
             ImGui::EndTable();
         }
         ImGui::Separator();
-        if (ImGui::Button("清除引用")) { selectPending(nullptr, "None"); setReferenceLog("None"); }
-        record("reference-clear");
-        ImGui::SameLine();
-        const ui::DialogButton buttons[] = {
-            {"确定", "reference-confirm", ui::kPrimaryButton},
-            {"取消", "reference-close"},
-        };
-        const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons, {0, ui::DialogEnterPolicy::RespectInput, 1});
-        confirm = confirm || clicked == 0;
-        cancel = cancel || clicked == 1;
+        const auto action = referenceActions(isDx_, [&](const char* key) { record(key); },
+            [&] { selectPending(nullptr, "None"); setReferenceLog("None"); });
+        confirm = confirm || action == ReferenceAction::Confirm;
+        cancel = cancel || action == ReferenceAction::Cancel;
         // 搜索框里按回车只刷新结果；只有搜索框没在编辑时，回车才落到「确定」上。
         if (searchActive && ui::consumeModalInputEnter()) {
             picker_.scrollTop = true; picker_.scrollSelection = false;
@@ -4858,20 +4889,14 @@ void Inspector::legacyReferencePicker() {
         ImVec2(ImGui::GetContentRegionAvail().x, logHeight),
         ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap);
     record("reference-log");
-    if (ImGui::Button("清除引用")) { selectPending(nullptr, "None"); setReferenceLog("None"); }
-    record("reference-clear");
-    ImGui::SameLine();
-    const ui::DialogButton buttons[] = {
-        {"确定", "reference-confirm", ui::kPrimaryButton},
-        {"取消", "reference-close"},
-    };
-    const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons, {0, ui::DialogEnterPolicy::RespectInput, 1});
+    const auto action = referenceActions(isDx_, [&](const char* key) { record(key); },
+        [&] { selectPending(nullptr, "None"); setReferenceLog("None"); });
     // 搜索框里按回车只刷新结果，不选中也不关闭弹窗。
     if (searchActive && ui::consumeModalInputEnter()) {
         picker_.scrollTop = true; picker_.scrollSelection = false;
     }
-    if (clicked == 1) { closePicker(false); ImGui::CloseCurrentPopup(); }
-    else if (clicked == 0) { closePicker(true); ImGui::CloseCurrentPopup(); }
+    if (action == ReferenceAction::Cancel) { closePicker(false); ImGui::CloseCurrentPopup(); }
+    else if (action == ReferenceAction::Confirm) { closePicker(true); ImGui::CloseCurrentPopup(); }
     ImGui::EndPopup();
 }
 void Inspector::drawAtlasTree(const AtlasTreeNode& node) {
@@ -5318,13 +5343,22 @@ void Inspector::drawPasteComponents(int nodeId) {
     if (pasteDocument_ != document_ || pasteNode_ != nodeId || pasteNodeToken_ != document_->objectToken(nodeId)) {
         ImGui::CloseCurrentPopup(); ImGui::EndPopup(); return;
     }
+    const auto titlePosition = ImGui::GetCursorScreenPos();
+    const float headerWidth = ImGui::GetContentRegionAvail().x;
+    const float closeSpace = isDx_ ? ImGui::GetFontSize() + ImGui::GetStyle().ItemSpacing.x : 0.0f;
+    if (isDx_) ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("已复制组件");
-    ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x -
+    ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - closeSpace -
         ImGui::CalcTextSize("清空").x - ImGui::GetStyle().FramePadding.x * 2);
     ImGui::BeginDisabled(componentClipboard_->entries().empty());
     const bool clear = ImGui::Button("清空"); record("component-clipboard-clear");
     ImGui::EndDisabled();
     if (clear) { componentClipboard_->clear(); pasteSelection_.clear(); }
+    if (isDx_) {
+        const bool close = closePopupHeader(titlePosition, headerWidth);
+        record("component-paste-close-x");
+        if (close) { ImGui::CloseCurrentPopup(); ImGui::EndPopup(); return; }
+    }
     ImGui::Separator();
     std::vector<ComponentSnapshot> selected;
     if (pastePreviewRevision_ != document_->revision || pasteClipboardRevision_ != componentClipboard_->revision() ||
@@ -5423,7 +5457,9 @@ void Inspector::drawRemoveComponent(int nodeId) {
     const auto viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowSize(ImVec2(std::min(420 * scale_, viewport->WorkSize.x - 24 * scale_), 0), ImGuiCond_Appearing);
     ui::centerNextModal("删除组件确认");
-    if (!ImGui::BeginPopupModal("删除组件确认", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
+    bool open = true;
+    if (!ImGui::BeginPopupModal("删除组件确认", isDx_ ? &open : nullptr,
+                               ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
     ui::updateModalCenterState("删除组件确认");
     const auto removal = document_->inspectRemoveComponent(nodeId, removalComponent_);
     if (removalDocument_ != document_ || removalNode_ != nodeId || removalToken_ != document_->objectToken(removalComponent_) || !removal.error.empty()) {

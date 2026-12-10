@@ -2685,10 +2685,11 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
     bool openValue = s.open;
     const ImGuiID modalId = ImGui::GetCurrentWindow()->GetID(title);
     const bool running = s.refreshing ? refreshRunning(s) : busy() || (s.layoutTest && s.layoutRunning);
+    const bool dxRefresh = s.refreshing && isHdAtlasDestination(u8path(s.refreshProject));
     const auto flags = ImGuiWindowFlags_NoSavedSettings | (s.refreshing
         ? ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse
         : (s.request.pack ? ImGuiWindowFlags_None : ImGuiWindowFlags_AlwaysAutoResize));
-    if (!ImGui::BeginPopupModal(title, running ? nullptr : &openValue, flags)) {
+    if (!ImGui::BeginPopupModal(title, running || dxRefresh ? nullptr : &openValue, flags)) {
         // A stacked popup (such as the directory context menu) can momentarily
         // make BeginPopupModal's level-based open check fail and clear p_open.
         // Keep the dialog unless its modal popup is gone from the whole stack.
@@ -2706,6 +2707,8 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
     s.dialogMin = dialogPos;
     s.dialogMax = ImVec2(dialogPos.x + dialogSize.x, dialogPos.y + dialogSize.y);
     if (s.refreshing) {
+        const bool titleClose = dxRefresh && ui::modalCloseButton();
+        if (dxRefresh) record("atlas-refresh-title-close");
         const auto& style = ImGui::GetStyle();
         const bool compact = ImGui::GetContentRegionAvail().y < ImGui::GetTextLineHeight() +
                              2 * ImGui::GetFrameHeight() + 3 * style.ItemSpacing.y;
@@ -2757,7 +2760,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
                 for (const auto& error : s.result.value("errors", ordered_json::array())) ImGui::TextWrapped("%s", error.get<std::string>().c_str());
             }
             if (s.indexOnly) ImGui::TextWrapped("使用当前工程的 SpriteNameToFile 配置生成游戏映射表。");
-            else if (isHdAtlasDestination(u8path(s.refreshProject))) ImGui::TextWrapped("从 DX 图集的 plist.meta 导出 JSON，再生成游戏映射表。");
+            else if (dxRefresh) ImGui::TextWrapped("从 DX 图集的 plist.meta 导出 JSON，再生成游戏映射表。");
             else ImGui::TextWrapped("同步 UIAtlas、UIAtlas2 的 Creator META，导出图集 JSON，再生成游戏映射表并更新预览。单个图集失败保留旧 JSON，其他图集继续处理。");
             ImGui::EndChild(); layoutRecord("atlas-refresh-details");
         }
@@ -2766,14 +2769,14 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
             {refreshActionLabel(s), "atlas-refresh-action", running ? nullptr : ui::kPrimaryButton, running || (!busy() && s.notified),
              std::min(120 * scale, ImGui::GetContentRegionAvail().x)}
         };
-        if (ui::dialogButtons(layoutRecord, buttons,
-                              {running ? -1 : 0, ui::DialogEnterPolicy::RespectInput, running ? 0 : -1}) == 0) {
-            if (running) { if (s.pending.valid() && s.cancel) s.cancel->store(true); }
-            else startRefresh(s.refreshProject, s.indexOnly);
-        }
+        const bool activate = ui::dialogButtons(layoutRecord, buttons,
+            {running ? -1 : 0, ui::DialogEnterPolicy::RespectInput, running ? 0 : -1}) == 0;
+        if (running && (activate || titleClose)) {
+            if (s.pending.valid() && s.cancel) s.cancel->store(true);
+        } else if (activate && !titleClose) startRefresh(s.refreshProject, s.indexOnly);
         // Escape closes an idle refresh dialog, even when another resource job
         // disables Start. It must never be routed to the Start action.
-        if (!running && ui::consumeModalEscape()) {
+        if (!running && (titleClose || ui::consumeModalEscape())) {
             s.open = false;
             s.contextMenuRequested = false;
             s.contextMenuDir.clear();

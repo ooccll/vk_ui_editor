@@ -28,6 +28,13 @@ static void drawDxScanFilter(Application& app, WorkspaceState& st, bool requeste
     }
     ImGui::SetNextWindowSize(ImVec2(550 * app.theme.scale, 0), ImGuiCond_Appearing);
     if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
+    const bool titleClose = ui::modalCloseButton();
+    recordUiControl(st, "dx-scan-filter-title-close");
+    if (titleClose) {
+        ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+        return;
+    }
     if (!panel.paths.projectRoot.empty()) ImGui::TextWrapped("%s", panel.paths.projectRoot.c_str());
     ImGui::TextUnformatted(panel.status.active ? "本次启动已应用扫描过滤" : "本次启动使用完整扫描");
     bool enabled = panel.status.configured;
@@ -43,16 +50,17 @@ static void drawDxScanFilter(Application& app, WorkspaceState& st, bool requeste
     if (!panel.status.error.empty()) ImGui::TextWrapped("%s", panel.status.error.c_str());
     if (!panel.message.empty()) ImGui::TextWrapped("%s", panel.message.c_str());
     std::error_code error;
-    ImGui::BeginDisabled(!fs::is_regular_file(panel.status.ruleFile, error));
-    if (ImGui::Button("打开规则文件")) {
+    const ui::DialogButton buttons[] = {
+        {"打开规则文件", "dx-scan-filter-open-rules", nullptr, fs::is_regular_file(panel.status.ruleFile, error)},
+        {"关闭", "dx-scan-filter-close"},
+    };
+    const int clicked = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons,
+        {-1, ui::DialogEnterPolicy::Disabled, -1});
+    if (clicked == 0) {
         const auto result = ShellExecuteW(app.platform.window, L"open", panel.status.ruleFile.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         if (reinterpret_cast<INT_PTR>(result) <= 32) panel.message = "无法打开规则文件：" + panel.status.ruleFile.u8string();
     }
-    recordUiControl(st, "dx-scan-filter-open-rules");
-    ImGui::EndDisabled();
-    ImGui::SameLine();
-    if (ImGui::Button("关闭")) ImGui::CloseCurrentPopup();
-    recordUiControl(st, "dx-scan-filter-close");
+    if (clicked == 1) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
 
@@ -190,11 +198,14 @@ static void drawDirectoryOpenError(Application& app, WorkspaceState& st) {
     if (!ImGui::BeginPopupModal("无法打开目录", nullptr,
                                ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
     ui::updateModalCenterState("无法打开目录");
+    const bool titleClose = st.hdProject && ui::modalCloseButton();
+    if (st.hdProject) recordUiControl(st, "directory-open-error-title-close");
     ImGui::TextWrapped("%s", error.c_str());
     ImGui::Separator();
     const ui::DialogButton buttons[] = {{"确定", "directory-open-error-ok", ui::kPrimaryButton}};
-    if (ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons,
-                          {0, ui::DialogEnterPolicy::RespectInput, 0}) == 0) {
+    const int clicked = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons,
+        {0, ui::DialogEnterPolicy::RespectInput, 0});
+    if (titleClose || clicked == 0) {
         error.clear();
         ImGui::CloseCurrentPopup();
     }

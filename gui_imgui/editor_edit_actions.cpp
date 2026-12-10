@@ -568,11 +568,13 @@ void drawSaveErrorPopup(Application& app, WorkspaceState& st) {
     if (!ImGui::BeginPopupModal("保存失败", nullptr,
                                ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
     ui::updateModalCenterState("保存失败");
+    const bool titleClose = st.hdProject && ui::modalCloseButton();
+    if (st.hdProject) recordUiControl(st, "save-error-title-close");
     ImGui::TextWrapped("%s", st.editing.saveError.c_str());
     ImGui::Separator();
     const ui::DialogButton buttons[] = {{"确定", "save-error-ok", ui::kPrimaryButton}};
     const int clicked = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons, {0, ui::DialogEnterPolicy::RespectInput, 0});
-    if (clicked == 0) {
+    if (titleClose || clicked == 0) {
         st.editing.saveError.clear();
         st.editing.saveErrorPopup = false;
         ImGui::CloseCurrentPopup();
@@ -720,6 +722,8 @@ void unsavedDocumentPopup(Application& app, WorkspaceState& st) {
     ui::centerNextModal("未保存修改");
     if (!ImGui::BeginPopupModal("未保存修改", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
     ui::updateModalCenterState("未保存修改");
+    const bool titleClose = st.hdProject && ui::modalCloseButton();
+    if (st.hdProject) recordUiControl(st, "confirm-title-close");
     ImGui::TextWrapped("%s", (st.currentAbs.empty() ? st.currentName : st.currentAbs).c_str());
     if (!st.panels.inspectorUi.error.empty()) ImGui::TextWrapped("%s", st.panels.inspectorUi.error.c_str());
     ImGui::Separator();
@@ -728,7 +732,8 @@ void unsavedDocumentPopup(Application& app, WorkspaceState& st) {
         {"放弃", "confirm-discard"},
         {"取消", "confirm-cancel"},
     };
-    const int clicked = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons, {0, ui::DialogEnterPolicy::RespectInput, 2});
+    const int footerClick = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons, {0, ui::DialogEnterPolicy::RespectInput, 2});
+    const int clicked = titleClose ? 2 : footerClick;
     if (clicked == 0) {
         if (saveWorkspacePrefab(app, st)) {
             st.editing.unsavedPopup = false; st.editing.actionApproved = true; ImGui::CloseCurrentPopup();

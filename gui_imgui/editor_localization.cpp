@@ -5,6 +5,7 @@
 #include "editor_search.h"
 #include "editor_test_driver.h"
 #include "editor_workspace.h"
+#include "ui_widgets.h"
 
 namespace editor {
 namespace {
@@ -12,6 +13,7 @@ namespace {
 using Panel = DxLocalizationPanel;
 constexpr char panelTitle[] = "DX 多语言字符串表";
 constexpr int browsePageSize = 100;
+constexpr ui::DialogOptions footerOptions{-1, ui::DialogEnterPolicy::Disabled};
 
 std::string lower(std::string value) {
     for (auto& c : value) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
@@ -703,6 +705,14 @@ void drawEdit(Application& app, WorkspaceState& st, const Usage& used) {
         form = {};
         return;
     }
+    const bool titleClose = ui::modalCloseButton();
+    recordUiControl(st, "dx-strings-edit-title-close");
+    if (titleClose) {
+        form = {};
+        ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+        return;
+    }
     if (adding) {
         ImGui::TextUnformatted("字符串表");
         ImGui::SetNextItemWidth(-1);
@@ -759,9 +769,13 @@ void drawEdit(Application& app, WorkspaceState& st, const Usage& used) {
     const bool canSave = writable && validEntry && referencesReady && !key.empty() && !duplicate &&
         (!renaming || key != form.originalId);
     const char* save = adding ? "创建词条" : deleting ? "确认删除" : renaming ? "确认更改" : "保存修改";
-    ImGui::BeginDisabled(!canSave);
-    bool close = false;
-    if (ImGui::Button(save)) {
+    const ui::DialogButton buttons[] = {
+        {save, deleting ? "dx-strings-confirm-delete" : "dx-strings-apply", nullptr, canSave},
+        {"取消", "dx-strings-cancel-edit"},
+    };
+    const int clicked = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons, footerOptions);
+    bool close = clicked == 1;
+    if (clicked == 0) {
         const auto edit = deleting ? pr::DxStringEdit::Delete :
             adding || addingTranslation ? pr::DxStringEdit::Add : pr::DxStringEdit::Update;
         if (pr::editDxStringTableSource(*form.source, edit, form.originalId, key, form.text.data(), form.saveError)) {
@@ -776,11 +790,6 @@ void drawEdit(Application& app, WorkspaceState& st, const Usage& used) {
             close = true;
         }
     }
-    recordUiControl(st, deleting ? "dx-strings-confirm-delete" : "dx-strings-apply");
-    ImGui::EndDisabled();
-    ImGui::SameLine();
-    if (ImGui::Button("取消")) close = true;
-    recordUiControl(st, "dx-strings-cancel-edit");
     if (close) {
         form = {};
         ImGui::CloseCurrentPopup();
@@ -810,6 +819,13 @@ void drawDxLocalization(Application& app, WorkspaceState& st) {
     const auto work = ImGui::GetMainViewport()->WorkSize;
     ImGui::SetNextWindowSize(ImVec2(std::min(work.x - 20, 1040 * scale), std::min(work.y - 20, 680 * scale)), ImGuiCond_Appearing);
     if (!ImGui::BeginPopupModal(panelTitle, nullptr, ImGuiWindowFlags_NoSavedSettings)) return;
+    const bool titleClose = ui::modalCloseButton();
+    recordUiControl(st, "dx-strings-title-close");
+    if (titleClose) {
+        ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+        return;
+    }
     pollBrowseLoad(panel);
     const auto used = currentUsage(st);
     const auto pageButton = [&](Panel::Page page, const char* label, const char* id) {
@@ -859,6 +875,8 @@ void drawDxLocalization(Application& app, WorkspaceState& st) {
     const auto rowsHeight = [&] {
         return std::max(40 * scale, ImGui::GetContentRegionAvail().y - 2 * ImGui::GetFrameHeightWithSpacing());
     };
+    const auto record = [&](const char* key) { recordUiControl(st, key); };
+    bool close = false;
     if (panel.page == Panel::Page::Browse) {
         drawBrowseFilters(app, st);
         const bool hasSelected = panel.selectedRow >= 0;
@@ -878,34 +896,37 @@ void drawDxLocalization(Application& app, WorkspaceState& st) {
         ImGui::Separator();
         ImGui::AlignTextToFramePadding();
         ImGui::TextDisabled("双击词条可绑定到选中节点");
-        const float buttonsWidth = ImGui::CalcTextSize("绑定到节点").x + ImGui::CalcTextSize("关闭").x +
+        const float buttonsWidth = ui::dialogButtonTextWidth("绑定到节点") + ui::dialogButtonTextWidth("关闭") +
             4 * style.FramePadding.x + style.ItemSpacing.x;
         sameLineAtRight(buttonsWidth);
         const bool canBind = panel.selectedRow >= 0 && canBindSelected(st) && !aiDocumentBusy(app, st);
-        ImGui::BeginDisabled(!canBind);
-        const bool bind = ImGui::Button("绑定到节点");
-        recordUiControl(st, "dx-strings-bind");
-        ImGui::EndDisabled();
-        if (canBind && (bind || doubleClick)) {
+        const ui::DialogButton buttons[] = {
+            {"绑定到节点", "dx-strings-bind", nullptr, canBind},
+            {"关闭", "dx-strings-close"},
+        };
+        const int clicked = ui::dialogButtons(record, buttons, footerOptions);
+        close = clicked == 1;
+        if (canBind && (clicked == 0 || doubleClick)) {
             panel.status = bindSelected(st);
-            if (panel.status.empty()) { st.preview.previewInvalidated = true; ImGui::CloseCurrentPopup(); }
+            if (panel.status.empty()) { st.preview.previewInvalidated = true; close = true; }
         }
-        ImGui::SameLine();
     } else {
         ImGui::SetNextItemWidth(-1);
         ImGui::InputTextWithHint("##string-search", "搜索表名或 ID", panel.search, sizeof(panel.search));
         recordUiControl(st, "dx-strings-search");
         drawUsedRows(st, used, rowsHeight());
+        ImGui::Separator();
+        const ui::DialogButton buttons[] = {{"关闭", "dx-strings-close"}};
+        close = ui::dialogButtons(record, buttons, footerOptions) == 0;
     }
-    if (ImGui::Button("关闭")) ImGui::CloseCurrentPopup();
-    recordUiControl(st, "dx-strings-close");
+    if (close) ImGui::CloseCurrentPopup();
     if (panel.form.mode == Panel::Edit::None) {
         const auto& status = panel.page == Panel::Page::Browse && panel.status.empty() ? panel.browse.error : panel.status;
         if (!status.empty()) ImGui::TextWrapped("%s", status.c_str());
         else if (panel.page == Panel::Page::Browse && panel.targetComponent >= 0 && !targetComponentValid(st))
             ImGui::TextDisabled("绑定目标已失效，请重新打开字符串表");
     }
-    drawEdit(app, st, used);
+    if (!close) drawEdit(app, st, used);
     ImGui::EndPopup();
 }
 

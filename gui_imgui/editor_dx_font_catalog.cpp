@@ -8,6 +8,7 @@
 #include "editor_workspace.h"
 #include "editor_ai_controller.h"
 #include "editor_platform.h"
+#include "ui_widgets.h"
 
 #include <algorithm>
 #include <cmath>
@@ -609,45 +610,20 @@ ordered_json unsavedReferences(const Application& app, const WorkspaceState& st,
     return references;
 }
 
-float footerButtonWidth(const char* label) {
-    return ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2;
-}
-
-void alignFooterRight(float width) {
-    ImGui::SameLine();
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.f, ImGui::GetContentRegionAvail().x - width));
-}
-
-void drawEditActions(Application& app, Panel& panel, WorkspaceState& st, const ordered_json* selected) {
-    const char* save = panel.edit == Edit::Remove ? "确认删除" : panel.showColors ? "保存颜色" : "保存方案";
-    alignFooterRight(footerButtonWidth("取消编辑") + ImGui::GetStyle().ItemSpacing.x + footerButtonWidth(save));
-    const bool cancel = ImGui::Button("取消编辑");
-    recordUiControl(st, "dx-font-cancel");
-    if (cancel) {
-        cancelEdit(panel);
-        panel.status.clear();
-        return;
+void saveEdit(Application& app, Panel& panel, WorkspaceState& st, const ordered_json* selected) {
+    ordered_json action{{"collection", collection(panel)}};
+    if (panel.edit == Edit::Remove) {
+        action["action"] = "remove";
+        action["key"] = panel.selected;
+    } else if (panel.edit == Edit::Update) {
+        action["action"] = "update";
+        action["key"] = panel.selected;
+        action["patch"] = panel.draft;
+    } else {
+        action["action"] = "create";
+        action["value"] = panel.draft;
     }
-    ImGui::SameLine();
-    ImGui::BeginDisabled(panel.staleDraft || (panel.showColors && panel.edit != Edit::Remove &&
-        (!panel.form.hexValid || !validColorRgb(panel.draft["rgb"].get<Rgb>()))));
-    if (ImGui::Button(save)) {
-        ordered_json action{{"collection", collection(panel)}};
-        if (panel.edit == Edit::Remove) {
-            action["action"] = "remove";
-            action["key"] = panel.selected;
-        } else if (panel.edit == Edit::Update) {
-            action["action"] = "update";
-            action["key"] = panel.selected;
-            action["patch"] = panel.draft;
-        } else {
-            action["action"] = "create";
-            action["value"] = panel.draft;
-        }
-        startJob(panel, std::move(action), unsavedReferences(app, st, panel, selected));
-    }
-    recordUiControl(st, "dx-font-save");
-    ImGui::EndDisabled();
+    startJob(panel, std::move(action), unsavedReferences(app, st, panel, selected));
 }
 
 inspector::SchemeSample makeSample(const ordered_json& row, const std::string& resource,
@@ -985,18 +961,51 @@ bool requestLeaveEdit(Panel& panel, Panel::LeaveEdit action, int row = -1) {
     return false;
 }
 
-bool drawDiscardPrompt(Panel& panel) {
+bool drawDiscardPrompt(Panel& panel, WorkspaceState& st) {
     bool closing = false;
     if (!ImGui::BeginPopupModal("未保存的修改", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return false;
+    const bool close = ui::modalCloseButton();
+    recordUiControl(st, "dx-font-discard-title-close");
     ImGui::TextUnformatted("当前修改尚未保存。可以继续编辑后保存，也可以放弃修改。");
-    if (ImGui::Button("继续编辑")) ImGui::CloseCurrentPopup();
-    ImGui::SameLine();
-    if (ImGui::Button("放弃修改")) {
+    const ui::DialogButton buttons[] = {{"继续编辑", "dx-font-continue-edit"}, {"放弃修改", "dx-font-discard-edit"}};
+    const int action = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons, ui::DialogOptions{-1});
+    if (action == 1)
         closing = leaveEdit(panel, panel.leaveEdit, panel.nextRow);
-        ImGui::CloseCurrentPopup();
-    }
+    if (close || action >= 0) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
     return closing;
+}
+
+bool drawFooter(Application& app, WorkspaceState& st, Panel& panel, bool closeRequested) {
+    const bool editing = panel.edit != Edit::None;
+    const bool selectColor = panel.colorSelection.has_value();
+    const bool selecting = selectColor || (!panel.showColors && panel.target);
+    const auto* selected = selectedRow(panel);
+    const bool canApply = !editing && selecting && selected && (selectColor
+        ? !isShadowedColor(panel, *selected) : validTarget(app, st, *panel.target));
+    const bool canSave = !panel.staleDraft && (!editing || !panel.showColors || panel.edit == Edit::Remove ||
+        (panel.form.hexValid && validColorRgb(panel.draft["rgb"].get<Rgb>())));
+    const char* save = panel.edit == Edit::Remove ? "确认删除" : panel.showColors ? "保存颜色" : "保存方案";
+    const ui::DialogButton buttons[] = {
+        {"重新载入", "dx-font-reload"},
+        {selectColor ? "返回字体方案" : "关闭", "dx-font-close"},
+        editing ? ui::DialogButton{"取消编辑", "dx-font-cancel"}
+                : ui::DialogButton{selectColor ? "使用此颜色" : "应用到当前控件",
+                      selectColor ? "dx-font-use-color" : "dx-font-apply", nullptr, canApply},
+        {save, "dx-font-save", nullptr, canSave},
+    };
+    const int count = editing ? 4 : selecting ? 3 : 2;
+    const int action = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons, count, {-1});
+    if (closeRequested || action == 1)
+        return requestLeaveEdit(panel, selectColor ? Panel::LeaveEdit::ReturnToScheme : Panel::LeaveEdit::Close);
+    if (action == 0) return requestLeaveEdit(panel, Panel::LeaveEdit::Reload);
+    if (action == 2) {
+        if (!editing) return applySelection(app, st, panel);
+        cancelEdit(panel);
+        panel.status.clear();
+    }
+    if (action == 3) saveEdit(app, panel, st, selected);
+    return false;
 }
 
 void drawDetails(Application& app, WorkspaceState& st, Panel& panel) {
@@ -1081,6 +1090,8 @@ void drawDxFontCatalog(Application& app, WorkspaceState& st) {
     if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_NoSavedSettings)) return;
 
     const bool loading = panel.task.valid();
+    const bool closeRequested = ui::modalCloseButton(!loading);
+    recordUiControl(st, "dx-font-title-close");
     ImGui::BeginDisabled(loading || panel.edit != Edit::None);
     if (panel.colorSelection) {
         const auto field = panel.colorSelection->field;
@@ -1126,30 +1137,11 @@ void drawDxFontCatalog(Application& app, WorkspaceState& st) {
     ImGui::EndChild();
     if (panel.manageColorField != Panel::ColorField::None) enterColorSelection(panel);
 
-    if (ImGui::Button("重新载入")) requestLeaveEdit(panel, Panel::LeaveEdit::Reload);
-    recordUiControl(st, "dx-font-reload");
-    ImGui::SameLine();
-    if (ImGui::Button(panel.colorSelection ? "返回字体方案" : "关闭")) {
-        closing |= requestLeaveEdit(panel, panel.colorSelection ? Panel::LeaveEdit::ReturnToScheme : Panel::LeaveEdit::Close);
-    }
-    recordUiControl(st, "dx-font-close");
-    const bool selectColor = panel.colorSelection.has_value();
-    if (panel.edit != Edit::None) drawEditActions(app, panel, st, selectedRow(panel));
-    else if (selectColor || (!panel.showColors && panel.target)) {
-        const auto* selected = selectedRow(panel);
-        const bool canApply = selected && (selectColor
-            ? !isShadowedColor(panel, *selected) : validTarget(app, st, *panel.target));
-        const char* action = selectColor ? "使用此颜色" : "应用到当前控件";
-        alignFooterRight(footerButtonWidth(action));
-        ImGui::BeginDisabled(!canApply);
-        if (ImGui::Button(action)) closing |= applySelection(app, st, panel);
-        recordUiControl(st, selectColor ? "dx-font-use-color" : "dx-font-apply");
-        ImGui::EndDisabled();
-    }
+    closing |= drawFooter(app, st, panel, closeRequested);
     ImGui::EndDisabled();
     if (!panel.status.empty()) ImGui::TextWrapped("%s", panel.status.c_str());
     else if (panel.target && !validTarget(app, st, *panel.target)) ImGui::TextDisabled("原控件已失效");
-    closing |= drawDiscardPrompt(panel);
+    closing |= drawDiscardPrompt(panel, st);
     if (closing) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }

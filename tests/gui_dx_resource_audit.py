@@ -53,17 +53,27 @@ def main():
         actions = hover_click(4, "menu-tools") + hover_click(10, "dx-ui-resource-audit")
         actions += hover_click(17, "dx-audit-start") + [act(24, "wait", ms=1800)]
 
-        def audit(name):
-            report, before, after = ui.run(args.exe.resolve(), name, actions, frames=35, data=fixture())
+        def audit(name, *, title_close=False):
+            script = actions
+            if title_close:
+                script = actions + [act(29, "layout-checkpoint")] + hover_click(32, "dx-audit-title-close")
+            report, before, after = ui.run(args.exe.resolve(), name, script, frames=38, data=fixture())
             state = report["dxResourceAudit"]
             assert state["status"] == "报告已生成" and not state["running"], state
-            assert "dx-audit-open" in report["controls"] and before == after and not report["dirty"]
+            assert before == after and not report["dirty"]
+            controls = report["controls"]
+            if title_close:
+                assert "dx-audit-open" not in controls, controls
+                controls = next(event["controls"] for event in report["events"] if event["op"] == "layout-checkpoint")
+            start, opened, close, title = [controls[key] for key in
+                ("dx-audit-start", "dx-audit-open", "dx-audit-close", "dx-audit-title-close")]
+            assert start[2] < opened[0] and opened[2] < close[0] and abs(close[2] - title[2]) < 24, controls
             path = Path(state["report"])
             assert path.is_relative_to(root / "app-data/PrefabPreview/resource-audit")
             assert not (scanner / path.name).exists()
             return snapshot(path)
 
-        first = audit("dx_audit_first_scan")
+        first = audit("dx_audit_first_scan", title_close=True)
         assert len(first["F"]) == 2 and len(first["G"]) == 1 and first["S"]["compare"] is None
         assert any("fixture.lua" in path for path in first["P"]), first["P"]
         (texture / "new.bin").write_bytes(b"added resource")

@@ -5,6 +5,7 @@
 #include "editor_test_driver.h"
 #include "editor_workspace.h"
 #include "sha256.h"
+#include "ui_widgets.h"
 
 namespace editor {
 namespace {
@@ -143,32 +144,42 @@ void drawDxResourceAudit(Application& app, WorkspaceState& st) {
     }
     ImGui::SetNextWindowSize(ImVec2(530 * app.theme.scale, 0), ImGuiCond_Appearing);
     if (!ImGui::BeginPopupModal(panelTitle, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
+    const bool titleClose = ui::modalCloseButton();
+    recordUiControl(st, "dx-audit-title-close");
+    if (titleClose) {
+        ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+        return;
+    }
     if (!state.scanner.empty()) ImGui::TextWrapped("%s", state.scanner.parent_path().parent_path().u8string().c_str());
     if (!state.status.empty()) ImGui::TextWrapped("%s", state.status.c_str());
+    const auto record = [&](const char* key) { recordUiControl(st, key); };
+    const ui::DialogOptions options{-1, ui::DialogEnterPolicy::Disabled, -1};
+    bool close = false;
     if (state.process) {
         ImGui::ProgressBar(-float(ImGui::GetTime() + 0.01), ImVec2(-1, 0), "");
-        if (ImGui::Button("停止扫描")) {
+        const ui::DialogButton buttons[] = {{"停止扫描", "dx-audit-cancel"}, {"关闭", "dx-audit-close"}};
+        const int clicked = ui::dialogButtons(record, buttons, options);
+        if (clicked == 0) {
             state.closeProcess();
             state.status = "已停止扫描";
         }
-        recordUiControl(st, "dx-audit-cancel");
+        close = clicked == 1;
     } else {
-        ImGui::BeginDisabled(state.report.empty() || !regularFile(state.scanner / "audit.py"));
-        if (ImGui::Button("生成审计报告")) startAudit(state);
-        recordUiControl(st, "dx-audit-start");
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        ImGui::BeginDisabled(!regularFile(state.report));
-        if (ImGui::Button("打开审计报告")) {
+        const ui::DialogButton buttons[] = {
+            {"生成审计报告", "dx-audit-start", nullptr, !state.report.empty() && regularFile(state.scanner / "audit.py")},
+            {"打开审计报告", "dx-audit-open", nullptr, regularFile(state.report)},
+            {"关闭", "dx-audit-close"},
+        };
+        const int clicked = ui::dialogButtons(record, buttons, options);
+        if (clicked == 0) startAudit(state);
+        if (clicked == 1) {
             const auto result = ShellExecuteW(app.platform.window, L"open", state.report.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             if (reinterpret_cast<INT_PTR>(result) <= 32) state.status = "无法打开报告：" + state.report.u8string();
         }
-        recordUiControl(st, "dx-audit-open");
-        ImGui::EndDisabled();
+        close = clicked == 2;
     }
-    ImGui::SameLine();
-    if (ImGui::Button("关闭")) ImGui::CloseCurrentPopup();
-    recordUiControl(st, "dx-audit-close");
+    if (close) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
 

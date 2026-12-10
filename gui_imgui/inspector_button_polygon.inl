@@ -107,9 +107,15 @@ void Inspector::polygonEditor() {
              catch (const std::exception& ex) { state.error=ex.what(); }
     }
     record("polygon:generate");
-    if (ImGui::Button("清除")) { state.points.clear(); state.edited=true; state.error.clear(); }
-    record("polygon:clear"); ImGui::SameLine();
-    if (ImGui::Button("应用")) {
+    const ui::DialogButton buttons[] = {
+        {"清除", "polygon:clear"},
+        {"应用", "polygon:apply"},
+        {"取消", "polygon:cancel"},
+    };
+    const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons,
+                                           {-1, ui::DialogEnterPolicy::Disabled});
+    if (clicked == 0) { state.points.clear(); state.edited=true; state.error.clear(); }
+    if (clicked == 1) {
         if (document_->doc.arr[id].value("buttonHitPolygon",std::string{})!=state.original)
             state.error="轮廓已在其他位置更改，请重新打开";
         else try {
@@ -117,9 +123,7 @@ void Inspector::polygonEditor() {
             visible=false;
         } catch (const std::exception& ex) { state.error=ex.what(); }
     }
-    record("polygon:apply"); ImGui::SameLine();
-    if (ImGui::Button("取消") || ImGui::IsKeyPressed(ImGuiKey_Escape,false)) visible=false;
-    record("polygon:cancel");
+    if (clicked == 2 || ImGui::IsKeyPressed(ImGuiKey_Escape,false)) visible=false;
     if (!state.error.empty()) ImGui::TextWrapped("%s",state.error.c_str());
     if (!state.imageError.empty()) ImGui::TextDisabled("%s",state.imageError.c_str());
     propertyLabels["polygon:error"]=state.error;

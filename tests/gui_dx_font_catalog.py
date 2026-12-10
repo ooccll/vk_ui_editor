@@ -119,6 +119,44 @@ def test_picker(exe, root, fixture):
     assert [file.read_bytes() for file in configs] == original
 
 
+def test_close_and_footer(exe, root, fixture):
+    config = root / "JX3Native/ui/Scheme/Elem/Font.ini"
+    original = config.read_bytes()
+    actions = [act(3, "scroll", y=1500)] + hover_click(8, label.FONT_SCHEME + ":choose")
+    actions += [act(17, "wait", ms=950), act(21, "layout-checkpoint")]
+    actions += hover_click(24, "dx-font-edit") + [act(28, "wait", ms=350)]
+    actions += hover_click(33, "dx-font-outline-enabled")
+    actions += hover_click(40, "dx-font-title-close") + [act(46, "layout-checkpoint")]
+    actions += hover_click(50, "dx-font-discard-title-close") + [act(54, "layout-checkpoint"), act(57, "wait", ms=250)]
+    actions += hover_click(60, "dx-font-text-color-manage") + [act(65, "layout-checkpoint")]
+    actions += hover_click(69, "dx-font-title-close") + [act(74, "layout-checkpoint")]
+    actions += hover_click(78, "dx-font-title-close") + [act(84, "layout-checkpoint")]
+    actions += hover_click(88, "dx-font-discard-edit") + [act(93, "layout-checkpoint")]
+    actions += hover_click(97, label.FONT_SCHEME + ":choose") + [act(105, "wait", ms=950)]
+    actions += hover_click(111, "dx-font-title-close") + [act(116, "layout-checkpoint")]
+    report, before, after = label.run(exe, "dx_font_catalog_close", actions, data=fixture)
+    opened, guarded, kept, colors, returned, prompted, discarded, closed = (
+        event["controls"] for event in report["events"] if event["op"] == "layout-checkpoint"
+    )
+
+    def check_footer(controls, title_close, keys):
+        assert all(key in controls for key in (title_close, *keys)), sorted(controls)
+        buttons = [controls[key] for key in keys]
+        assert all(button[1] == buttons[0][1] for button in buttons), buttons
+        assert all(0 <= right[0] - left[2] <= 16 for left, right in zip(buttons, buttons[1:])), buttons
+        close = controls[title_close]
+        assert abs(buttons[-1][2] - close[2]) <= 2 * (close[2] - close[0]), (buttons, close)
+
+    check_footer(opened, "dx-font-title-close", ("dx-font-reload", "dx-font-close", "dx-font-apply"))
+    check_footer(guarded, "dx-font-discard-title-close", ("dx-font-continue-edit", "dx-font-discard-edit"))
+    check_footer(kept, "dx-font-title-close", ("dx-font-reload", "dx-font-close", "dx-font-cancel", "dx-font-save"))
+    check_footer(colors, "dx-font-title-close", ("dx-font-reload", "dx-font-close", "dx-font-use-color"))
+    assert "dx-font-discard-title-close" not in kept and "dx-font-save" in returned
+    assert "dx-font-discard-edit" in prompted
+    assert all("dx-font-title-close" not in state for state in (discarded, closed))
+    assert before == after and not report["dirty"] and config.read_bytes() == original
+
+
 def test_scheme_samples(exe, root, fixture):
     config = root / "JX3Native/ui/Scheme/Elem/Font.ini"
     original = config.read_bytes()
@@ -209,6 +247,7 @@ def main():
         fixture[label.EXT]["fontSchemeId"] = 7
         test_scaled_previews(args.exe.resolve(), root, fixture)
         test_picker(args.exe.resolve(), root, fixture)
+        test_close_and_footer(args.exe.resolve(), root, fixture)
         test_maintenance(args.exe.resolve(), root, fixture)
         test_scheme_samples(args.exe.resolve(), root, fixture)
 

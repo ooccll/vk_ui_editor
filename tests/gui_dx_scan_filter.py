@@ -114,16 +114,25 @@ def assert_colors(path, hidden):
         assert (rgba in colors) == (name not in hidden), (path, name, rgba)
 
 
-def inspect(exe, name, data, *, flip=False, active=False, enabled=False, invalid=False):
+def inspect(exe, name, data, *, flip=False, active=False, enabled=False, invalid=False, title_close=False):
     image = ui.OUT / f"{name}_preview.png"
     actions = [ready(1)] + hover_click(5, "menu-tools") + hover_click(11, "dx-resource-scan-filter")
     if flip:
         actions += hover_click(18, "dx-scan-filter-enabled")
     actions += [act(26, "preview-save", path=str(image))]
+    if title_close:
+        actions += [act(27, "layout-checkpoint")] + hover_click(30, "dx-scan-filter-title-close")
     report, before, after = ui.run(exe, name, actions, data=data, frames=34,
                                   extra=("--preview-renderer", "cpu"))
     assert before == after and report["document"] == data and not report["dirty"], name
-    assert "dx-scan-filter-close" in report["controls"], name
+    controls = report["controls"]
+    if title_close:
+        assert "dx-scan-filter-close" not in controls, name
+        controls = next(event["controls"] for event in report["events"] if event["op"] == "layout-checkpoint")
+    close = controls["dx-scan-filter-close"]
+    open_rules = controls["dx-scan-filter-open-rules"]
+    title = controls["dx-scan-filter-title-close"]
+    assert open_rules[2] < close[0] and abs(close[2] - title[2]) < 24, controls
     state = report["dxResourceScanFilter"]
     assert state["active"] is active and state["enabled"] is enabled, (name, state)
     assert bool(state["error"]) is invalid, (name, state)
@@ -147,7 +156,7 @@ def main():
 
         data, rules_path, product = dx_data(root / "primary")
         original_assets = {path: path.read_bytes() for path in product.rglob("*") if path.is_file()}
-        inspect(exe, "dx_scan_filter_default", data)
+        inspect(exe, "dx_scan_filter_default", data, title_close=True)
         inspect(exe, "dx_scan_filter_enable_next_launch", data, flip=True, enabled=True)
         inspect(exe, "dx_scan_filter_after_restart", data, active=True, enabled=True)
 
@@ -161,8 +170,9 @@ def main():
         assert all(path.read_bytes() == content for path, content in original_assets.items())
 
         project(root / "vk", dx=False)
-        report, before, after = ui.run(exe, "vk_scan_filter_entry_absent", [ready(1)], data=data)
-        assert before == after and "menu-tools" not in report["controls"], report["controls"]
+        actions = [ready(1)] + hover_click(5, "menu-tools")
+        report, before, after = ui.run(exe, "vk_scan_filter_entry_absent", actions, data=data)
+        assert before == after and "menu-prefab-usage" in report["controls"], report["controls"]
         assert "dx-resource-scan-filter" not in report["controls"]
 
 

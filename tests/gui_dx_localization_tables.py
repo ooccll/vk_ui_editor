@@ -295,6 +295,31 @@ def test_edit_dialog_width(exe):
     assert len(widths) == 4 and widths[0] > 0 and len(set(widths)) == 1, widths
 
 
+def test_dialog_close(exe, primary):
+    original = primary.read_bytes()
+    actions = open_panel() + [act(14, "wait", ms=100)]
+    actions += hover_click(20, entry(PRIMARY, SHARED)) + hover_click(27, PREFIX + "edit")
+    actions += ui.text_edit(34, PREFIX + "text", UPDATED, enter=False)
+    actions += [act(41, "layout-checkpoint")]
+    actions += hover_click(45, PREFIX + "edit-title-close") + [act(50, "layout-checkpoint")]
+    actions += hover_click(54, PREFIX + "used") + [act(60, "layout-checkpoint")]
+    actions += hover_click(65, PREFIX + "title-close") + [act(70, "layout-checkpoint")]
+    report, before, after = run(exe, "dx_strings_close_with_title_button", actions)
+    assert_no_prefab_edit(report, before, after)
+    assert primary.read_bytes() == original
+    edit, browse, used, closed = [event["controls"] for event in report["events"]
+                                  if event["op"] == "layout-checkpoint"]
+    assert PREFIX + "text" in edit and PREFIX + "text" not in browse
+    assert entry(PRIMARY, SHARED) in browse and PREFIX + "search" in used
+    assert PREFIX + "title-close" not in closed and PREFIX + "close" not in closed
+    for controls, footer, title in ((edit, "cancel-edit", "edit-title-close"),
+                                    (browse, "close", "title-close"),
+                                    (used, "close", "title-close")):
+        left, _, right, _ = controls[PREFIX + footer]
+        title_right = controls[PREFIX + title][2]
+        assert abs(right - title_right) < (right - left) * 0.5
+
+
 def test_cancel_duplicate(exe, primary, tips):
     old_primary = primary.read_bytes()
     old_tips = tips.read_bytes()
@@ -392,7 +417,7 @@ def test_vk(exe):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
-    parser.add_argument("--stage", choices=("usage", "inspector", "crud", "references", "locale", "vk", "table-filter", "refresh", "dialog-width"))
+    parser.add_argument("--stage", choices=("usage", "inspector", "crud", "references", "locale", "vk", "table-filter", "refresh", "dialog-width", "dialog-close"))
     args = parser.parse_args()
     with TemporaryDirectory(prefix="dx-localization-") as directory:
         root = Path(directory)
@@ -408,6 +433,8 @@ def main():
             test_cancel_duplicate(exe, primary, tips)
         if args.stage in (None, "dialog-width"):
             test_edit_dialog_width(exe)
+        if args.stage in (None, "dialog-close"):
+            test_dialog_close(exe, primary)
         if args.stage in (None, "references"):
             test_project_references(exe, primary)
         if args.stage in (None, "locale"):

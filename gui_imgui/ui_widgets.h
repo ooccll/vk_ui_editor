@@ -52,6 +52,26 @@ inline void updateModalCenterState(const char* popupName) {
     state.size = size;
 }
 
+// Let the dialog route the title-bar X through its own cancellation or close action.
+inline bool modalCloseButton(bool enabled = true) {
+    auto* window = ImGui::GetCurrentWindow();
+    const auto title = window->TitleBarRect();
+    const auto& style = ImGui::GetStyle();
+    const ImVec2 position(title.Max.x - style.FramePadding.x - ImGui::GetFontSize(),
+                          title.Min.y + style.FramePadding.y);
+    const auto layer = window->DC.NavLayerCurrent;
+    window->DC.NavLayerCurrent = ImGuiNavLayer_Menu;
+    ImGui::PushClipRect(title.Min, title.Max, false);
+    ImGui::PushItemFlag(ImGuiItemFlags_NoNavDefaultFocus | ImGuiItemFlags_NoFocus, true);
+    ImGui::BeginDisabled(!enabled);
+    const bool pressed = ImGui::CloseButton(window->GetID("#CLOSE"), position);
+    ImGui::EndDisabled();
+    ImGui::PopItemFlag();
+    ImGui::PopClipRect();
+    window->DC.NavLayerCurrent = layer;
+    return pressed;
+}
+
 // Outline unchecked boxes without changing their fill or native checked colors.
 // Keep per-control check marks and restore the caller's style afterwards.
 inline bool checkbox(const char* label, bool* value, float scale) {

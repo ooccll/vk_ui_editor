@@ -408,6 +408,16 @@ void processListFileActions(Application& app, WorkspaceState& st) {
     ui::centerNextModal(title);
     if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
     ui::updateModalCenterState(title);
+    if (st.hdProject) {
+        const bool titleClose = ui::modalCloseButton();
+        recordUiControl(st, "result-file-title-close");
+        if (titleClose) {
+            a = {};
+            ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+            return;
+        }
+    }
     ImGui::TextWrapped("%s", a.path.c_str());
     if (a.kind == "create") {
         if (a.focus) { ImGui::SetKeyboardFocusHere(); a.focus = false; }
