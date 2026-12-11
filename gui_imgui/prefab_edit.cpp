@@ -146,9 +146,11 @@ const ordered_json& schema() {
             {"name", "dragTarget"}, {"label", "拖动目标"}, {"type", "cc.Node"}, {"default", nullptr},
             {"tooltip", "留空时拖动所属界面根，也可指定当前预制内的节点。导出时预制根需要恰好一个已填写脚本路径的 LuaBind。"}
         });
-        metadata[dxcomponent::loadPrefab]["fields"].push_back({
-            {"name", "prefabPath"}, {"label", "预制路径"}, {"type", "String"}, {"default", ""},
-            {"tooltip", "相对于当前工程 assets 的路径，仅用作编辑器标注。"}
+        metadata[dxcomponent::loadPrefab]["fields"] = ordered_json::array({
+            {{"name", "prefabPath"}, {"label", "预制路径"}, {"type", "String"}, {"default", ""},
+             {"tooltip", "相对于当前工程 assets 的路径，仅用作编辑器标注。"}},
+            {{"name", "iniSource"}, {"label", "INI来源"}, {"type", "String"}, {"default", ""},
+             {"tooltip", "填写 ui/Config/Default/xxx.ini#SectionName，留空表示未标注来源。"}}
         });
         auto& margins = metadata[pr::dxlayout::cellMarginType]["fields"];
         const auto addMargin = [&](const char* key, const char* label, const char* tooltip) {

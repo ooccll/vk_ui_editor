@@ -291,7 +291,8 @@ void editorPrefabNoteChecks(const fs::path& folder) {
     const int child = doc.createNode(root).nodeId;
     int note = -1, sprite = -1, alpha = -1, childNote = -1;
     check(doc.addComponent(root, noteType, &note).empty() && doc.doc.arr[note].at("_objFlags") == 16 &&
-          doc.value(note, "/prefabPath") == "", "DX creates an empty editor-only prefab annotation");
+          doc.value(note, "/prefabPath") == "" && doc.value(note, "/iniSource") == "",
+          "DX creates an empty editor-only prefab annotation with an optional INI source");
     check(doc.addComponent(root, "cc.Sprite", &sprite).empty(), "add Sprite after the editor-only note");
     const auto renderers = compIds(doc.doc.arr, root);
     check(renderers.size() == 3 && inspector::objectType(doc.doc.arr[renderers[0]]) == "cc.SpriteExt" &&
@@ -307,6 +308,31 @@ void editorPrefabNoteChecks(const fs::path& folder) {
     check(paste.error.empty() && paste.items.at(0).error.empty() && pasted.size() == 3 &&
           pasted[1] == paste.items.at(0).targetId && pasted[2] == childNote,
           "pasting a renderer after the note preserves nested Creator export order");
+
+    auto legacy = doc.doc.arr;
+    legacy[childNote]["prefabPath"] = "Prefab/目标.prefab";
+    legacy[childNote].erase("iniSource");
+    const auto legacyFile = folder / "project_hd" / "LegacyPrefabNote.prefab";
+    std::string error;
+    check(writeFileBin(legacyFile, dumpPrefab(legacy), error) && doc.load(legacyFile).empty(),
+          "open a DX prefab annotation saved before the INI source field was added");
+    const auto fields = doc.listProperties(childNote, inspector::PropertyList::Inspector);
+    const auto sourceField = std::find_if(fields.begin(), fields.end(), [](const auto& field) {
+        return field.key == "iniSource";
+    });
+    check(sourceField != fields.end() && sourceField->label == "INI来源" && sourceField->type == "String" &&
+          sourceField->tooltip.find("ui/Config/Default/xxx.ini#SectionName") != std::string::npos &&
+          inspector::propertyValue(doc.doc.arr[childNote], *sourceField) == "" && !doc.dirty(),
+          "legacy DX annotation displays the empty INI source with format help and stays clean");
+    const auto iniSource = "ui/Config/Default/示例.ini#动态节点";
+    check(doc.set(childNote, "/iniSource", iniSource).empty() && doc.value(childNote, "/iniSource") == iniSource &&
+          doc.undo() && doc.doc.arr == legacy && doc.redo(), "edit, undo and redo the INI source independently");
+    check(doc.save().empty() && doc.load(legacyFile).empty() && doc.value(childNote, "/iniSource") == iniSource &&
+          doc.value(childNote, "/prefabPath") == legacy[childNote]["prefabPath"],
+          "the authored INI source survives saving and reopening without changing the prefab path");
+    check(doc.set(childNote, "/iniSource", "").empty() && doc.save().empty() && doc.load(legacyFile).empty() &&
+          doc.value(childNote, "/iniSource") == "", "clearing the saved INI source leaves an empty annotation");
+
     EditDocument vk;
     vk.createEmpty(folder / "project");
     const auto rejected = vk.pasteComponents(rootId(vk.doc.arr), {noteCopy});

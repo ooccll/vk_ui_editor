@@ -336,11 +336,12 @@ function dxExportRegression() {
     const sprite = {__type__: 'cc.Sprite', _spriteFrame: {__uuid__: ids.sprite}};
     write(prefab, fixture([sprite]));
     const expected = result({prefab}, {stage_only: true});
+    const iniSource = 'ui/Config/Default/示例.ini#动态节点';
     for (const prefabPath of ['Samples/仅编辑器使用.prefab', {__uuid__: 'missing-editor-only-prefab'}]) {
-      write(prefab, fixture([{__type__: 'cc.NodeLoadPrefab-EditorOnly', _objFlags: 16, prefabPath}, sprite]));
+      write(prefab, fixture([{__type__: 'cc.NodeLoadPrefab-EditorOnly', _objFlags: 16, prefabPath, iniSource}, sprite]));
       const annotated = result({prefab}, {stage_only: true});
       check(annotated.json === expected.json && annotated.binary_base64 === expected.binary_base64,
-        'DX editor-only prefab note leaves JSON and ccreator unchanged');
+        'DX editor-only prefab note and INI source leave JSON and ccreator unchanged');
       const converted = worker.convert(project, prefab, defaults, '');
       check(converted.loadedSources.size === 1 && converted.loadedSources.has(prefab),
         'DX editor-only prefab note does not load an export dependency');
@@ -364,7 +365,7 @@ function dxExportRegression() {
     const baseline = result({prefab: instance}, {stage_only: true});
     check(find(JSON.parse(baseline.json), 'backgroundSpritePath') === 'Fonts/图片.png', 'DX nested Toggle exports its background');
     toggle[4]._components.unshift(ref(toggle.length));
-    toggle.push({__type__: 'cc.NodeLoadPrefab-EditorOnly', _objFlags: 16, node: ref(4), prefabPath: 'Samples/仅编辑器使用.prefab'});
+    toggle.push({__type__: 'cc.NodeLoadPrefab-EditorOnly', _objFlags: 16, node: ref(4), prefabPath: 'Samples/仅编辑器使用.prefab', iniSource});
     write(source, toggle);
     const annotated = result({prefab: instance}, {stage_only: true});
     check(annotated.json === baseline.json && annotated.binary_base64 === baseline.binary_base64,
