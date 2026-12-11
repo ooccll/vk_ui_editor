@@ -124,7 +124,7 @@ public:
     std::function<void(int)> openDxStringPicker;
     std::function<void(int, const std::string&, int)> openDxFontSchemePicker;
     std::function<void(int, const std::string&, const std::string&)> openDxNamedColorPicker;
-    std::function<bool()> dxFontInputImeBlocked;
+    std::function<bool()> dxSchemeInputImeBlocked;
     // 仅请求宿主定位，不改变 Inspector 当前节点或引用值。
     std::function<void(EditDocument&, int, uint64_t)> revealNodeReference;
     void restoreNodeReferenceFocus() { restoreReferenceFocus_ = !referenceFocusKey_.empty(); }
@@ -362,6 +362,7 @@ private:
     void refreshDxLabelSchemes();
     bool dxLabelFontLocked(int labelId);
     bool dxLabelManualFontLocked(int id, const std::string& path);
+    bool guardDxSchemeInputIme(ImGuiID inputId) const;
     void drawDxLabelScheme(int id, int depth, Property field);
     void drawDxFontSchemeInput(int id, const std::string& path, const Property& field, const ordered_json& value);
     void drawDxNamedColorInput(int id, const std::string& path, const ordered_json& value);

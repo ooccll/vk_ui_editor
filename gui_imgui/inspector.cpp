@@ -3643,6 +3643,17 @@ bool Inspector::dxLabelManualFontLocked(int id, const std::string& path) {
         isLabelManualFontProperty(propertyFor(object, path.substr(1)).name) && dxLabelFontLocked(id);
 }
 
+bool Inspector::guardDxSchemeInputIme(ImGuiID inputId) const {
+    const bool blocked = dxSchemeInputImeBlocked && dxSchemeInputImeBlocked();
+    if (blocked && ImGui::GetActiveID() == inputId) {
+        const auto guard = ImGui::GetID("##scheme-ime");
+        ImGui::SetKeyOwner(ImGuiKey_Enter, guard, ImGuiInputFlags_LockThisFrame);
+        ImGui::SetKeyOwner(ImGuiKey_KeypadEnter, guard, ImGuiInputFlags_LockThisFrame);
+        ImGui::SetKeyOwner(ImGuiKey_Escape, guard, ImGuiInputFlags_LockThisFrame);
+    }
+    return blocked;
+}
+
 void Inspector::drawDxFontSchemeInput(int id, const std::string& path, const Property& field, const ordered_json& value) {
     const bool chinese = language_ == InspectorLanguage::Chinese;
     const char* unavailable = chinese ? "（方案不可用）" : " (Unavailable)";
@@ -3666,19 +3677,10 @@ void Inspector::drawDxFontSchemeInput(int id, const std::string& path, const Pro
     auto buffer = owned ? query.text : caption;
     const auto& style = ImGui::GetStyle();
     const char* chooseLabel = chinese ? "选择" : "Select";
-    const char* clearLabel = chinese ? "清空" : "Clear";
-    const float buttonSpace = ImGui::CalcTextSize(chooseLabel).x + ImGui::CalcTextSize(clearLabel).x +
-        4 * style.FramePadding.x + 2 * style.ItemSpacing.x;
+    const float buttonSpace = ImGui::CalcTextSize(chooseLabel).x + 2 * style.FramePadding.x + style.ItemSpacing.x;
     ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - buttonSpace));
     if (owned && std::exchange(query.refocus, false)) ImGui::SetKeyboardFocusHere();
-    const bool wasActive = ImGui::GetActiveID() == inputId;
-    const bool imeBlocked = dxFontInputImeBlocked && dxFontInputImeBlocked();
-    if (wasActive && imeBlocked) {
-        const auto guard = ImGui::GetID("##font-scheme-ime");
-        ImGui::SetKeyOwner(ImGuiKey_Enter, guard, ImGuiInputFlags_LockThisFrame);
-        ImGui::SetKeyOwner(ImGuiKey_KeypadEnter, guard, ImGuiInputFlags_LockThisFrame);
-        ImGui::SetKeyOwner(ImGuiKey_Escape, guard, ImGuiInputFlags_LockThisFrame);
-    }
+    const bool imeBlocked = guardDxSchemeInputIme(inputId);
     struct Input {
         std::string& text;
         bool canNavigate;
@@ -3700,6 +3702,7 @@ void Inspector::drawDxFontSchemeInput(int id, const std::string& path, const Pro
         }, &input);
     ImGui::PopStyleColor();
     const bool inputActive = ImGui::IsItemActive();
+    const bool deactivated = ImGui::IsItemDeactivatedAfterEdit();
     const ImVec2 anchor = ImGui::GetItemRectMin(), end = ImGui::GetItemRectMax();
     record(key);
     propertyLabels[key + ":value"] = caption;
@@ -3712,15 +3715,14 @@ void Inspector::drawDxFontSchemeInput(int id, const std::string& path, const Pro
     const bool choose = ImGui::Button(chooseLabel);
     record(key + ":choose");
     ImGui::EndDisabled();
-    ImGui::SameLine();
-    ImGui::BeginDisabled(unset && buffer.empty());
-    const bool clear = ImGui::Button(clearLabel);
-    record(key + ":clear");
-    ImGui::EndDisabled();
-    if (choose || clear) {
+    if (choose) {
         if (owned) query = {};
-        if (choose) openDxFontSchemePicker(id, path, current);
-        else if (!unset) queueDxFontScheme(id, path, -1);
+        openDxFontSchemePicker(id, path, current);
+        return;
+    }
+    if (!field.readOnly && !imeBlocked && !unset && buffer.empty() && (entered || deactivated)) {
+        queueDxFontScheme(id, path, -1);
+        query = {};
         return;
     }
 
@@ -3815,59 +3817,59 @@ void Inspector::drawDxFontSchemeInput(int id, const std::string& path, const Pro
 void Inspector::drawDxNamedColorInput(int id, const std::string& path, const ordered_json& value) {
     const bool chinese = language_ == InspectorLanguage::Chinese;
     const char* chooseLabel = chinese ? "选择" : "Select";
-    const char* clearLabel = chinese ? "清空" : "Clear";
     const auto current = pr::strOr(value, "");
     const bool unset = value.is_null() || value == "";
     const auto* color = labelSchemeCatalog_ ? labelSchemeCatalog_->findColor(current) : nullptr;
-    const auto name = color ? color->name : (value.is_string() ? current : value.dump());
-    const auto caption = unset ? std::string(chinese ? "未设置" : "Not set") :
-        name + (color ? "" : chinese ? "（颜色不可用）" : " (Unavailable)");
+    const auto name = unset ? std::string{} : color ? color->name : scalarText(value);
     const auto key = fieldId(id, path);
-    propertyLabels[key + ":value"] = unset ? "" : name;
+    propertyLabels[key + ":value"] = name;
 
-    const auto& style = ImGui::GetStyle();
-    const float buttonSpace = ImGui::CalcTextSize(chooseLabel).x + ImGui::CalcTextSize(clearLabel).x +
-        4 * style.FramePadding.x + 2 * style.ItemSpacing.x;
-    const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x - buttonSpace);
+    const ImVec4 swatch = color ? ImVec4(color->rgb[0] / 255.0f, color->rgb[1] / 255.0f, color->rgb[2] / 255.0f, 1.0f)
+                                : ImVec4(0, 0, 0, 0);
     ImGui::BeginDisabled(!openDxNamedColorPicker);
-    const bool openCurrent = ImGui::Button("##current-color", ImVec2(width, 0));
+    const bool openCurrent = ImGui::ColorButton("##current-color", swatch,
+        ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop);
     record(key + ":current");
-    const auto min = ImGui::GetItemRectMin();
-    const auto max = ImGui::GetItemRectMax();
-    auto* draw = ImGui::GetWindowDrawList();
-    ImVec2 textPos(min.x + style.FramePadding.x, min.y + (max.y - min.y - ImGui::GetTextLineHeight()) * 0.5f);
-    if (color) {
-        const float side = ImGui::GetTextLineHeight() * 0.75f;
-        const ImVec2 start(textPos.x, min.y + (max.y - min.y - side) * 0.5f);
-        const ImVec2 end(start.x + side, start.y + side);
-        draw->PushClipRect(min, max, true);
-        draw->AddRectFilled(start, end, ImGui::GetColorU32(IM_COL32(color->rgb[0], color->rgb[1], color->rgb[2], 255)));
-        draw->AddRect(start, end, ImGui::GetColorU32(ImGuiCol_Border));
-        draw->PopClipRect();
-        textPos.x = end.x + style.ItemInnerSpacing.x;
-    }
-    const float textWidth = max.x - style.FramePadding.x - textPos.x;
-    if (textWidth > 0.0f)
-        clippedText(draw, textPos, textWidth, caption, ImGui::GetColorU32(unset ? ImGuiCol_TextDisabled : ImGuiCol_Text));
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) &&
-        ((!unset && !color) || ImGui::CalcTextSize(caption.c_str()).x > textWidth))
-        ImGui::SetTooltip("%s", caption.c_str());
+    ImGui::EndDisabled();
 
     ImGui::SameLine();
-    const bool choose = ImGui::Button(chooseLabel);
+    const auto& style = ImGui::GetStyle();
+    const float buttonSpace = ImGui::CalcTextSize(chooseLabel).x + 2 * style.FramePadding.x + style.ItemSpacing.x;
+    const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x - buttonSpace);
+    auto buffer = name;
+    buffer.resize(buffer.size() + 1);
+    const bool imeBlocked = guardDxSchemeInputIme(ImGui::GetID("##color-scheme"));
+    ImGui::SetNextItemWidth(width);
+    ImGui::PushItemFlag(ImGuiItemFlags_LiveEditOnInputText, false);
+    pushEditableTextColor(false);
+    const bool changed = ImGui::InputTextWithHint("##color-scheme", chinese ? "未设置" : "Not set",
+        buffer.data(), buffer.size(), ImGuiInputTextFlags_CallbackResize, resizeBuffer, &buffer);
+    ImGui::PopStyleColor();
+    ImGui::PopItemFlag();
     record(key);
+    if (!ImGui::IsItemActive() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        if (!unset && !color) ImGui::SetTooltip("%s%s", name.c_str(), chinese ? "（颜色不可用）" : " (Unavailable)");
+        else if (ImGui::CalcTextSize(name.c_str()).x + 2 * style.FramePadding.x > width)
+            ImGui::SetTooltip("%s", name.c_str());
+    }
+
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!openDxNamedColorPicker);
+    const bool choose = ImGui::Button(chooseLabel);
     record(key + ":choose");
     ImGui::EndDisabled();
-    if (openCurrent || choose) openDxNamedColorPicker(id, path, current);
-
-    ImGui::SameLine();
-    ImGui::BeginDisabled(unset);
-    if (ImGui::Button(clearLabel)) {
-        queue(id, path, "");
+    if (openCurrent || choose) {
+        openDxNamedColorPicker(id, path, current);
+    } else if (changed && !imeBlocked) {
+        const auto typed = trimSearchTerm(buffer.c_str());
+        const auto* selected = labelSchemeCatalog_ ? labelSchemeCatalog_->findColor(typed) : nullptr;
+        if (!typed.empty() && !selected) {
+            error = chinese ? "未找到颜色方案：" + typed : "Unknown color scheme: " + typed;
+            return;
+        }
+        queue(id, path, selected ? selected->name : "");
         error.clear();
     }
-    record(key + ":clear");
-    ImGui::EndDisabled();
 }
 
 void Inspector::drawDxLabelScheme(int id, int depth, Property field) {

@@ -109,6 +109,10 @@ def capture(frame, name):
     return act(frame, "preview-save", path=str(ui.OUT / (name + "_pixels.png")))
 
 
+def key(frame, value):
+    return [act(frame, "key", key=value, down=True), act(frame + 1, "key", key=value, down=False)]
+
+
 def run(exe, name, actions=(), data=None, backend="gpu", locale=""):
     actions = list(actions)
     return ui.run(
@@ -159,10 +163,11 @@ def test_schemes(exe, creator_project):
     baseline, before, after = run(exe, "appearance_defaults", [capture(5, "manual")], data=original)
     assert before == after and not baseline["dirty"]
     assert FONT_SCHEME in baseline["controls"] and COLOR_SCHEME in baseline["controls"]
+    assert all(f"{field}:clear" not in baseline["controls"] for field in (FONT_SCHEME, COLOR_SCHEME))
     actions = [act(3, "scroll", y=1500)] + ui.text_edit(8, FONT_SCHEME, "7 标", enter=False)
     actions += hover_click(18, FONT_SCHEME + ":choice:7")
     actions += [capture(22, "scheme"), act(24, "layout-checkpoint")]
-    actions += hover_click(30, COLOR_SCHEME) + [act(36, "wait", ms=950)]
+    actions += hover_click(30, COLOR_SCHEME + ":choose") + [act(36, "wait", ms=950)]
     actions += ui.text_edit(42, "dx-font-search", "#FFFF00", enter=False)
     actions += hover_click(51, "dx-font-color-row:gold") + hover_click(57, "dx-font-use-color")
     actions += [capture(64, "named"), act(68, "undo"), act(71, "tree-checkpoint"),
@@ -187,7 +192,7 @@ def test_schemes(exe, creator_project):
     assert reopened["propertyLabels"][FONT_SCHEME + ":value"] == "7 标题"
     assert reopened["propertyLabels"][COLOR_SCHEME + ":value"] == "gold"
 
-    clear = [act(3, "scroll", y=1500)] + hover_click(8, FONT_SCHEME + ":clear")
+    clear = [act(3, "scroll", y=1500)] + ui.clear_text(8, FONT_SCHEME)
     report, _, cleared_bytes = run(
         exe, "appearance_clear_scheme", clear + [capture(18, "color_only"), act(22, "save")], data=saved
     )
@@ -217,7 +222,7 @@ def test_color_picker(exe):
     actions += hover_click(31, "dx-font-color-row:blue")
     actions += [act(35, "layout-checkpoint"), act(36, "tree-checkpoint")]
     actions += hover_click(41, "dx-font-title-close") + [act(45, "tree-checkpoint")]
-    actions += hover_click(49, COLOR_SCHEME + ":choose") + [act(54, "wait", ms=950)]
+    actions += hover_click(49, COLOR_SCHEME + ":current") + [act(54, "wait", ms=950)]
     actions += ui.text_edit(58, "dx-font-search", "blue", enter=False)
     actions += hover_click(67, "dx-font-color-row:blue")
     actions += [act(70, "click", target="dx-font-color-row:blue"), act(71, "pointer", x=-1, y=-1, down=False)]
@@ -236,10 +241,13 @@ def test_color_picker(exe):
     assert expected[:EXT] == data[:EXT] and not report["error"]
     assert color_table.read_bytes() == original_table
 
-    clear = [act(3, "scroll", y=1500)] + hover_click(8, COLOR_SCHEME + ":clear")
-    result, _, cleared_bytes = run(
-        exe, "appearance_clear_color", clear + [capture(18, "scheme_color_fallback"), act(22, "save")], data=expected
-    )
+    clear = [act(3, "scroll", y=1500)] + ui.click(8, COLOR_SCHEME)
+    clear += key(10, "ctrl+a") + key(12, "backspace") + ui.click(16, FONT_SCHEME)
+    clear += [capture(21, "scheme_color_fallback"), act(25, "undo"), act(28, "tree-checkpoint"),
+              act(31, "redo"), act(35, "save")]
+    result, _, cleared_bytes = run(exe, "appearance_clear_color", clear, data=expected)
+    reverted = next(event for event in result["events"] if event["op"] == "tree-checkpoint")
+    assert reverted["document"] == expected and not reverted["dirty"]
     assert json.loads(cleared_bytes)[EXT] == {**data[EXT], "fontSchemeColorName": ""}
     assert result["propertyLabels"][COLOR_SCHEME + ":value"] == ""
     assert count_color("scheme_color_fallback", red=True) > 0
@@ -248,9 +256,6 @@ def test_color_picker(exe):
 def test_scheme_input(exe):
     data = fixture()
     data[EXT].update(fontSchemeId=7, fontSchemeColorName="gold")
-
-    def key(frame, value):
-        return [act(frame, "key", key=value, down=True), act(frame + 1, "key", key=value, down=False)]
 
     actions = [act(3, "scroll", y=1500)] + ui.copy_text(8, FONT_SCHEME)
     actions += ui.text_edit(20, FONT_SCHEME, "正 文", enter=False)
@@ -275,13 +280,28 @@ def test_scheme_input(exe):
     data[EXT]["fontSchemeId"] = 999
     actions = [act(3, "scroll", y=1500), act(5, "layout-checkpoint")]
     actions += ui.text_edit(8, FONT_SCHEME, "没有匹配的方案", enter=False) + key(17, "enter")
-    actions += [act(21, "tree-checkpoint")] + hover_click(26, FONT_SCHEME + ":clear") + [act(32, "save")]
+    actions += [act(21, "tree-checkpoint")] + ui.clear_text(26, FONT_SCHEME) + [act(38, "save")]
     result, _, after = run(exe, "appearance_clear_missing_scheme", actions, data=data)
     stale = next(e for e in result["events"] if e["op"] == "layout-checkpoint")["propertyLabels"]
     assert stale[FONT_SCHEME + ":value"] in {"999（方案不可用）", "999 (Unavailable)"}
     unchanged = next(e["document"] for e in result["events"] if e["op"] == "tree-checkpoint")
     assert unchanged == data
     assert json.loads(after)[EXT] == {**data[EXT], "fontSchemeId": -1}
+
+
+def test_color_input(exe):
+    data = fixture()
+    data[EXT].update(fontSchemeId=7, fontSchemeColorName="gold")
+    actions = [act(3, "scroll", y=1500)] + ui.text_edit(8, COLOR_SCHEME, "  BLUE  ")
+    actions += [act(19, "tree-checkpoint")] + ui.text_edit(23, COLOR_SCHEME, "red", enter=False)
+    actions += key(30, "escape") + [act(35, "tree-checkpoint")]
+    actions += ui.text_edit(39, COLOR_SCHEME, "missing-color")
+    result, _, _ = run(exe, "appearance_color_input", actions, data=data)
+
+    expected = {**data[EXT], "fontSchemeColorName": "blue"}
+    assert [e["document"][EXT] for e in result["events"] if e["op"] == "tree-checkpoint"] == [expected, expected]
+    assert result["document"][EXT] == expected and result["error"]
+    assert result["propertyLabels"][COLOR_SCHEME + ":value"] == "blue"
 
 
 def text_width(name):
@@ -480,6 +500,7 @@ def main():
             test_schemes(exe, args.creator_project)
             test_color_picker(exe)
             test_scheme_input(exe)
+            test_color_input(exe)
         if args.stage in (None, "localization"):
             test_localization(exe, args.creator_project)
         if args.stage in (None, "overflow"):

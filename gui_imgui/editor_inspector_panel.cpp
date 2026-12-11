@@ -337,7 +337,7 @@ void drawInspectorContents(Application& app, WorkspaceState& st) {
     st.panels.inspectorUi.openDxNamedColorPicker = [&app, &st](int component, const std::string& path, const std::string& current) {
         requestDxNamedColorPicker(app, st, component, path, current);
     };
-    st.panels.inspectorUi.dxFontInputImeBlocked = [&app] { return aiImeEnterBlocked(app); };
+    st.panels.inspectorUi.dxSchemeInputImeBlocked = [&app] { return aiImeEnterBlocked(app); };
     ImGui::BeginDisabled(bool(st.canvas.moveDrag) || aiDocumentBusy(app, st));
     st.panels.inspectorUi.draw(*st.editDocument, st.selection.selectedNodeId, documentContextPath(st), app.theme.scale,
         app.session.componentClipboard, st.preview.visualProbeIndex, selectedNodeIds(st, st.selection.selectedNodeId));
