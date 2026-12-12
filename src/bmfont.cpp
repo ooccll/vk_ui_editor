@@ -4,6 +4,7 @@
 #include "font_tables.h"
 #include "sprite_frame.h"
 #include "text_common.h"
+#include "text_label.h"
 
 #include <algorithm>
 #include <cmath>
@@ -412,6 +413,43 @@ bool bmMeasureAtScale(const BmFont& font, const std::vector<std::vector<uint32_t
     return true;
 }
 
+template<class Visit>
+double walkInlineBmFont(const BmFont& font, const std::string& text, double scale, double spacing, Visit visit) {
+    double pen = 0;
+    uint32_t previous = 0;
+    for (uint32_t cp : utf8ToCodepoints(text)) {
+        pen += bmKerning(font, previous, cp);
+        previous = cp;
+        const auto glyph = font.chars.find(static_cast<int>(cp));
+        if (glyph == font.chars.end()) continue;
+        visit(cp, glyph->second, pen);
+        pen += std::floor(glyph->second.xadvance * scale + spacing);
+    }
+    return pen;
+}
+
+void measureInlineBmFont(const BmFont& font, double scale, const BmFontLayoutOptions& options, BmFontLayout& layout) {
+    const auto& wrap = *options.inlineLayout;
+    layout = {};
+    layout.glyphScale = scale;
+    layout.contentWidth = wrap.width;
+    layout.contentHeight = layout.textHeight = wrap.height;
+    double firstGlyphTop = std::numeric_limits<double>::infinity();
+    for (const auto& line : wrap.lines) {
+        const int index = static_cast<int>(layout.lineWidths.size());
+        layout.lineWidths.push_back(line.width);
+        layout.textWidth = std::max(layout.textWidth, line.width);
+        walkInlineBmFont(font, line.text, scale, options.spacingX, [&](uint32_t cp, const BmFontChar& glyph, double pen) {
+            const double y = line.y + glyph.yoffset * scale;
+            if (glyph.height > 0) firstGlyphTop = std::min(firstGlyphTop, y);
+            layout.placements.push_back({cp, line.x + pen + glyph.xoffset * scale, y, index});
+        });
+    }
+    if (std::isfinite(firstGlyphTop)) {
+        for (auto& glyph : layout.placements) glyph.y -= firstGlyphTop;
+    }
+}
+
 void measureVerticalBmFont(const BmFont& font, const std::string& text, double nativeSize,
                            double requested, VerticalLabelOptions options, BmFontLayout& layout) {
     const double baseScale = requested / nativeSize;
@@ -465,6 +503,10 @@ double bmFontLineAdvance(const BmFont& font, const std::string& text, double fon
     return std::max(0.0, pen);
 }
 
+double bmFontInlineAdvance(const BmFont& font, const std::string& text, double fontSize, double spacingX) {
+    return walkInlineBmFont(font, text, fontSize / font.fontSize, spacingX, [](auto, const auto&, double) {});
+}
+
 bool measureBmFontText(const BmFont& font, const std::string& text,
                        const BmFontLayoutOptions& options, BmFontLayout& layout) {
     if (font.chars.empty() || font.pages.empty()) return false;
@@ -476,6 +518,10 @@ bool measureBmFontText(const BmFont& font, const std::string& text,
     }
     double requested = options.fontSize > 0.0 ? options.fontSize : nativeFontSize;
     requested = std::max(0.05, requested);
+    if (options.inlineLayout) {
+        measureInlineBmFont(font, requested / nativeFontSize, options, layout);
+        return true;
+    }
 
     const std::string normalized = normalizeNewlines(text);
     std::vector<std::vector<uint32_t>> paragraphs;
@@ -521,7 +567,7 @@ bool layoutBmFontGlyphs(const BmFont& font, const std::string& text,
         return false;
     }
     const int textHeightPx = static_cast<int>(std::nearbyint(layout.textHeight));
-    const int baseY = options.vertical ? sy
+    const int baseY = (options.vertical || options.inlineLayout) ? sy
         : options.verticalAlign == 0 ? sy + 1
         : options.verticalAlign == 2 ? sy + sh - textHeightPx - 1
         : sy + pyFloorDiv(sh - textHeightPx, 2);
@@ -545,7 +591,7 @@ bool layoutBmFontGlyphs(const BmFont& font, const std::string& text,
         const int dh = std::max(1, static_cast<int>(std::nearbyint(
             info.height * layout.glyphScale)));
         const int lineWidthPx = static_cast<int>(std::nearbyint(lineWidth));
-        const int baseX = options.vertical ? sx
+        const int baseX = (options.vertical || options.inlineLayout) ? sx
             : options.horizontalAlign == 1
                 ? sx + pyFloorDiv(sw - lineWidthPx, 2)
                 : options.horizontalAlign == 2

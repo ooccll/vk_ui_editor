@@ -80,6 +80,8 @@ function createOfflineDb(project, resources, defaults, cache = '') {
   const schema = path.join(project, 'packages', 'creator-luacpp-support', 'CreatorReader.fbs');
   const schemaText = isDx && fs.existsSync(schema) ? fs.readFileSync(schema, 'utf8') : '';
   const fullscreenWidgets = /targetType\s*:\s*WidgetTargetType/.test(schemaText);
+  const wrapLayout = /enum\s+LayoutType\s*:[^{]+\{[^}]*\bWrap\s*=\s*4\b/.test(schemaText) &&
+    /\bwrapRowReverse\s*:/.test(schemaText) && /\bwrapItemVerticalAlign\s*:/.test(schemaText);
   const modernTipDirections =
     /enum\s+ButtonTipsAlignment\s*:\s*\w+\s*\{\s*AUTO\s*=\s*1\b/.test(schemaText);
   const virtualFiles = new Map(), normalized = new Map(), loadedSources = new Map();
@@ -282,6 +284,14 @@ function createOfflineDb(project, resources, defaults, cache = '') {
       if (isDx && !fullscreenWidgets && o.__type__ === 'cc.Widget' && (o['_N$targetType'] === 1 ||
           (o['_N$sizeAnchorTargetType'] === 1 && (o.sizeAnchorWidth || o.sizeAnchorHeight)))) {
         throw Error('全屏 Widget 需要 DX r7137 或更新的导出器，请更新当前工程的 creator-luacpp-support：' + filename);
+      }
+      if (isDx && o.__type__ === 'cc.Layout' && (o['_N$layoutType'] ?? o._layoutType) === 4) {
+        if (!wrapLayout) {
+          throw Error('自动换行 Layout 需要 DX r7794 或更新的导出器，请更新当前工程的 creator-luacpp-support：' + filename);
+        }
+        o['_N$layoutType'] = 4;
+        o['_N$horizontalDirection'] ??= o._horizontalDirection ?? 0;
+        o['_N$verticalDirection'] ??= o._verticalDirection ?? 1;
       }
       if (isDx && o.__type__ === 'cc.NodeLoadPrefab-EditorOnly') {
         // Creator filters these references on the entry prefab. Nested sources bypass

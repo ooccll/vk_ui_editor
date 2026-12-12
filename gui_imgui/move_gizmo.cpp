@@ -1,4 +1,5 @@
 #include "move_gizmo.h"
+#include "layout_component.h"
 #include "dx_widget.h"
 #include "json_util.h"
 #include <cmath>
@@ -30,7 +31,8 @@ std::string MovePlan::prepare(const inspector::EditDocument& document, pr::Node&
         if (node.active) if (const auto* layout = node.parent->getEnabledComponent("cc.Layout")) {
             const auto& data = layout->json();
             const int kind = pr::intOr(pr::memberOr(data, "_N$layoutType", pr::member(data, "_layoutType")), 0);
-            if (kind >= 1 && kind <= 3) return "节点由父级 Layout 自动排列，无法直接移动";
+            if ((kind >= 1 && kind <= 3) || (document.isDxProject() && pr::usesDxWrapLayout(*node.parent)))
+                return "节点由父级 Layout 自动排列，无法直接移动";
         }
         parent = {node.parent->linA, node.parent->linB, node.parent->linC, node.parent->linD};
     }

@@ -9,7 +9,7 @@ import gui_inspector_edit as ui
 from gui_add_component import choose, open_menu
 from gui_ai_commands import action
 from gui_list_view import hover_click
-from layout_component_parity import fixture
+from layout_component_parity import add_component, fixture
 
 
 def test_cell_margin(exe, scroll, spacing_x, mode_x):
@@ -48,6 +48,49 @@ def test_cell_margin(exe, scroll, spacing_x, mode_x):
     spacing, _, _ = ui.run(exe, "dx_disabled_cell_margin", [scroll], data=saved, frames=14)
     assert spacing["propertyLabels"][spacing_x + ":locked"] == "true"
     assert mode_x + ":locked" not in spacing["propertyLabels"]
+
+
+def test_wrap(exe, scroll):
+    wrap_type = "4:/_N$layoutType"
+    horizontal = "4:/_N$horizontalDirection"
+    vertical = "4:/_N$verticalDirection"
+    item_align = "4:/_wrapItemVerticalAlign"
+    reverse = "4:/_wrapRowReverse"
+    data = fixture(1, width=100, vertical_direction=0)
+    steps = [scroll] + hover_click(11, wrap_type) + hover_click(17, wrap_type + ":option:WRAP")
+    steps += [action(22, "scroll", y=1200)]
+    steps += hover_click(28, horizontal) + hover_click(34, horizontal + ":option:RIGHT")
+    steps += hover_click(42, vertical) + hover_click(48, vertical + ":option:CENTER")
+    steps += hover_click(56, item_align) + hover_click(62, item_align + ":option:TOP")
+    steps += [action(70, "save")]
+    report, _, saved = ui.run(exe, "dx_wrap_edit_and_save", steps, data=data, frames=78)
+    saved = json.loads(saved)
+    layout = saved[4]
+    assert layout["_N$layoutType"] == 4 and layout["_N$horizontalDirection"] == 1
+    assert layout["_N$verticalDirection"] == 2 and layout["_wrapItemVerticalAlign"] == 0
+    assert layout["_wrapRowReverse"] == 1 and not report["dirty"]
+
+    steps = [scroll] + hover_click(12, reverse) + [action(20, "save")]
+    report, _, updated = ui.run(exe, "dx_wrap_reverse_reopen", steps, data=saved, frames=28)
+    assert json.loads(updated)[4]["_wrapRowReverse"] == 0 and not report["dirty"]
+    assert {horizontal, vertical, item_align, reverse, "4:/_N$spacingX", "4:/_N$spacingY"} <= report["controls"].keys()
+    assert "4:/_N$spacingModeX" not in report["controls"]
+
+
+def test_wrap_preview(exe):
+    data = fixture(4, resize=1, width=110,
+                   children=[("Block", 0, 0, 45, 16), ("Label", 0, 0, 20, 20)])
+    add_component(data, 3, "cc.Label", _isSystemFontUsed=True, _fontSize=20, _lineHeight=24,
+                  **{"_N$string": "WW\nW", "_N$fontFamily": "Arial", "_N$overflow": 0})
+    steps = [action(6, "preview-checkpoint"),
+             action(7, "bounds-pixel-oracle", node=3, kind="text", renderer="gpu")]
+    report, _, _ = ui.run(exe, "dx_wrap_gpu_preview", steps, data=data, frames=12,
+                         extra=("--preview-renderer", "gpu"))
+    events = {event["op"]: event for event in report["events"]}
+    preview = events["preview-checkpoint"]
+    text_pixels = events["bounds-pixel-oracle"]
+    assert preview["renderer"] == "gpu"
+    assert text_pixels["available"] and 70 <= text_pixels["bounds"]["height"] <= 86, text_pixels
 
 
 def main():
@@ -105,6 +148,8 @@ def main():
         assert layout["_N$spacingModeX"] == layout["_N$spacingModeY"] == 0
 
         test_cell_margin(exe, scroll, spacing_x, mode_x)
+        test_wrap(exe, scroll)
+        test_wrap_preview(exe)
 
         open_project(False)
         vk, before, after = ui.run(exe, "vk_layout_existing_fields", [scroll], data=json.loads(saved), frames=14)

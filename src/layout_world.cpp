@@ -5,6 +5,7 @@
 #include "layout_component.h"
 #include "layout_trace.h"
 
+#include "dx_layout.h"
 #include "dx_widget.h"
 
 #include <algorithm>
@@ -579,14 +580,19 @@ struct LayoutAccess {
     unsigned containerRead = 0, containerWrite = 0, childRead = 0, childWrite = 0;
     bool readsDescendants = false;
     unsigned marginCrossSize = 0, marginCrossPosition = 0;
+    bool wrapChildren = false;
 };
 
-LayoutAccess layoutAccess(const Comp& layout) {
+LayoutAccess layoutAccess(Node& node, const Comp& layout) {
     const ordered_json& data = layout.json();
-    const int kind = intOr(firstNonNull(data, "_N$layoutType", "_layoutType"), 0);
+    const int kind = dxlayout::layoutType(data);
     const int resize = intOr(member(data, "_resize"), 0);
     const bool container = resize == 1;
     const bool resizeChildren = resize == 2;
+    if (kind == dxlayout::wrap) {
+        if (!usesDxWrapLayout(node)) return {};
+        return {container ? kWidth : kSize, container ? kHeight : 0, kSize, kPosition, false, 0, 0, true};
+    }
     if (kind == 0) {
         return {0, container ? kSize : 0, container ? kPosition | kSize : 0, 0, true};
     }
@@ -723,7 +729,7 @@ private:
         for (Node* child : node->children) collect(child, entry.activeInHierarchy);
         if (entry.activeInHierarchy) entry.layout = node->getEnabledComponent("cc.Layout");
         if (entry.layout != nullptr) {
-            entry.access = layoutAccess(*entry.layout);
+            entry.access = layoutAccess(*node, *entry.layout);
             addTask(entry, TaskKind::Layout);
         }
     }
@@ -786,7 +792,11 @@ private:
         if (node != root_ && node->parent != nullptr) {
             const LayoutNode& parent = nodes_.at(node->parent->idx);
             const auto& access = parent.access;
-            if ((access.childWrite & fields) || ((access.marginCrossPosition & fields) &&
+            const bool readsFromSameLayout = tasks_[id].node->node->parent == parent.node;
+            const bool inlineSize = (fields & kSize) && access.wrapChildren && entry.activeInHierarchy &&
+                !readsFromSameLayout && entry.node->wrapLabelMetrics &&
+                !entry.node->effectiveText(*entry.node->label()).empty();
+            if ((access.childWrite & fields) || inlineSize || ((access.marginCrossPosition & fields) &&
                 layoutOwnsCellCrossPosition(*parent.node, *entry.node, access.marginCrossSize == kHeight))) {
                 depend(id, parent.task(TaskKind::Layout));
             }

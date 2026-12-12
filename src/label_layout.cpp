@@ -282,4 +282,22 @@ LabelLayout measureLabel(const ordered_json& labelData, const ordered_json& outl
     return out;
 }
 
+void applyWrapLabelLayout(LabelLayout& label, const WrapLabelLayout& wrap) {
+    label.width = wrap.width;
+    label.height = wrap.height;
+    label.canvasWidth = std::max(1.0, std::ceil(wrap.width + label.paddingLeft + label.paddingRight));
+    label.canvasHeight = std::max(1.0, std::ceil(wrap.height + label.paddingTop + label.paddingBottom));
+    label.left = -label.paddingLeft;
+    label.top = -label.paddingTop;
+    label.lines.clear();
+    label.widths.clear();
+    label.positions.clear();
+    for (const auto& line : wrap.lines) {
+        label.lines.push_back(line.text);
+        label.widths.push_back(line.width);
+        label.positions.emplace_back(label.paddingLeft + line.x,
+                                     label.paddingTop + line.y + label.fontSize * 0.87);
+    }
+}
+
 } // namespace pr

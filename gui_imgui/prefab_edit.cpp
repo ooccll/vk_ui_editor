@@ -1726,6 +1726,8 @@ ordered_json propertyValue(const ordered_json& o, const Property& p) {
         const auto& value = pr::firstNonNull(o, p.key.c_str(), p.name.c_str());
         return value.is_number() ? value : p.fallback;
     }
+    if (p.name == "wrapRowReverse" && objectType(o) == "cc.Layout")
+        return pr::dxlayout::wrapRowsReversed(o);
     const std::string key = storageKey(o, p);
     const int mask = flagMask(key);
     if (mask) return (o.value(flagsKey(key), 0) & mask) != 0;
@@ -1775,6 +1777,8 @@ std::vector<Property> properties(const ordered_json& o, PropertyList list, bool 
             out.push_back(fromJson({{"name", kBackgroundBlurKey}, {"label", "实时背景模糊"}, {"type", "Boolean"},
                 {"tooltip", "按精灵贴图的 Alpha 模糊下层内容。预览游戏场景时，可将场景截图作为临时参考图排在此节点之前。"}, {"default", false}}));
     }
+    const bool dxLayout = dxProject && t == "cc.Layout";
+    const bool wrap = dxLayout && pr::dxlayout::layoutType(o) == pr::dxlayout::wrap;
     std::set<std::string> used;
     for (auto& p : out) {
         applyExtraTooltip(t, p);
@@ -1798,11 +1802,20 @@ std::vector<Property> properties(const ordered_json& o, PropertyList list, bool 
         }
         if (p.type == "cc.HorizontalAlign") p.enums = {{"LEFT", 0}, {"CENTER", 1}, {"RIGHT", 2}};
         if (p.type == "cc.VerticalAlign") p.enums = {{"TOP", 0}, {"CENTER", 1}, {"BOTTOM", 2}};
-        if (dxProject && t == "cc.Layout" && (p.name == "horizontalDirection" || p.name == "verticalDirection")) {
+        if (dxLayout && p.name == "type") p.enums["WRAP"] = pr::dxlayout::wrap;
+        if (dxLayout && (p.name == "horizontalDirection" || p.name == "verticalDirection")) {
             p.enums["CENTER"] = pr::dxlayout::center;
             p.tooltip = p.name == "horizontalDirection"
                 ? "居中时从左到右排列。横向起排的网格各行独立居中，纵向起排的网格将所有列一起居中。"
                 : "居中时从上到下排列。纵向起排的网格各列独立居中，横向起排的网格将所有行一起居中。";
+            if (wrap) {
+                const bool horizontal = p.name == "horizontalDirection";
+                p.label = horizontal ? "行水平对齐" : "整组垂直对齐";
+                p.type = horizontal ? "WrapHorizontalAlign" : "WrapContentVerticalAlign";
+                p.enums = horizontal ? ordered_json{{"LEFT", 0}, {"CENTER", 2}, {"RIGHT", 1}}
+                                     : ordered_json{{"TOP", 1}, {"CENTER", 2}, {"BOTTOM", 0}};
+                p.tooltip = horizontal ? "设置每一行在容器中的水平位置。" : "设置所有行在容器中的垂直位置。";
+            }
         }
         const auto k = storageKey(o, p);
         for (const auto& s : {k, p.key, p.name, "_" + p.name, "_N$" + p.name}) used.insert(s);
@@ -1813,7 +1826,8 @@ std::vector<Property> properties(const ordered_json& o, PropertyList list, bool 
     for (auto it = o.begin(); it != o.end(); ++it) {
         if (used.count(it.key()) || isInternalField(it.key())) continue;
         if (t == "cc.Widget" && pr::dxwidget::isSizeAnchorField(it.key())) continue;
-        if (t == "cc.Layout" && pr::dxlayout::isSpacingModeField(it.key())) continue;
+        if (t == "cc.Layout" && (pr::dxlayout::isSpacingModeField(it.key()) ||
+            it.key() == pr::dxlayout::wrapRowReverse || it.key() == pr::dxlayout::wrapItemAlign)) continue;
         if (t == kSpriteExtType && it.key() == kBackgroundBlurKey) continue;
         if (t == kLabelExtType && isLabelSchemeField(it.key())) continue;
         if ((t == kLabelType || t == kLabelExtType) && isLabelOverflowOption(it.key())) continue;
@@ -1831,7 +1845,12 @@ std::vector<Property> properties(const ordered_json& o, PropertyList list, bool 
         out.push_back(std::move(p));
     }
     applyDisplayOrder(t, out, list);
-    if (dxProject && t == "cc.Layout") {
+    if (dxLayout) {
+        out.push_back(fromJson({{"name", "wrapItemVerticalAlign"}, {"key", pr::dxlayout::wrapItemAlign},
+            {"label", "同行垂直对齐"}, {"type", "WrapItemVerticalAlign"}, {"default", 2},
+            {"enum", {{"TOP", 0}, {"CENTER", 1}, {"BOTTOM", 2}}}}));
+        out.push_back(fromJson({{"name", "wrapRowReverse"}, {"key", pr::dxlayout::wrapRowReverse},
+            {"label", "从下往上换行"}, {"type", "Boolean"}, {"default", false}}));
         for (const auto axis : {'X', 'Y'}) {
             const auto gap = std::string("spacing") + axis;
             const auto after = std::find_if(out.begin(), out.end(), [&](const Property& p) { return p.name == gap; });
@@ -1914,7 +1933,8 @@ Property propertyFor(const ordered_json& o, const std::string& key, bool dxProje
     p.readOnly = (!dxProject && (dxcomponent::displayName(type) || (type == "cc.Button" && dxbutton::ownsField(key)) ||
                  (type == "cc.Toggle" && dxtoggle::ownsField(key)) ||
                  (type == "cc.Widget" && pr::dxwidget::isSizeAnchorField(key)) ||
-                 (type == "cc.Layout" && pr::dxlayout::isSpacingModeField(key)) ||
+                 (type == "cc.Layout" && (pr::dxlayout::isSpacingModeField(key) ||
+                    key == pr::dxlayout::wrapRowReverse || key == pr::dxlayout::wrapItemAlign)) ||
                  (dxbutton::hasHoverAnimation(type) && dxbutton::hoverAnimationField(key)))) ||
                  (isInternalField(key) && key != "_name" && key != "_enabled") ||
                  (!dxProject && key == kBackgroundBlurKey && type == kSpriteExtType) ||
@@ -2266,6 +2286,15 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
     }
     const auto before = propertyValue(o, property);
     const auto type = objectType(o);
+    const bool dxLayout = type == "cc.Layout" && isDxProject();
+    if (dxLayout && property.name == "wrapRowReverse") {
+        if (before != v) {
+            o[pr::dxlayout::wrapRowReverse] = v == true ? 1 : 0;
+            markDirtyId(id);
+            updateDirty();
+        }
+        return {};
+    }
     const bool dxScrollbar = (type == kScrollViewType || type == kScrollbarType) && isDxProject();
     const bool dxScrollbarField = dxScrollbar && std::any_of(dxScrollbarProperties(type).begin(),
         dxScrollbarProperties(type).end(), [&](const Property& field) { return field.name == property.name; });
@@ -2446,6 +2475,11 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
             } else {
                 o.erase("_descendantBaseline");
             }
+        }
+        if (dxLayout && property.name == "verticalDirection" &&
+            pr::dxlayout::layoutType(o) == pr::dxlayout::wrap &&
+            pr::intOr(pr::member(o, pr::dxlayout::wrapRowReverse), -1) == -1) {
+            o[pr::dxlayout::wrapRowReverse] = pr::dxlayout::wrapRowsReversed(o) ? 1 : 0;
         }
         o[k] = v;
         if (k == "_active") activeChanges.insert(id);

@@ -765,7 +765,7 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
             (node.linA != 1.0 || node.linB != 0.0 || node.linC != 0.0 || node.linD != 1.0)));
     if (context.options.showText && bmFontLabel &&
         ((context.options.probeSemantic && context.options.probeGpuText) ||
-         ((verticalBmFont || transformedEllipsis) && !context.localTextRaster))) {
+         ((verticalBmFont || transformedEllipsis || node.wrapLabelLayout) && !context.localTextRaster))) {
         // Fit and place vertical and shortened text in local coordinates on both backends.
         // Ordinary horizontal CPU rendering keeps the legacy direct-to-screen path.
         Node local = node;
@@ -807,7 +807,8 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
             // 回退）：系统字体的 Label 在这里会落到 _get_font 的默认链（本机是 msyh），
             // 于是"布局按 fontFamily 量、字形按默认链画"。这一点与重算分支不同，必须照抄。
             if (!node.previewFontFile.empty()) fontFile = node.previewFontFile;
-            else if (node.localizedTextFor(*labelComp) || (context.raster && context.raster->usesEngineCanvas()))
+            else if (node.wrapLabelLayout || node.localizedTextFor(*labelComp) ||
+                     (context.raster && context.raster->usesEngineCanvas()))
                 fontFile = node.labelFontFile;
             else fontFile = acquireFont(resolveTruetypeFontPath(data, *context.index)).file;
         }
@@ -881,13 +882,13 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
     // .fnt：renderer._render_bmfont_text（直接画在文本层上）
     if (context.options.showText && labelComp != nullptr && !labelHandled &&
         ((verticalBmFont && sw > 0 && sh > 0) || (sw > 5 && sh > 5)
-         || (node.labelEllipsis && sw > 0 && sh > 0))) {
+         || ((node.labelEllipsis || node.wrapLabelLayout) && sw > 0 && sh > 0))) {
         const ordered_json& data = labelComp->json();
         const std::string text = node.displayedLabelText(*labelComp);
         if (!text.empty()) {
-            const auto bmOptions = bmFontOptions(data, verticalBmFont ? node.width : sw,
-                                                 verticalBmFont ? node.height : sh,
-                                                 context.options.probeUnclippedText);
+            auto bmOptions = bmFontOptions(data, verticalBmFont ? node.width : sw,
+                                           verticalBmFont ? node.height : sh, context.options.probeUnclippedText);
+            bmOptions.inlineLayout = node.wrapLabelLayout.get();
             Comp* outlineComp = node.getComponent("cc.LabelOutline");
             double outlineWidth = 0.0;
             if (outlineComp != nullptr) {
@@ -1502,7 +1503,9 @@ void nodeScreenBounds(const Node& node, const Viewport& viewport, int& x0, int& 
     if (!font) return;
 
     // 横排坐标相对于对齐点，竖排坐标已相对于节点左上角。
-    const auto options = bmFontOptions(label->json(), 0, 0, false);
+    auto options = bmFontOptions(label->json(), 0, 0, false);
+    options.inlineLayout = node.wrapLabelLayout.get();
+    if (options.inlineLayout) options.horizontalAlign = options.verticalAlign = 0;
     std::vector<BmFontDrawGlyph> glyphs;
     std::string error;
     if (!layoutBmFontGlyphs(*font, node.displayedLabelText(*label),
@@ -1772,8 +1775,9 @@ bool renderLocalText(Node& source, const AssetIndex& index, AtlasCache& atlas,
             int sx, sy, sw, sh;
             toScreen(node, original, sx, sy, sw, sh);
             const bool vertical = verticalLabelEnabled(label->json());
-            const auto options = bmFontOptions(label->json(), vertical ? node.width : sw,
-                                               vertical ? node.height : sh, context.options.probeUnclippedText);
+            auto options = bmFontOptions(label->json(), vertical ? node.width : sw,
+                                         vertical ? node.height : sh, context.options.probeUnclippedText);
+            options.inlineLayout = node.wrapLabelLayout.get();
             std::vector<BmFontDrawGlyph> glyphs;
             if (!layoutBmFontGlyphs(*font, node.displayedLabelText(*label),
                                    sx, sy, sw, sh, options, glyphs, err)) return false;

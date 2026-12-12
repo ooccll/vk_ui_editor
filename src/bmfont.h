@@ -16,6 +16,7 @@
 namespace pr {
 
 class AtlasCache;
+struct WrapLabelLayout;
 
 struct BmFontChar {
     int x = 0;
@@ -40,6 +41,7 @@ struct BmFontLayoutOptions {
     bool enableWrapText = false;
     bool disablePixelClip = false; // 仅探测：不改变排版/SHRINK 结果
     std::optional<VerticalLabelOptions> vertical;
+    const WrapLabelLayout* inlineLayout = nullptr;
 };
 
 void applyVerticalBmFontOptions(const ordered_json& data, BmFontLayoutOptions& options);
@@ -85,6 +87,7 @@ bool measureBmFontText(const BmFont& font, const std::string& text,
 
 // Measures an unwrapped DX line using bitmap-font glyph advances and kerning.
 double bmFontLineAdvance(const BmFont& font, const std::string& text, double fontSize, double spacingX);
+double bmFontInlineAdvance(const BmFont& font, const std::string& text, double fontSize, double spacingX);
 
 // Pixel rectangles before overflow clipping. Shared by painting and local texture
 // allocation so alignment, glyph offsets and ties-to-even rounding cannot drift.

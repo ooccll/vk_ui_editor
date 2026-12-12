@@ -82,6 +82,8 @@ struct Node {
     // 文本组件刷新结果（对应 Python 动态挂到节点上的 _label_layout / _rich_text_layout）
     bool hasLabelLayout = false;
     std::shared_ptr<LabelLayout> labelLayout;
+    std::shared_ptr<const WrapLabelMetrics> wrapLabelMetrics;
+    std::shared_ptr<const WrapLabelLayout> wrapLabelLayout;
     std::shared_ptr<const DxLabelEllipsis> labelEllipsis;
     std::shared_ptr<const std::array<double, 4>> widgetDesignBaseline;
     std::string labelFontFile;   // acquireFont 实际落到的字体文件（绘制用）

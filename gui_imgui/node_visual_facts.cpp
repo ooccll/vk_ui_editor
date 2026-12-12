@@ -172,6 +172,7 @@ ordered_json nodeTextMetrics(WorkspaceState& st,int id) {
                 o.enableWrapText=pr::truthy(pr::firstNonNull(d,"_N$enableWrapText","_enableWrapText"));
                 o.spacingX=pr::numOr(pr::firstNonNull(d,"_spacingX","_N$spacingX"),0);
                 pr::applyVerticalBmFontOptions(d,o);
+                o.inlineLayout=n->wrapLabelLayout.get();
                 pr::BmFontLayout layout;const auto font=pr::loadBmFont(path);
                 if(font&&pr::measureBmFontText(*font,n->displayedLabelText(*c),o,layout)) {
                     lines=layout.lineWidths.size();width=layout.textWidth;height=layout.textHeight;
@@ -190,7 +191,8 @@ ordered_json nodeTextMetrics(WorkspaceState& st,int id) {
                     } else {
                         lines = layout.lines.size();
                         for (double w : layout.widths) width = std::max(width, w);
-                        height = lines ? (lines - 1) * layout.lineStep + layout.fontSize : 0;
+                        height = n->wrapLabelLayout ? n->wrapLabelLayout->height
+                            : lines ? (lines - 1) * layout.lineStep + layout.fontSize : 0;
                     }
                     sizes.push_back(layout.fontSize);
                     m["available"] = true;

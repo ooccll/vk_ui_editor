@@ -1056,6 +1056,11 @@ struct GpuPreview::Impl {
         signature.push_back(n.previewFontOffsetY);
         if (n.localizedText) signature.push_back({n.localizedTextComponent, *n.localizedText});
         if (n.labelEllipsis) signature.push_back({{"labelDisplay", n.labelEllipsis->displayText}});
+        if (n.wrapLabelLayout) {
+            auto lines = ordered_json::array();
+            for (const auto& line : n.wrapLabelLayout->lines) lines.push_back({line.text, line.x, line.y, line.width});
+            signature.push_back(std::move(lines));
+        }
         if (n.labelSchemeColor) signature.push_back(*n.labelSchemeColor);
         if (const auto& scheme = n.labelFontScheme) {
             signature.push_back(scheme->fontSize);

@@ -81,6 +81,9 @@ bool layoutPropertyVisible(const ordered_json& object, const Property& property,
     const int resize = layoutPropertyInt(object, "resizeMode", 0);
     const std::string name = property.name.empty() ? property.key : property.name;
     if (dxProject && name == "affectedByScale") return false;
+    const bool wrap = dxProject && type == pr::dxlayout::wrap;
+    if (name == "wrapRowReverse" || name == "wrapItemVerticalAlign") return wrap;
+    if (wrap) return name != "cellSize" && name != "startAxis" && name != "spacingModeX" && name != "spacingModeY";
     if (name == "cellSize") {
         return type == 3 && resize == 2; // GRID + CHILDREN
     }
@@ -4107,7 +4110,8 @@ void Inspector::drawProperties(int id, int depth) {
             if (p.name == "duration" && transition != 1 && transition != 3) continue;
         }
         if (p.readOnly && propertyValue(o, p).is_null()) continue;
-        if (isDx_ && type == "cc.Layout" && (p.name == "spacingX" || p.name == "spacingY")) {
+        if (isDx_ && type == "cc.Layout" && pr::dxlayout::layoutType(o) != pr::dxlayout::wrap &&
+            (p.name == "spacingX" || p.name == "spacingY")) {
             const auto mode = p.name == "spacingX" ? pr::dxlayout::spacingModeX : pr::dxlayout::spacingModeY;
             if (!marginsOverrideSpacing && layoutPropertyInt(o, mode, pr::dxlayout::fixed, true) == pr::dxlayout::spaceAround) {
                 p.readOnly = true;

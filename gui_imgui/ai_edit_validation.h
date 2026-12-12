@@ -83,8 +83,13 @@ inline ordered_json positionControl(const inspector::EditDocument& d, int object
             if (kind == 1 || kind == 3) c["parameters"].push_back(parameter(o,pr::dxlayout::spacingModeX,true));
             if (kind == 2 || kind == 3) c["parameters"].push_back(parameter(o,pr::dxlayout::spacingModeY,true));
         }
-        if(kind==1||kind==3)add("x",c);
-        if(kind==2||kind==3)add("y",c);
+        const bool wrap = dxProject && kind == pr::dxlayout::wrap;
+        if (wrap) {
+            c["parameters"].push_back(parameter(o, pr::dxlayout::wrapRowReverse, true));
+            c["parameters"].push_back(parameter(o, pr::dxlayout::wrapItemAlign, true));
+        }
+        if(kind==1||kind==3||wrap)add("x",c);
+        if(kind==2||kind==3||wrap)add("y",c);
     }
     // 尺寸摘要仅描述配置，不扩大已有坐标修改拦截范围。
     auto sizeController=[&](int id,const char* kind,std::initializer_list<const char*> keys,const char* hint) {
@@ -130,7 +135,7 @@ inline ordered_json positionControl(const inspector::EditDocument& d, int object
         const auto start=parameter(o,"startAxis")["value"];const bool horizontal=!start.is_number()||start.get<int>()==0;
         if(site.second&&resize==1) {
             if(kind==0||kind==1||(kind==3&&!horizontal))add("width",c);
-            if(kind==0||kind==2||(kind==3&&horizontal))add("height",c);
+            if(kind==0||kind==2||(kind==3&&horizontal)||(dxProject&&kind==pr::dxlayout::wrap))add("height",c);
         } else if(!site.second&&resize==2) {
             if(kind==1||kind==3)add("width",c);
             if(kind==2||kind==3)add("height",c);

@@ -10,6 +10,20 @@ namespace pr {
 struct DxFontSchemeStyle;
 struct Node;
 
+struct WrapLabelLayout {
+    struct Line {
+        std::string text;
+        double x, y, width;
+    };
+    double width, height;
+    std::vector<Line> lines;
+};
+
+struct WrapLabelMetrics {
+    double lineHeight;
+    std::function<double(const std::string&)> measure;
+};
+
 struct DxLabelEllipsis {
     std::string displayText;
     std::optional<std::string> tip;
@@ -72,6 +86,8 @@ struct LabelLayout {
     double verticalContentHeight = 0.0;
     bool measured = false;     // false 表示无可用字体表
 };
+
+void applyWrapLabelLayout(LabelLayout& label, const WrapLabelLayout& wrap);
 
 // 完整移植 label_texture.measure_label（含绘制所需的字段）。
 // outlineData/shadowData 为对应组件数据；hasOutline/hasShadow 表示组件存在且启用。

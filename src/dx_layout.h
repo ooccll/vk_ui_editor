@@ -8,6 +8,9 @@
 namespace pr::dxlayout {
 
 inline constexpr int center = 2;
+inline constexpr int wrap = 4;
+inline constexpr char wrapRowReverse[] = "_wrapRowReverse";
+inline constexpr char wrapItemAlign[] = "_wrapItemVerticalAlign";
 inline constexpr int fixed = 0;
 inline constexpr int spaceAround = 1;
 inline constexpr char spacingModeX[] = "_N$spacingModeX";
@@ -26,6 +29,16 @@ inline bool isSpacingModeField(std::string_view key) {
 inline bool isCellMarginField(std::string_view key) {
     if (key.rfind("_N$", 0) == 0) key.remove_prefix(3);
     return key == "marginLeft" || key == "marginRight" || key == "marginTop" || key == "marginBottom";
+}
+
+inline int layoutType(const ordered_json& data) {
+    return intOr(firstNonNull(data, "_N$layoutType", "_layoutType"), 0);
+}
+
+inline bool wrapRowsReversed(const ordered_json& data) {
+    const int reverse = intOr(member(data, wrapRowReverse), -1);
+    const int vertical = intOr(firstNonNull(data, "_N$verticalDirection", "_verticalDirection"), 1);
+    return reverse == -1 ? vertical == 0 : reverse == 1;
 }
 
 struct CellMargins {

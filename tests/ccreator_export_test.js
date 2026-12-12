@@ -213,6 +213,37 @@ function dxExportRegression() {
     } else fails(() => result({prefab}), 'r7137');
   }
 
+  {
+    const name = 'WrapLayout';
+    const prefab = path.join(assets, 'Samples', name + '.prefab');
+    const layout = {_N$layoutType: 4, _N$horizontalDirection: 2, _N$verticalDirection: 1};
+    const writeLayout = fields => write(prefab, fixture([{__type__: 'cc.Layout', ...fields}]));
+    writeLayout({...layout, _wrapRowReverse: 1, _wrapItemVerticalAlign: 0});
+    const oldSchema = schemaText.replace(/,\s*Wrap\s*=\s*4\b/, '');
+    if (oldSchema !== schemaText) {
+      const before = fs.readFileSync(prefab);
+      const output = result({prefab});
+      const wrap = readBinary(output, name).root.object;
+      check(wrap.layoutType === 'Wrap' && wrap.horizontalDirection === 2 &&
+        wrap.verticalDirection === 1 && wrap.wrapRowReverse === 1 && wrap.wrapItemVerticalAlign === 0,
+        'DX binary preserves Wrap and its four arrangement controls');
+      check(fs.readFileSync(prefab).equals(before), 'Wrap export preserves its source prefab');
+
+      writeLayout({_layoutType: 4, _horizontalDirection: 1});
+      const legacy = readBinary(result({prefab}), name).root.object;
+      check(legacy.layoutType === 'Wrap' && legacy.horizontalDirection === 1 &&
+        legacy.verticalDirection === 1 && legacy.wrapRowReverse === -1 && legacy.wrapItemVerticalAlign === 2,
+        'Wrap export reads legacy fields and uses the DX defaults for absent fields');
+
+      try {
+        write(schema, oldSchema);
+        fails(() => result({prefab}), 'r7794');
+      } finally {
+        write(schema, schemaText);
+      }
+    } else fails(() => result({prefab}), 'r7794');
+  }
+
   if (schemaText.includes('alignment:ButtonTipsAlignment = AUTO')) {
     const alignments = [
       [undefined, 1, 1], [0, 3, 'TOP_CENTER'], [1, 1, 1], [2, 2, 'TOP_LEFT'],

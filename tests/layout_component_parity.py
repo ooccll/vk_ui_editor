@@ -237,6 +237,52 @@ def test_dx_cell_margins(exe):
     assert position(result, 2) == {"x": -120, "y": 42, "z": 0}
 
 
+def test_dx_wrap(exe):
+    folder = OUT / "Tools/CocosCreator/project_hd/assets/Fixtures"
+    data = fixture(4, width=110, horizontal_direction=2, vertical_direction=2,
+                   children=[("A", 0, 0, 30, 10), ("B", 0, 0, 40, 20), ("C", 0, 0, 50, 30),
+                             ("Inactive", 0, 99, 400, 50)])
+    layout = data[-1]
+    layout.update(_wrapRowReverse=1, _wrapItemVerticalAlign=1)
+    data[5]["_active"] = False
+    result = run(exe, "wrap_center_reversed", data, folder)
+    for index, (x, y) in enumerate([(-27.5, -13.5), (12.5, -13.5), (-5, 18.5), (0, 99)], 2):
+        assert position(result, index) == {"x": x, "y": y, "z": 0}
+    layout["_resize"] = 1
+    result = run(exe, "wrap_resize_height", data, folder)
+    assert size(result, 1) == {"width": 110, "height": 87}
+    layout.update(_wrapRowReverse=0, _wrapItemVerticalAlign=0)
+    add_component(data, 2, "cc.LayoutCellMargin", marginLeft=5, marginTop=3, marginBottom=2)
+    result = run(exe, "wrap_cell_margin", data, folder)
+    assert position(result, 2) == {"x": -25, "y": 25.5, "z": 0}
+    assert position(result, 4) == {"x": -5, "y": -8.5, "z": 0}
+    vk = run(exe, "vk_ignores_wrap", data)
+    assert position(vk, 2) == {"x": 0, "y": 0, "z": 0}
+    assert size(vk, 1) == {"width": 110, "height": 100}
+
+    data = fixture(4, width=110, resize=1,
+                   children=[("Block", 0, 0, 45, 16), ("Label", 0, 0, 20, 20)])
+    layout = data[-1]
+    add_component(data, 3, "cc.Label", _isSystemFontUsed=True, _fontSize=20, _lineHeight=24,
+                  **{"_N$string": "WW\nW", "_N$fontFamily": "Arial", "_N$overflow": 0})
+    root, follower = len(data), len(data) + 1
+    data[0]["data"] = ref(root)
+    data[1]["_parent"] = ref(root)
+    data.extend([node("Root", children=(follower, 1)), node("Follower", parent=root)])
+    add_component(data, follower, "cc.Widget", sizeAnchorTarget=ref(3),
+                  sizeAnchorWidth=True, sizeAnchorHeight=True)
+    result = run(exe, "wrap_inline_widget", data, folder)
+    # The block leaves room for one W. The second W and the text after the
+    # explicit newline each occupy their own row.
+    assert size(result, 1) == {"width": 110, "height": 116}
+    assert size(result, 3)["height"] == 86
+    assert 65 < size(result, 3)["width"] < 74
+    assert size(result, follower) == size(result, 3)
+    layout["_N$layoutType"] = 1
+    result = run(exe, "leave_wrap_restores_label", data, folder)
+    assert size(result, 3)["height"] == 48
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ROOT / "prefab_preview_c++.exe")
@@ -360,7 +406,8 @@ def main():
         close(widget['left'], 10 if absolute else 10 / 300, "Layout writes Widget margin in its original unit")
     test_dx_arrangement(args.exe)
     test_dx_cell_margins(args.exe)
-    print("PASS cc.Layout resize matrix, DX arrangement, and cell margins")
+    test_dx_wrap(args.exe)
+    print("PASS cc.Layout resize matrix, DX arrangement, cell margins, and Wrap")
 
 
 if __name__ == "__main__":

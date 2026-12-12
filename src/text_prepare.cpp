@@ -4,6 +4,7 @@
 #include "dx_text_catalog.h"
 #include "font_resolve.h"
 #include "json_util.h"
+#include "layout_component.h"
 #include "layout_trace.h"
 #include "text_label.h"
 #include "text_rich.h"
@@ -285,6 +286,8 @@ int componentListIndex(const Node* node, const Comp* comp) {
 
 void prepareTextLayout(Node* root, const AssetIndex& index, TextRefresh& refresh) {
     for (Node* child : root->children) prepareTextLayout(child, index, refresh);
+    root->wrapLabelLayout.reset();
+    root->wrapLabelMetrics.reset();
     reportMissingFonts(root, index, refresh);
 
     Comp* rich = root->richText();
@@ -312,10 +315,30 @@ void prepareTextLayout(Node* root, const AssetIndex& index, TextRefresh& refresh
     Comp* label = root->label();
     if (label == nullptr) return;
 
+    const auto& data = label->json();
     const std::string text = root->displayedLabelText(*label);
-    const int overflow = effectiveLabelOverflow(label->json());
+    const int overflow = effectiveLabelOverflow(data);
     if (text.empty() && (overflow == 1 || overflow == 2)) return;
-    if (endsWith(toLower(resolveLabelFontRefPath(*root, label->json(), index)), ".fnt")) {
+    const bool inlineLabel = index.paths().isHd && overflow == 0 && !verticalLabelEnabled(data)
+        && root->parent && usesDxWrapLayout(*root->parent);
+    const auto fontPath = resolveLabelFontRefPath(*root, data, index);
+    if (endsWith(toLower(fontPath), ".fnt")) {
+        if (inlineLabel) {
+            const auto font = loadBmFont(fontPath, refresh.atlas);
+            const double size = numOr(firstNonNull(data, "_fontSize", "_N$fontSize"), 26);
+            if (font && font->fontSize > 0 && size > 0 && !font->chars.empty() && !font->pages.empty()) {
+                const double spacing = numOr(firstNonNull(data, "_spacingX", "_N$spacingX"), 0);
+                const double declaredHeight = numOr(firstNonNull(data, "_N$lineHeight", "_lineHeight"), 0);
+                const double height = declaredHeight != 0 ? declaredHeight
+                    : font->lineHeight > 0 ? font->lineHeight * size / font->fontSize : size;
+                root->wrapLabelMetrics = std::make_shared<WrapLabelMetrics>(WrapLabelMetrics{
+                    height, [font, size, spacing](const std::string& line) {
+                        return bmFontInlineAdvance(*font, line, size, spacing);
+                    }});
+                root->labelLayout.reset();
+                root->hasLabelLayout = false;
+            }
+        }
         refreshBmFontSize(root, index, refresh);
         return;
     }
@@ -326,6 +349,10 @@ void prepareTextLayout(Node* root, const AssetIndex& index, TextRefresh& refresh
     root->hasLabelLayout = true;
     // 绘制路径（paintLabel）需要完整 layout 与实际字体文件，状态链只用 width/height
     root->labelFontFile = fontFile;
+    if (inlineLabel) {
+        const FontMeasure measure{acquireFont(fontFile).tables, layout.fontSize};
+        root->wrapLabelMetrics = std::make_shared<WrapLabelMetrics>(WrapLabelMetrics{layout.lineStep, measure});
+    }
     std::shared_ptr<LabelLayout> stored = std::make_shared<LabelLayout>(std::move(layout));
     traceLayoutWrite(root->idx, "width", "text-measure", "cc.Label", label->sourceIndex,
                      "_N$overflow", root->width, stored->width);
@@ -339,7 +366,9 @@ void prepareTextLayout(Node* root, const AssetIndex& index, TextRefresh& refresh
 bool labelLayoutForNode(Node* node, const AssetIndex& index, TextRefresh& refresh,
                         LabelLayout& layout, std::string& fontFile) {
     fontFile.clear();
-    return measureLabelSize(node, index, refresh, layout, &fontFile);
+    if (!measureLabelSize(node, index, refresh, layout, &fontFile)) return false;
+    if (node->wrapLabelLayout) applyWrapLabelLayout(layout, *node->wrapLabelLayout);
+    return true;
 }
 
 void refreshDxLabelEllipsis(Node* root, const AssetIndex& index, TextRefresh& refresh) {
@@ -374,7 +403,7 @@ bool refreshAutoLabelSizes(Node* root, const AssetIndex& index, TextRefresh& ref
         if (refreshAutoLabelSizes(child, index, refresh)) changed = true;
     }
     Comp* label = root->label();
-    if (label == nullptr) return changed;
+    if (label == nullptr || root->wrapLabelLayout) return changed;
     const int overflow = effectiveLabelOverflow(label->json());
     if (overflow != 0 && overflow != 3 && overflow != 5) {
         return changed;
