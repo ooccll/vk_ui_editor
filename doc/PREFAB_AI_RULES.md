@@ -2,6 +2,15 @@
 
 以下规则是项目 Prefab 的约束。编辑前先阅读；“必须”是硬性约束，“建议”用于选择结构和布局方案。
 
+## 按需使用项目大脑 UI 查询
+
+- 新建界面或组件、参考已有布局或控件状态、找图换图、采用客户端常用风格、反查引用，或追查显隐、交互、动态加载和 Lua 绑定时，主动查询，无需用户点名。制作中途发现需要原例，也要在选图、复制或相关修改前查。只查当前预制静态属性或明确调整文字、坐标、尺寸时跳过。
+- 调用 `prefab_locate_ui_query`，带本轮 turnId 和目标 documentId。空白工作区新建前只传 turnId。按产品分别定位。available=true 时，即使技能未列出，也用原生工具读取 skillPath 的最新 SKILL.md，在 workingDirectory 按其说明检查环境和缓存、执行只读查询。只查所需内容，不启动服务。VK 预制指定移动端 MUI（`-p MUI`）。DX 要先确认技能覆盖 DX 预制，不能用同名 PC 布局代替。
+- 按用途、文案、控件或完整图素键查原例，保留平台、预制相对路径、节点完整层级和状态。判断“常用”要比较多个同用途界面和实际引用。导出路径、快照编号和图素键只用于定位。
+- 从空白分页执行新建时，查原例后用 document.new 和 prefab_wait_job 取得新文档的 documentId，再核对资源。已打开的原例用 prefab_list_documents 定位，未打开的先用 prefab_search_resources(type=cc.Prefab) 搜索，只把返回的 items[].path 原样交给 prefab_open_document，再用 prefab_wait_document 等待。
+- 用 node.query 和属性工具核对本机层级、组件、尺寸模式、九宫格和状态目标，用 prefab_search_resources(type=cc.SpriteFrame) 核实图集帧与 UUID。交互向上核对实际控件，结合 boundScripts 和 prefab_search_bound_script 区分静态声明、脚本条件和实测结果。以目标工程和最新内存文档为准。跨预制复制用 node.copy_to，所有预制编辑仍走编辑器 MCP，查询不代替修改后验收。
+- 入口缺失、平台未覆盖、查询失败或未命中、快照与本机不符时，简述缺口，继续用本地预制、资源和绑定脚本核实。共享盘不可达时按技能规则使用有效缓存，不反复重试。未命中不能证明无引用。简述采用的原例和未确认项，不猜写路径、UUID 或绑定。
+
 ## 1. Panel、Widget 与命名
 
 ### Panel

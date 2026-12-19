@@ -2078,7 +2078,7 @@ void EditDocument::markDirtyId(int id) {
 }
 bool EditDocument::validObject(int id) const { return id >= 0 && id < int(doc.arr.size()) && doc.arr[id].is_object(); }
 bool EditDocument::isDxProject() const {
-    const auto& path = isUntitled() ? untitledPrefabDirectory_ : doc.path;
+    const auto& path = projectContextPath();
     if (path != projectContextPath_) {
         isDxProject_ = !pr::hdProjectRoot(path.u8string()).empty();
         projectContextPath_ = path;
@@ -2419,7 +2419,7 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
         if (useScheme(property.name) && v != -1) {
             auto message = dxbutton::schemeTargetError(doc.arr, id, refId(o.value("labelTransTarget", ordered_json{})));
             if (!message.empty()) return message;
-            const auto path = isUntitled() ? untitledPrefabDirectory_ : doc.path;
+            const auto& path = projectContextPath();
             const auto root = pr::hdProductUiRoot(pr::hdProjectRoot(path.u8string()));
             if (root.empty()) return "未设置 DX 资源目录";
             const auto choices = dxbutton::fontChoices(u8path(root) / "Scheme/Elem/Font.ini", message);

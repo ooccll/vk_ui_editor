@@ -349,6 +349,7 @@ static std::string aiToolLabel(std::string tool) {
     static const std::map<std::string, std::string> labels = {
         {"prefab_list_documents", "列出预制分页"}, {"prefab_open_document", "打开其它预制"}, {"prefab_wait_document", "等待预制加载"},
         {"prefab_get_context", "读取当前预制"}, {"prefab_get_tree", "查看节点树"},
+        {"prefab_locate_ui_query", "定位项目大脑 UI 查询入口"},
         {"prefab_get_properties", "读取节点与组件属性"}, {"prefab_get_component_catalog", "查看可用组件"},
         {"prefab_search_resources", "查找现有资源"}, {"prefab_capture_screenshot", "查看最新预览图"},
         {"prefab_capture_node_screenshot", "查看节点截图"}, {"prefab_inspect_node_visual", "分析节点颜色"},

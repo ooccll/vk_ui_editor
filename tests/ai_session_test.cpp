@@ -391,7 +391,11 @@ int main(int argc,char** argv) {
                 if(std::string(argv[i])=="--tools") toolsDisabled=std::string(argv[i+1]).empty();
             }
             require((bypass || plan) && !toolsDisabled && !hasArg("--strict-mcp-config") && !hasArg("--allowedTools"),"kscc native tools restricted");
-            for(int i=1;i+1<argc;++i) if(std::string(argv[i])=="--append-system-prompt") require(std::string(argv[i+1]).find("ToggleObject")!=std::string::npos,"kscc built-in rules missing");
+            require(hasArg("--append-system-prompt"), "kscc system prompt missing");
+            for(int i=1;i+1<argc;++i) if(std::string(argv[i])=="--append-system-prompt") {
+                const std::string rules = argv[i+1];
+                require(rules.find("ToggleObject")!=std::string::npos && rules.find("prefab_locate_ui_query")!=std::string::npos,"kscc built-in rules missing");
+            }
             return fixture(Provider::Kscc,resumed,plan);
         }
         if(hasArg("app-server")) {
@@ -421,6 +425,7 @@ int main(int argc,char** argv) {
             std::cout<<"PASS 125 second approval watchdog pause and cancellation"<<std::endl;return 0;
         }
         if(argc>1 && std::string(argv[1])!="--mode-tests") return 2;
+        require(std::string(kPrefabAiRules).find("prefab_locate_ui_query")!=std::string::npos,"UI query workflow missing in embedded rules");
         int checks=0;
         for(auto provider:{Provider::Kscc,Provider::Codex,Provider::Grok}) {
             std::cout<<"CHECK persistent mode "<<providerName(provider)<<std::endl;
