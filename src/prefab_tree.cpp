@@ -25,6 +25,15 @@ bool Comp::enabled() const {
     return truthy(v);
 }
 
+std::string Node::effectiveText(const Comp& component) const {
+    if (const auto* text = localizedTextFor(component)) return *text;
+    return strOr(firstNonNull(component.json(), "_N$string", "_string"), "");
+}
+
+std::string Node::displayedLabelText(const Comp& label) const {
+    return labelEllipsis ? labelEllipsis->displayText : effectiveText(label);
+}
+
 Comp* Node::getComponent(const std::string& type) {
     for (auto& c : comps) {
         if (c.type == type && (c.owner == nullptr || c.owner == this)) return &c;

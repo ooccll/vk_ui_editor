@@ -21,8 +21,8 @@ def write(path: Path, value):
         path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
 
 
-def fixture(root: Path):
-    project = root / "project"
+def fixture(root: Path, project_name="project"):
+    project = root / project_name
     prefab = project / "assets" / "Prefab" / "Animated.prefab"
     texture = project / "assets" / "Textures" / "pixel.png"
     texture_uuid = "10000000-0000-4000-8000-000000000001"

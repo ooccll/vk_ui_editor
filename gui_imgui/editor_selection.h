@@ -6,6 +6,7 @@ void collectHits(const ordered_json& entry, std::vector<int>& path, int& order,
                  std::vector<SelectionState::HitNode>& out, const WorkspaceState& st, bool parentVisible);
 
 void singleNodeSelection(WorkspaceState& st, int id);
+pr::Node* selectedPreviewNode(const WorkspaceState& st);
 void repairNodeSelection(WorkspaceState& st);
 std::vector<int> selectedNodeIds(const WorkspaceState& st, int fallback);
 void selectHit(WorkspaceState& st, int index, bool revealTree = true, bool commitEdits = true);

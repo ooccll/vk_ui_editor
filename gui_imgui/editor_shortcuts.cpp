@@ -20,13 +20,12 @@ void handleShortcuts(Application& app, WorkspaceState& st) {
     ImGuiIO& io = ImGui::GetIO();
     if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) return;
     // F5 不产生文字，输入框获得焦点时也可启动游戏；长按不重复触发。
-    if (!io.KeyCtrl && !io.KeyAlt && !io.KeyShift && !io.KeySuper &&
+    if (!st.hdProject && !io.KeyCtrl && !io.KeyAlt && !io.KeyShift && !io.KeySuper &&
         ImGui::IsKeyPressed(ImGuiKey_F5, false)) runGame(st);
     // 文件操作在文字输入时同样有效；保存会先提交当前属性草稿。
-    if (io.KeyCtrl && !io.KeyAlt && !io.KeyShift) {
-        if (ImGui::IsKeyPressed(ImGuiKey_N, false)) requestWorkspace(app, "new-prefab", st.workspaceId);
-    }
-    // Ctrl+Alt+S 保留为兼容别名，与 Ctrl+S 共用保存并生成入口。
+    if (io.KeyCtrl && !io.KeyAlt && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_N, false))
+        requestWorkspace(app, "new-prefab", st.workspaceId);
+    // Ctrl+Alt+S 保留为 Ctrl+S 的兼容别名。
     if (io.KeyCtrl && !io.KeyShift && !io.KeySuper &&
         ImGui::IsKeyPressed(ImGuiKey_S, false) && st.editDocument->hasDocument() &&
         !ccreatorExportBusy(app)) st.editing.saveRequested = true;

@@ -6,6 +6,7 @@
 #include "editor_test_driver.h"
 #include "editor_workspace.h"
 #include "editor_log.h"
+#include <utility>
 
 namespace editor {
 namespace {
@@ -27,9 +28,9 @@ bool validGameFontStyle(const std::string& style) { return choice(style) != null
 bool resolveGameFont(const GameFontSettings& settings, const std::string& prefabPath,
                      pr::PreviewFontOverride& font, std::string& error) {
     font = {}; error.clear();
+    if (settings.style == "prefab" || !pr::hdProjectRoot(prefabPath).empty()) return true;
     const auto* selected = choice(settings.style);
     if (!selected) { error = "未知的游戏界面字体：" + settings.style; return false; }
-    if (settings.style == "prefab") return true;
     std::vector<fs::path> directories;
     if (!settings.directory.empty()) directories.push_back(u8path(settings.directory));
     else {
@@ -87,6 +88,23 @@ bool setGameFont(Application& app, WorkspaceState& st, const GameFontSettings& s
 }
 
 void drawGameFontMenu(Application& app, WorkspaceState& st) {
+    if (st.hdProject) {
+        const bool open = ImGui::BeginMenu("字号调整", st.editDocument->hasDocument());
+        recordUiControl(st, "dx-font-size-menu");
+        if (!open) return;
+        for (int offset : {-2, -1, 0, 1, 2, 3}) {
+            const auto key = std::to_string(offset);
+            const auto label = offset > 0 ? "+" + key : offset == 0 ? "0（恢复）" : key;
+            if (ImGui::MenuItem(label.c_str(), nullptr, st.preview.dxFontSizeOffset == offset) &&
+                st.preview.dxFontSizeOffset != offset) {
+                const int previous = std::exchange(st.preview.dxFontSizeOffset, offset);
+                if (!renderPrefab(app, st, st.currentAbs)) st.preview.dxFontSizeOffset = previous;
+            }
+            recordUiControl(st, "dx-font-size:" + key);
+        }
+        ImGui::EndMenu();
+        return;
+    }
     const bool open = ImGui::BeginMenu("游戏界面字体");
     recordUiControl(st, "menu-game-font");
     if (!open) return;

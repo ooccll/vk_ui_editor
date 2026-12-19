@@ -40,7 +40,7 @@ struct SvnState {
 #endif
 };
 bool canRequestDirectorySvn(Application&);
-void requestSvnUpdate(Application&, WorkspaceState&);
+void requestSvnUpdate(Application&, WorkspaceState&, bool all = false);
 void requestSvnCommit(Application&, WorkspaceState&);
 bool canRequestSvn(Application&, WorkspaceState&, bool all);
 void requestSvn(Application&, WorkspaceState&, bool all);

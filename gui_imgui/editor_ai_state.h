@@ -133,7 +133,14 @@ struct AiToolPerformance {
     std::vector<Delivery> deliveries;
 };
 
+struct ExternalMcpState {
+    std::unique_ptr<prefab_ai::EditorBridge> bridge;
+    std::unique_ptr<AiConversation> conversation;
+    std::unique_ptr<void, decltype(&CloseHandle)> client{nullptr, CloseHandle};
+};
+
 struct AiUiState {
+    ExternalMcpState external;
     std::shared_ptr<CommandHostState> commandHost;
     int commandDepth = 0;
     int provider = 0;

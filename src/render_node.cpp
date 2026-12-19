@@ -1,6 +1,7 @@
 // render_node.cpp — 节点遍历与主渲染流程（对应 renderer.render_preview + _render_node）
 #include "render_node.h"
 
+#include "background_blur.h"
 #include "bmfont.h"
 #include "draw_primitive.h"
 #include "json_util.h"
@@ -60,13 +61,6 @@ double numberOr(const ordered_json& o, double fallback) {
 int intField(const ordered_json& data, const char* key, int fallback) {
     const ordered_json& value = member(data, key);
     return value.is_number() ? static_cast<int>(value.get<double>()) : fallback;
-}
-
-// renderer._first_non_none(data, keys..., default) 后取字符串
-std::string firstString(const ordered_json& data, const char* primary, const char* secondary,
-                        const std::string& fallback) {
-    const ordered_json& value = firstNonNull(data, primary, secondary);
-    return value.is_null() ? fallback : strOr(value, fallback);
 }
 
 int firstInt(const ordered_json& data, const char* primary, const char* secondary, int fallback) {
@@ -366,6 +360,8 @@ struct RenderContext {
     Node* currentNode = nullptr;   // 当前遍历节点（诊断归属用，随递归保存/恢复）
     // 输出像素矩形裁剪（增量重绘用）。active=false 时全幅渲染，行为与历史一致。
     ClipRect clip;
+    const BackgroundBlurLevel* blurTarget = nullptr;
+    const Mask* blurClip = nullptr;
     // 脏区外子树裁剪表（仅 clip.active 时构建）：Node* → 子树保守包围盒。
     std::unordered_map<const Node*, CullBox> cull;
 
@@ -413,7 +409,7 @@ struct RenderContext {
 };
 
 bool renderNode(RenderContext& context, Node& node, Image& img, const Mask* clip,
-                double inheritedOpacity, std::string& err);
+                double inheritedOpacity, std::string& err, bool inheritBlurClip = true);
 
 // renderer._node_is_visible：hidden 一票否决；forcedVisible 可覆盖 active=false。
 // 两个集合为空时与既有行为逐位一致。
@@ -552,11 +548,14 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
     if (node.externalImage && !context.options.probeSelfTextOnly)
         renderExternalImage(node, viewport, img, clip, effectiveOpacity, context.clip);
     Comp* spriteComp = node.sprite();
-    if (spriteComp != nullptr && context.options.sprites && sw > 0 && sh > 0
+    const auto& override = context.options.previewSpriteFrame;
+    const bool hasOverride = override.node == &node;
+    if ((spriteComp != nullptr || hasOverride) && context.options.sprites && sw > 0 && sh > 0
         && !context.options.probeSelfTextOnly) {
-        const ordered_json& spriteData = spriteComp->json();
-        const ordered_json& ref = member(spriteData, "_spriteFrame");
-        const std::string sfUuid = ref.is_object() ? strOr(member(ref, "__uuid__"), "") : "";
+        const ordered_json emptySprite;
+        const auto& spriteData = spriteComp ? spriteComp->json() : emptySprite;
+        const auto& ref = member(spriteData, "_spriteFrame");
+        const auto sfUuid = hasOverride ? override.uuid : strOr(member(ref, "__uuid__"), "");
         if (!sfUuid.empty()) {
             const int renderW = std::max(1, static_cast<int>(
                 std::nearbyint(node.worldRenderWidth * viewport.scale)));
@@ -564,8 +563,10 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                 std::nearbyint(node.worldRenderHeight * viewport.scale)));
             const double previewScaleX = node.worldScaleX * viewport.scale;
             const double previewScaleY = node.worldScaleY * viewport.scale;
+            const bool blurSprite = context.blurTarget && spriteBackgroundBlur(node);
+            const int spriteType = intField(spriteData, "_type", 0);
             bool opaqueBackground = false;
-            bool nativeSprite = intField(spriteData, "_type", 0) == 0
+            bool nativeSprite = !blurSprite && spriteType == 0
                 && (member(spriteData, "_isTrimmedMode").is_null()
                         ? true : truthy(member(spriteData, "_isTrimmedMode")))
                 && intField(spriteData, "_srcBlendFactor", 770) == 770
@@ -580,7 +581,7 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                 ProfAccum _accum(g_spriteResolveNs);
                 haveSprite = context.resolveSprite(sfUuid, renderW, renderH, spriteData,
                                                    nativeSprite, previewScaleX, previewScaleY,
-                                                   spriteImg);
+                                                   spriteImg, blurSprite && spriteType == 0);
             }
             if (nativeSprite && haveSprite) {
                 double ax = 0.0, ay = 0.0;
@@ -612,7 +613,26 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
             if (haveSprite && !spriteImg.empty()) {
                 const int srcFactor = intField(spriteData, "_srcBlendFactor", 770);
                 const int dstFactor = intField(spriteData, "_dstBlendFactor", 771);
-                if (nativeSprite || opaqueBackground) {
+                if (blurSprite) {
+                    if (auto* ext = node.getEnabledComponent("cc.SpriteExt")) {
+                        const auto& flipX = member(ext->json(), "flippedX");
+                        const auto& flipY = member(ext->json(), "flippedY");
+                        if (flipX.is_boolean() && flipX.get<bool>()) spriteImg = flipLeftRight(spriteImg);
+                        if (flipY.is_boolean() && flipY.get<bool>()) spriteImg = flipTopBottom(spriteImg);
+                    }
+                    Image sampled;
+                    int pasteX = 0, pasteY = 0;
+                    auto transform = transformNodeOf(node);
+                    transform.hasLinear = node.hasLinear;
+                    transform.linA = node.linA; transform.linB = node.linB;
+                    transform.linC = node.linC; transform.linD = node.linD;
+                    if (transformSurface(spriteImg, transform, viewport, 0.0, 0.0,
+                                         true, node.width, node.height, false, sampled, pasteX, pasteY)) {
+                        ProfAccum _accum(g_spriteCompositeNs);
+                        compositeSpriteBackgroundBlur(img, sampled, pasteX, pasteY,
+                            context.blurClip, *context.blurTarget);
+                    }
+                } else if (nativeSprite || opaqueBackground) {
                     Image sampled;
                     int pasteX = 0, pasteY = 0;
                     if (transformSurface(spriteImg, transformNodeOf(node), viewport, 0.0, 0.0,
@@ -652,7 +672,6 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                     // 只对 SIMPLE 生效：九宫格/平铺/填充由引擎按多个四边形绘制，
                     // 把它们再过一次单四边形采样会引入多余重采样（实测整体变差，
                     // 见 doc/DIAGNOSIS_sprite_resample.md 第 11 节）。
-                    const int spriteType = intField(spriteData, "_type", 0);
                     const bool quadEligible = spriteType == 0;
                     if ((quadMode || context.options.spriteSampler == "engine-fused")
                         && wantQuad
@@ -738,14 +757,17 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
     bool labelHandled = false;
     Comp* labelComp = node.label();
     const std::string labelFontPath =
-        labelComp != nullptr ? resolveFontRefPath(labelComp->json(), *context.index) : "";
+        labelComp != nullptr ? resolveLabelFontRefPath(node, labelComp->json(), *context.index) : "";
     const bool bmFontLabel = endsWithLower(labelFontPath, ".fnt");
     const bool verticalBmFont = bmFontLabel && verticalLabelEnabled(labelComp->json());
+    const bool transformedEllipsis = bmFontLabel && node.labelEllipsis &&
+        (viewport.scale != 1.0 || (node.hasLinear &&
+            (node.linA != 1.0 || node.linB != 0.0 || node.linC != 0.0 || node.linD != 1.0)));
     if (context.options.showText && bmFontLabel &&
         ((context.options.probeSemantic && context.options.probeGpuText) ||
-         (verticalBmFont && !context.localTextRaster))) {
-        // Both preview backends lay out vertical text in node coordinates before transforming it.
-        // Horizontal CPU rendering keeps the legacy direct-to-screen path.
+         ((verticalBmFont || transformedEllipsis || node.wrapLabelLayout) && !context.localTextRaster))) {
+        // Fit and place vertical and shortened text in local coordinates on both backends.
+        // Ordinary horizontal CPU rendering keeps the legacy direct-to-screen path.
         Node local = node;
         local.comps.erase(std::remove_if(local.comps.begin(),local.comps.end(),
             [](const Comp& c){return c.type=="cc.RichText";}),local.comps.end());
@@ -784,8 +806,11 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
             // 复用已存 layout 时参考实现只调 _resolve_truetype_font_path（**不走**系统字体族
             // 回退）：系统字体的 Label 在这里会落到 _get_font 的默认链（本机是 msyh），
             // 于是"布局按 fontFamily 量、字形按默认链画"。这一点与重算分支不同，必须照抄。
-            fontFile = !node.previewFontFile.empty() ? node.previewFontFile : context.raster && context.raster->usesEngineCanvas()
-                ? node.labelFontFile : acquireFont(resolveTruetypeFontPath(data, *context.index)).file;
+            if (!node.previewFontFile.empty()) fontFile = node.previewFontFile;
+            else if (node.wrapLabelLayout || node.localizedTextFor(*labelComp) ||
+                     (context.raster && context.raster->usesEngineCanvas()))
+                fontFile = node.labelFontFile;
+            else fontFile = acquireFont(resolveTruetypeFontPath(data, *context.index)).file;
         }
         // 探测扩展画布但不重排：同步平移像素笔位和绘制偏移，文档位置保持不变。
         LabelLayout expanded;
@@ -818,9 +843,8 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
         input.font.file = fontFile;
         input.font.systemFontFamily = node.previewFontFile.empty() ? paintSystemFontFamily(data) : "";
         input.font.offsetY = node.previewFontOffsetY;
-        input.color[0] = static_cast<uint8_t>(node.colorR);
-        input.color[1] = static_cast<uint8_t>(node.colorG);
-        input.color[2] = static_cast<uint8_t>(node.colorB);
+        const auto color = node.labelColor();
+        for (int i = 0; i < 3; ++i) input.color[i] = static_cast<uint8_t>(color[i]);
         input.color[3] = static_cast<uint8_t>(node.colorA);
         input.opacity = opacity;
         input.transparentStroke = context.options.probeTransparentStroke;
@@ -857,13 +881,14 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
 
     // .fnt：renderer._render_bmfont_text（直接画在文本层上）
     if (context.options.showText && labelComp != nullptr && !labelHandled &&
-        ((verticalBmFont && sw > 0 && sh > 0) || (sw > 5 && sh > 5))) {
+        ((verticalBmFont && sw > 0 && sh > 0) || (sw > 5 && sh > 5)
+         || ((node.labelEllipsis || node.wrapLabelLayout) && sw > 0 && sh > 0))) {
         const ordered_json& data = labelComp->json();
-        const std::string text = firstString(data, "_N$string", "_string", "");
+        const std::string text = node.displayedLabelText(*labelComp);
         if (!text.empty()) {
-            const auto bmOptions = bmFontOptions(data, verticalBmFont ? node.width : sw,
-                                                 verticalBmFont ? node.height : sh,
-                                                 context.options.probeUnclippedText);
+            auto bmOptions = bmFontOptions(data, verticalBmFont ? node.width : sw,
+                                           verticalBmFont ? node.height : sh, context.options.probeUnclippedText);
+            bmOptions.inlineLayout = node.wrapLabelLayout.get();
             Comp* outlineComp = node.getComponent("cc.LabelOutline");
             double outlineWidth = 0.0;
             if (outlineComp != nullptr) {
@@ -874,15 +899,18 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                 }
             }
             (void)outlineWidth;   // 位图字体分支不使用描边
+            const auto color = node.labelColor();
             uint8_t textColor[4] = {
-                static_cast<uint8_t>(toU8(node.colorR)),
-                static_cast<uint8_t>(toU8(node.colorG)),
-                static_cast<uint8_t>(toU8(node.colorB)),
+                static_cast<uint8_t>(toU8(color[0])),
+                static_cast<uint8_t>(toU8(color[1])),
+                static_cast<uint8_t>(toU8(color[2])),
                 static_cast<uint8_t>(toU8(std::min(effectiveOpacity,
                                                    static_cast<double>(node.colorA))))};
             std::string bmError;
-            if (!renderBmFontText(*layer, text, labelFontPath, sx, sy, sw, sh, bmOptions,
-                                  textColor, bmError) && !bmError.empty()) {
+            const auto font = loadBmFont(labelFontPath, context.atlas);
+            if (!font) bmError = "无法读取位图字体: " + labelFontPath;
+            else renderBmFontText(*layer, text, *font, sx, sy, sw, sh, bmOptions, textColor, bmError);
+            if (!bmError.empty()) {
                 err = "位图字体绘制失败（" + node.name + "）: " + bmError;
                 return false;
             }
@@ -917,8 +945,13 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
             // 参考实现这里是 `loader = lambda size: _get_font(size, _resolve_font_path(data))`：
             // 解析不到文件时由 _get_font 落到默认字体链，所以必须过 acquireFont（直接用空路径
             // 会让 loadFontTables 失败并整图报错）
-            input.font.file =
-                acquireFont(node.previewFontFile.empty() ? resolveFontRefPath(richComp->json(), *context.index) : node.previewFontFile).file;
+            std::string fontFile = node.previewFontFile;
+            if (fontFile.empty()) {
+                if (const auto* localizedText = node.localizedTextFor(*richComp))
+                    fontFile = textComponentFontFile(richComp->json(), *context.index, false, localizedText);
+                else fontFile = resolveFontRefPath(richComp->json(), *context.index);
+            }
+            input.font.file = acquireFont(fontFile).file;
             input.font.systemFontFamily = node.previewFontFile.empty() ? paintSystemFontFamily(richComp->json(),true) : "";
             input.font.offsetY = node.previewFontOffsetY;
             input.textOpacity = 255.0;
@@ -933,12 +966,8 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                     RichPaintImage out;
                     const SpriteMeta* info = context.index->resolveAtlasFrame(atlasUuid, name);
                     if (info == nullptr || info->width <= 0.0 || info->height <= 0.0) return out;
-                    std::string path = context.index->resolveTexturePath(info->rawTextureUuid);
-                    if (path.empty()) {
-                        const size_t dot = info->plist.find_last_of('.');
-                        path = (dot == std::string::npos ? info->plist : info->plist.substr(0, dot))
-                             + ".png";
-                    }
+                    const std::string path = spriteTexturePath(*context.index, *info);
+                    context.atlas->recordTextureUse(path);
                     Image image;
                     std::string decodeError;
                     if (!decodePng(path, image, decodeError)) return out;
@@ -1059,7 +1088,7 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                 if (context.options.dynamicOverlay) {
                     blendSolidRect(img, sx, sy, sx + sw, sy + sh, fillR, fillG, fillB, fillA, &context.clip);
                 }
-                if (!renderNode(context, *dc.node, img, nullptr, effectiveOpacity, err)) return false;
+                if (!renderNode(context, *dc.node, img, nullptr, effectiveOpacity, err, false)) return false;
                 if (context.options.dynamicOverlay && sw > 0 && sh > 0) {
                     drawRectOutline(img, sx, sy, sx + sw - 1, sy + sh - 1, fillR, fillG, fillB, borderA,
                                     &context.clip);
@@ -1071,7 +1100,7 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
 }
 
 bool renderNode(RenderContext& context, Node& node, Image& img, const Mask* clip,
-                double inheritedOpacity, std::string& err) {
+                double inheritedOpacity, std::string& err, bool inheritBlurClip) {
     if (!nodeIsVisible(context, node)) return true;
     // 增量重绘：与裁剪区不相交的子树整棵跳过（含其 Mask 构建与全部子节点）。
     if (context.clip.active && !context.cull.empty()
@@ -1085,6 +1114,9 @@ bool renderNode(RenderContext& context, Node& node, Image& img, const Mask* clip
     Node* previousCurrent = context.currentNode;
     context.currentNode = &node;
     std::optional<Mask> clipStorage;
+    std::optional<Mask> blurClipStorage;
+    const Mask* previousBlurClip = context.blurClip;
+    if (!inheritBlurClip) context.blurClip = nullptr;
     const Mask* effectiveClip = clip;
     Comp* maskComp = node.getEnabledComponent("cc.Mask");
     if (maskComp != nullptr && !context.options.probeSelfImageOnly
@@ -1098,8 +1130,9 @@ bool renderNode(RenderContext& context, Node& node, Image& img, const Mask* clip
         const double threshold = thresholdValue.is_null()
             ? numberOr(member(data, "_alphaThreshold"), 0.1)
             : numberOr(thresholdValue, 0.1);
-        Image spriteTexture;
+        Image spriteTexture, blurTexture;
         bool hasSpriteTexture = false;
+        const bool softImageMask = context.blurTarget && kind == 2 && threshold == 0.0;
         if (kind == 2 && context.options.sprites) {
             const ordered_json& ref = member(data, "_spriteFrame");
             const std::string uuid = ref.is_object() ? strOr(member(ref, "__uuid__"), "") : "";
@@ -1110,6 +1143,8 @@ bool renderNode(RenderContext& context, Node& node, Image& img, const Mask* clip
                     uuid, std::max(1, static_cast<int>(std::nearbyint(std::fabs(sx)))),
                     std::max(1, static_cast<int>(std::nearbyint(std::fabs(sy)))), ordered_json(),
                     false, 1.0, 1.0, spriteTexture);
+                if (softImageMask && hasSpriteTexture)
+                    context.resolveSprite(uuid, 0, 0, ordered_json(), false, 1.0, 1.0, blurTexture, true);
             }
         }
         auto maskGeometry=maskNodeOf(node);
@@ -1119,8 +1154,21 @@ bool renderNode(RenderContext& context, Node& node, Image& img, const Mask* clip
                                   hasSpriteTexture ? &spriteTexture : nullptr);
         clipStorage = effectiveClip == nullptr ? own : intersectMasks(*effectiveClip, own);
         effectiveClip = &*clipStorage;
+        if (softImageMask || (context.blurTarget && context.blurClip != clip)) {
+            blurClipStorage = softImageMask
+                ? backgroundBlurImageMask(maskGeometry, context.viewport, inverted, &blurTexture) : own;
+            if (context.blurClip) {
+                auto& coverage = blurClipStorage->pixels;
+                for (size_t i = 0; i < coverage.size(); ++i)
+                    coverage[i] = uint8_t((unsigned(coverage[i]) * context.blurClip->pixels[i] + 127) / 255);
+            }
+            context.blurClip = &*blurClipStorage;
+        } else if (context.blurTarget) {
+            context.blurClip = effectiveClip;
+        }
     }
     const bool ok = renderNodeContents(context, node, img, effectiveClip, inheritedOpacity, err);
+    context.blurClip = previousBlurClip;
     context.currentNode = previousCurrent;
     return ok;
 }
@@ -1199,32 +1247,19 @@ std::vector<std::string> collectSpriteTexturePaths(Node* root, const AssetIndex&
     return out;
 }
 
-bool renderPreview(Node* root, const AssetIndex& index, AtlasCache& atlas,
-                   const RenderOptions& options, Image& out, RenderStats& stats,
-                   std::string& err, const Viewport* outputView) {
-    if (root == nullptr) {
-        err = "根节点为空";
-        return false;
-    }
-    if (!mathMatchReady()) {
-        err = "无法从 ucrtbase.dll 解析 sin/cos/tan/atan2（当前为 " + mathMatchSource()
-            + "）：三角函数与参考实现无法逐位一致，拒绝出图";
-        return false;
-    }
-    const Viewport viewport = outputView ? *outputView : Viewport{options.scale, 0, 0,
-        static_cast<int>(options.canvasWidth * options.scale),
-        static_cast<int>(options.canvasHeight * options.scale)};
-    if (outputView && (viewport.imgW < 1 || viewport.imgH < 1 || viewport.imgW > 16384 ||
-        viewport.imgH > 16384 || int64_t(viewport.imgW) * viewport.imgH > 64 * 1024 * 1024 ||
-        !std::isfinite(viewport.scale) || viewport.scale <= 0 ||
-        !std::isfinite(viewport.offsetX) || !std::isfinite(viewport.offsetY))) {
-        err = "CPU 预览视区的尺寸或投影无效";
-        return false;
-    }
+namespace {
+
+bool previewImageSizeSupported(int width, int height) {
+    return width > 0 && height > 0 && width <= 16384 && height <= 16384 &&
+           int64_t(width) * height <= 64 * 1024 * 1024;
+}
+
+void initializePreviewImage(Image& out, const Viewport& viewport, const RenderOptions& options,
+                            bool projected, const ClipRect* reuseClip = nullptr) {
     const int imageW = viewport.imgW, imageH = viewport.imgH;
-    const bool reuse = options.reuseTarget && options.clip.active && !out.empty() &&
-                       out.width == imageW && out.height == imageH;
-    const ClipRect reset = reuse ? options.clip : ClipRect{true, 0, 0, imageW, imageH};
+    const bool reuse = reuseClip && reuseClip->active && !out.empty() && out.width == imageW && out.height == imageH;
+    const ClipRect reset = reuse ? *reuseClip : ClipRect{true, 0, 0, imageW, imageH};
+    const bool solid = options.showBackground && !projected;
     auto fillRect = [&](int l, int t, int r, int b, bool background) {
         const int x0 = std::max({0, reset.x0, l}), x1 = std::min({imageW, reset.x1, r});
         const int y0 = std::max({0, reset.y0, t}), y1 = std::min({imageH, reset.y1, b});
@@ -1237,10 +1272,14 @@ bool renderPreview(Node* root, const AssetIndex& index, AtlasCache& atlas,
             } else std::memset(row, 0, size_t(x1 - x0) * 4);
         }
     };
-    const bool solid = options.showBackground && !outputView;
     if (reuse) fillRect(0, 0, imageW, imageH, solid);
-    else out = solid ? Image(imageW, imageH, 30, 30, 35, 255) : Image(imageW, imageH);
-    if (outputView && options.showBackground) {
+    else {
+        out.width = imageW;
+        out.height = imageH;
+        out.pixels.assign(size_t(std::max(0, imageW)) * std::max(0, imageH) * 4, 0);
+        if (solid) fillRect(0, 0, imageW, imageH, true);
+    }
+    if (projected && options.showBackground) {
         // 像素中心落在设计画布内时才显示背景，画布外留给越界节点。
         auto edge = [](double p, int limit) {
             return static_cast<int>(std::clamp(std::ceil(p - .5), 0., double(limit)));
@@ -1249,6 +1288,88 @@ bool renderPreview(Node* root, const AssetIndex& index, AtlasCache& atlas,
         fillRect(edge(left, imageW), edge(bottom - options.canvasHeight * viewport.scale, imageH),
                  edge(left + options.canvasWidth * viewport.scale, imageW), edge(bottom, imageH), true);
     }
+}
+
+struct BlurPreviewTile {
+    BackgroundBlurRect output;
+    BackgroundBlurLevel target;
+};
+
+bool planBlurPreviewTiles(const BackgroundBlurView& view, BackgroundBlurRect output,
+                          int blurCount, std::vector<BlurPreviewTile>& tiles) {
+    auto region = backgroundBlurInputRegion(view.fullSize,
+        {view.requested.x0 + output.x0, view.requested.y0 + output.y0,
+         view.requested.x0 + output.x1, view.requested.y0 + output.y1}, blurCount);
+    // Keep round-to-even placement in earlier draw calls on the full canvas pixel grid.
+    region.x0 -= region.x0 % 2;
+    region.y0 -= region.y0 % 2;
+    if (previewImageSizeSupported(region.width(), region.height())) {
+        tiles.push_back({output, {view.fullSize, region}});
+        return true;
+    }
+    if (output.width() == 1 && output.height() == 1) return false;
+    auto second = output;
+    if (output.width() >= output.height()) {
+        second.x0 += output.width() / 2;
+        output.x1 = second.x0;
+    } else {
+        second.y0 += output.height() / 2;
+        output.y1 = second.y0;
+    }
+    return planBlurPreviewTiles(view, output, blurCount, tiles) &&
+           planBlurPreviewTiles(view, second, blurCount, tiles);
+}
+
+} // namespace
+
+bool renderPreview(Node* root, const AssetIndex& index, AtlasCache& atlas,
+                   const RenderOptions& options, Image& out, RenderStats& stats,
+                   std::string& err, const Viewport* outputView) {
+    if (root == nullptr) {
+        err = "根节点为空";
+        return false;
+    }
+    if (!mathMatchReady()) {
+        err = "无法从 ucrtbase.dll 解析 sin/cos/tan/atan2（当前为 " + mathMatchSource()
+            + "）：三角函数与参考实现无法逐位一致，拒绝出图";
+        return false;
+    }
+    const Viewport requestedView = outputView ? *outputView : Viewport{options.scale, 0, 0,
+        static_cast<int>(options.canvasWidth * options.scale),
+        static_cast<int>(options.canvasHeight * options.scale)};
+    if (outputView && (!previewImageSizeSupported(requestedView.imgW, requestedView.imgH) ||
+        !std::isfinite(requestedView.scale) || requestedView.scale <= 0 ||
+        !std::isfinite(requestedView.offsetX) || !std::isfinite(requestedView.offsetY))) {
+        err = "CPU 预览视区的尺寸或投影无效";
+        return false;
+    }
+    const int imageW = requestedView.imgW, imageH = requestedView.imgH;
+    const bool projected = outputView != nullptr;
+    BackgroundBlurView blurView{};
+    std::vector<BlurPreviewTile> blurTiles;
+    if (index.paths().isHd && options.sprites && !options.probeSelfImageOnly && !options.probeSelfTextOnly &&
+        imageW > 0 && imageH > 0) {
+        BackgroundBlurRect outputRect{0, 0, imageW, imageH};
+        if (options.clip.active) {
+            outputRect = {std::clamp(options.clip.x0, 0, imageW), std::clamp(options.clip.y0, 0, imageH),
+                          std::clamp(options.clip.x1, 0, imageW), std::clamp(options.clip.y1, 0, imageH)};
+        }
+        const int blurCount = (outputRect.width() > 0 && outputRect.height() > 0)
+            ? backgroundBlurCount(*root, options) : 0;
+        if (blurCount > 0) {
+            const double scaledHeight = options.canvasHeight * requestedView.scale;
+            blurView = projected
+                ? backgroundBlurView(options.canvasWidth * requestedView.scale, scaledHeight,
+                                     -requestedView.offsetX, scaledHeight - imageH + requestedView.offsetY,
+                                     imageW, imageH, blurCount, true)
+                : backgroundBlurView(imageW, imageH, 0, 0, imageW, imageH, blurCount, false);
+            if (!planBlurPreviewTiles(blurView, outputRect, blurCount, blurTiles)) {
+                err = "CPU 实时背景模糊的采样区域超过预览内存限制";
+                return false;
+            }
+        }
+    }
+    initializePreviewImage(out, requestedView, options, projected, options.reuseTarget ? &options.clip : nullptr);
 
     if (options.sprites) {
         // 先把本次要用的贴图并行解码好：单张 PNG 的解码是串行的，逐张按需解码时
@@ -1272,17 +1393,46 @@ bool renderPreview(Node* root, const AssetIndex& index, AtlasCache& atlas,
     if (raster == nullptr) return false;
     context.raster = raster;
     context.stats = &stats;
-    context.clip = options.clip;
-    context.viewport = viewport;
-    context.projectExternalSfx = outputView != nullptr;
-    // 增量重绘：先把每个节点的子树保守包围盒算好，脏区外的子树在 renderNode 里整棵跳过，
-    // 省掉与之无关的逐节点准备（精灵九宫格/缩放/着色、文本栅格、遮罩构建）与像素工作。
-    if (options.clip.active) {
-        ProfScope _p("render.cullBoxes");
-        computeCullBoxes(*root, context.viewport, index, context.cull);
+    context.viewport = requestedView;
+    context.projectExternalSfx = projected;
+    bool rendered;
+    if (blurTiles.empty()) {
+        context.clip = options.clip;
+        // 增量重绘：先计算子树保守包围盒，renderNode 跳过脏区外的子树。
+        if (context.clip.active) {
+            ProfScope _p("render.cullBoxes");
+            computeCullBoxes(*root, context.viewport, index, context.cull);
+        }
+        rendered = renderNode(context, *root, out, nullptr, 255.0, err);
+    } else {
+        rendered = true;
+        Image scratch;
+        for (const auto& tile : blurTiles) {
+            const auto& region = tile.target.region;
+            const int copyX = blurView.requested.x0 - region.x0;
+            const int copyY = blurView.requested.y0 - region.y0;
+            const bool direct = copyX == 0 && copyY == 0 && region.width() == imageW && region.height() == imageH &&
+                tile.output.width() == imageW && tile.output.height() == imageH;
+            context.blurTarget = &tile.target;
+            if (direct) {
+                rendered = renderNode(context, *root, out, nullptr, 255.0, err);
+                break;
+            }
+            context.viewport = {requestedView.scale, requestedView.offsetX + copyX,
+                                requestedView.offsetY + region.height() - imageH - copyY,
+                                region.width(), region.height()};
+            context.projectExternalSfx = true;
+            // Render all dependency pixels from the lower layers of this frame, then publish only the requested crop.
+            initializePreviewImage(scratch, context.viewport, options, projected);
+            rendered = renderNode(context, *root, scratch, nullptr, 255.0, err);
+            if (!rendered) break;
+            context.stats = nullptr; // Additional tiles traverse the same tree and would duplicate diagnostics.
+            for (int y = tile.output.y0; y < tile.output.y1; ++y) {
+                std::memcpy(out.at(tile.output.x0, y), scratch.at(tile.output.x0 + copyX, y + copyY),
+                            size_t(tile.output.width()) * 4);
+            }
+        }
     }
-
-    const bool rendered = renderNode(context, *root, out, nullptr, 255.0, err);
     profReportAccum("render.spriteResolve", g_spriteResolveNs);
     reportSpriteFrameProfile();
     profReportAccum("render.spriteTint", g_spriteTintNs);
@@ -1347,16 +1497,18 @@ void nodeScreenBounds(const Node& node, const Viewport& viewport, int& x0, int& 
     };
     const auto* label = enabled("cc.Label");
     if (!label || effectiveLabelOverflow(label->json()) != 0) return;
-    const auto path = resolveFontRefPath(label->json(), *index);
+    const auto path = resolveLabelFontRefPath(node, label->json(), *index);
     if (!endsWithLower(path, ".fnt")) return;
-    const auto* font = loadBmFont(path);
+    const auto font = loadBmFont(path);
     if (!font) return;
 
     // 横排坐标相对于对齐点，竖排坐标已相对于节点左上角。
-    const auto options = bmFontOptions(label->json(), 0, 0, false);
+    auto options = bmFontOptions(label->json(), 0, 0, false);
+    options.inlineLayout = node.wrapLabelLayout.get();
+    if (options.inlineLayout) options.horizontalAlign = options.verticalAlign = 0;
     std::vector<BmFontDrawGlyph> glyphs;
     std::string error;
-    if (!layoutBmFontGlyphs(*font, firstString(label->json(), "_N$string", "_string", ""),
+    if (!layoutBmFontGlyphs(*font, node.displayedLabelText(*label),
                             0, 0, 0, 0, options, glyphs, error) || glyphs.empty()) return;
     int l = glyphs.front().x, r = l, t = glyphs.front().y, b = t;
     for (const auto& glyph : glyphs) {
@@ -1455,11 +1607,11 @@ bool probeNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
             +std::abs(f.span.offsetX)+std::abs(f.span.offsetY)+f.span.imageHeight+f.span.imageWidth);
     // BMFont overflow may extend beyond its content box; conservatively include advances.
     if(auto* label=node.label()) {
-        const auto path=resolveFontRefPath(label->json(),index);
+        const auto path=resolveLabelFontRefPath(node,label->json(),index);
         if(endsWithLower(path,".fnt")) {
-            const auto* font=loadBmFont(path);
+            const auto font=loadBmFont(path, &atlas);
             if(!font||font->chars.empty()||font->pages.empty()){out.reason="missing_resource";return false;}
-            const auto text=firstString(label->json(),"_N$string","_string","");
+            const auto text=node.displayedLabelText(*label);
             double maxAdvance=font->fontSize;
             for(const auto& ch:font->chars)maxAdvance=std::max(maxAdvance,double(std::abs(ch.second.xadvance)+ch.second.width+std::abs(ch.second.xoffset)));
             extent=std::max(extent,(text.size()+2)*maxAdvance*std::max(1.,firstNumber(label->json(),"_fontSize","_N$fontSize",26.)/std::max(1,font->fontSize)));
@@ -1545,7 +1697,7 @@ bool renderLocalText(Node& source, const AssetIndex& index, AtlasCache& atlas,
     auto* label=source.label();
     if (raster->usesEngineCanvas() && label && !source.richText() &&
         (!probeOptions || !probeOptions->probeUnclippedText) &&
-        !endsWithLower(resolveFontRefPath(label->json(),index),".fnt")) {
+        !endsWithLower(resolveLabelFontRefPath(source,label->json(),index),".fnt")) {
         const LabelLayout* layout=source.labelLayout.get();
         LabelLayout fresh;std::string fontFile=source.labelFontFile;
         if (!layout || layout->width!=source.width || layout->height!=source.height) {
@@ -1558,8 +1710,9 @@ bool renderLocalText(Node& source, const AssetIndex& index, AtlasCache& atlas,
         LabelPaintInput input;input.font.file=fontFile;
         input.font.systemFontFamily=source.previewFontFile.empty()?paintSystemFontFamily(label->json()):"";
         input.font.offsetY=source.previewFontOffsetY;
-        input.color[0]=uint8_t(source.colorR);input.color[1]=uint8_t(source.colorG);
-        input.color[2]=uint8_t(source.colorB);input.color[3]=uint8_t(source.colorA);
+        const auto color = source.labelColor();
+        for (int i = 0; i < 3; ++i) input.color[i] = uint8_t(color[i]);
+        input.color[3] = uint8_t(source.colorA);
         if (probeOptions) {
             input.glyphOnly=probeOptions->probeGlyphOnly;
             input.transparentStroke=probeOptions->probeTransparentStroke;
@@ -1607,9 +1760,9 @@ bool renderLocalText(Node& source, const AssetIndex& index, AtlasCache& atlas,
     nodeScreenBounds(node, context.viewport, x0, y0, x1, y1);
     if (label && (context.options.probeUnclippedText ||
                   effectiveLabelOverflow(label->json()) == 0)) {
-        const auto path = resolveFontRefPath(label->json(), index);
+        const auto path = resolveLabelFontRefPath(source, label->json(), index);
         if (endsWithLower(path, ".fnt")) {
-            const auto* font = loadBmFont(path);
+            const auto font = loadBmFont(path, &atlas);
             if (!font || font->chars.empty() || font->pages.empty()) {
                 err = "位图字体资源不可用";
                 return false;
@@ -1622,10 +1775,11 @@ bool renderLocalText(Node& source, const AssetIndex& index, AtlasCache& atlas,
             int sx, sy, sw, sh;
             toScreen(node, original, sx, sy, sw, sh);
             const bool vertical = verticalLabelEnabled(label->json());
-            const auto options = bmFontOptions(label->json(), vertical ? node.width : sw,
-                                               vertical ? node.height : sh, context.options.probeUnclippedText);
+            auto options = bmFontOptions(label->json(), vertical ? node.width : sw,
+                                         vertical ? node.height : sh, context.options.probeUnclippedText);
+            options.inlineLayout = node.wrapLabelLayout.get();
             std::vector<BmFontDrawGlyph> glyphs;
-            if (!layoutBmFontGlyphs(*font, firstString(label->json(), "_N$string", "_string", ""),
+            if (!layoutBmFontGlyphs(*font, node.displayedLabelText(*label),
                                    sx, sy, sw, sh, options, glyphs, err)) return false;
             double l = 0, t = 0, r = original.imgW, b = original.imgH;
             const auto [padX, padY] = bmFontGlyphPadding(

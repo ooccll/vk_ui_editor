@@ -53,7 +53,7 @@ fs::path canonicalPath(const fs::path& path) {
 struct CommandHostState {
     struct QueryFacts {
         prefab_ai::query::Cache index;
-        uint64_t frame=UINT64_MAX, generation=UINT64_MAX;
+        uint64_t frame=UINT64_MAX, generation=UINT64_MAX, resourceRevision=0;
         std::string resourceContext;
         std::map<int,ordered_json> geometry;
         std::map<std::string,ordered_json> resources;
@@ -102,6 +102,9 @@ ordered_json rootRefs(WorkspaceState& view,const std::vector<int>& roots) {
 void guardPath(Application& app,const std::string& raw) {
     requireHost(!raw.empty()&&commandPathAllowed(app,raw),"路径未在本轮授权范围内："+raw+"。请向用户确认此路径，不能通过命令参数自行授权。","path_denied");
 }
+void guardAtlasDestination(const std::string& path) {
+    requireHost(!atlas::isHdAtlasDestination(u8path(path)), atlas::kHdAtlasUnsupported, "unsupported_project");
+}
 ordered_json question(Application& app,const ordered_json& args,const std::string& text,ordered_json options=ordered_json::array({"允许本次操作","取消"})) {
     app.ai.commandHost->pending=args;
     return {{"ok",false},{"error",{{"code","user_input_required"},{"message",text}}},{"question",text},{"options",options}};
@@ -111,6 +114,14 @@ std::shared_ptr<HostJob> newJob(Application& app,const std::string& kind,uint64_
     job->id=state.turn+":job:"+std::to_string(state.nextJob++);job->turn=state.turn;job->kind=kind;job->workspace=workspace;state.jobs[job->id]=job;return job;
 }
 ordered_json jobStarted(const std::shared_ptr<HostJob>& job) {return {{"ok",true},{"jobId",job->id},{"status","running"},{"loading",true},{"cancellable",job->cancellable}};}
+ordered_json openWorkspaceJob(Application& app, WorkspaceState& source, const std::string& kind,
+                              const std::string& root, bool activate) {
+    uint64_t id = app.session.nextId;
+    for (const auto& queued : app.session.requests)
+        if (queued.kind == "new" || queued.kind == "new-prefab" || queued.kind == "new-directory") ++id;
+    requestWorkspace(app, kind, source.workspaceId, "", root, activate, true, app.ai.turnId);
+    return jobStarted(newJob(app, "workspace", id));
+}
 void launchJob(Application& app,const std::shared_ptr<HostJob>& job,std::function<ordered_json()> work) {
     app.jobs.launch([job,work=std::move(work)] {
         ordered_json result;try{result=work();}catch(const std::exception& e){result=fail("job_failed",e.what());}
@@ -147,8 +158,10 @@ ordered_json queryNodes(Application& app,WorkspaceState& view,const ordered_json
     auto& cache=app.ai.commandHost->queries[view.workspaceId];
     if(cache.frame!=view.preview.frameSerial||cache.index.document!=view.editDocument.get()) {cache.geometry.clear();cache.frame=view.preview.frameSerial;}
     const auto context=documentContextPath(view);
-    if(cache.generation!=pr::AssetIndex::cacheGeneration()||cache.resourceContext!=context) {
+    if(cache.generation!=pr::AssetIndex::cacheGeneration()||cache.resourceContext!=context||
+       cache.resourceRevision!=view.loading.resourceRevision) {
         cache.resources.clear();cache.generation=pr::AssetIndex::cacheGeneration();cache.resourceContext=context;
+        cache.resourceRevision=view.loading.resourceRevision;
     }
     prefab_ai::query::Environment environment{*view.editDocument,view.reference.references};
     environment.measureResponse=[&](const ordered_json& result){
@@ -199,8 +212,18 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
     struct Scope {Application& app;Scope(Application& a):app(a){++app.ai.commandDepth;}~Scope(){--app.ai.commandDepth;}} scope(app);
     for(auto key:{"path","output"})if(p.contains(key)&&!p[key].get<std::string>().empty())guardPath(app,p[key]);
     if(p.contains("inputs"))for(const auto& path:p["inputs"])guardPath(app,path);
-    const bool confirmed=state.confirmed.count(fingerprint(args));
+    // The external MCP uses the same Windows user's authority. An explicit
+    // tool call supplies intent that the built-in chat normally gets from its prompt.
+    const bool external = app.ai.active && app.ai.active == app.ai.external.conversation.get();
+    const bool confirmed = external || state.confirmed.count(fingerprint(args));
     const bool saveCommand=command=="document.save"||command=="document.save_node"||command=="export.ccreator";
+    const bool atlasWrite=command=="atlas.create"||command=="atlas.import"||command=="atlas.rename"||
+        command=="atlas.delete"||command=="atlas.pack"||command=="atlas.ktx"||command=="atlas.refresh";
+    if(atlasWrite) {
+        if (command != "atlas.refresh") guardAtlasDestination(atlasProjectRoot(view));
+        guardAtlasDestination(p.value("path", ""));
+        guardAtlasDestination(p.value("output", ""));
+    }
     if(saveCommand&&!confirmed&&!requested(state,{"保存","另存","生成","save","generate"}))return question(app,args,"本次任务尚未要求保存。是否执行 "+command+"？");
     if(command=="atlas.delete"&&!confirmed) {
         const auto name=u8path(p.at("path").get<std::string>()).filename().u8string();
@@ -270,9 +293,22 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
     } else if(command=="workspace.list") {result=app.ai.commands.call("prefab_list_documents",{{"turnId",app.ai.turnId}});result["recentModified"]=recentModifiedJson(app);
         for(const auto& v:app.session.workspaces)if(v->workspaceReady&&v->editDocument->hasDocument()&&commandPathAllowed(app,documentContextPath(*v)))app.ai.commands.attachDocument(v->editDocument,{},v->prefabRoot);
     } else if(command=="document.new"||command=="workspace.new") {
-        uint64_t id=app.session.nextId;for(const auto& queued:app.session.requests)if(queued.kind=="new"||queued.kind=="new-prefab")++id;
-        requestWorkspace(app,command=="document.new"?"new-prefab":"new",view.workspaceId,"",view.prefabRoot,false,true,app.ai.turnId);
-        auto job=newJob(app,"workspace",id);return jobStarted(job);
+        if (command == "document.new" && !external && view.workspaceId == app.ai.targetWorkspace &&
+            view.editDocument == app.ai.target && !doc.hasDocument()) {
+            // Keep the originating tab and its conversation. Reference tabs remain background documents.
+            auto job = newJob(app, "workspace", view.workspaceId);
+            try {
+                createPrefabInBlankWorkspace(app, view);
+            } catch (...) {
+                state.jobs.erase(job->id);
+                throw;
+            }
+            app.ai.targetName = view.currentName;
+            app.ai.progress.document(doc.identity(), view.currentName, "");
+            app.ai.commands.attachDocument(view.editDocument, aiSelectedNodes(view), view.prefabRoot);
+            return jobStarted(job);
+        }
+        return openWorkspaceJob(app, view, command=="document.new"?"new-prefab":"new", view.prefabRoot, false);
     } else if(command=="workspace.activate") {requireHost(workspaceById(app,p["id"].get<uint64_t>()),"分页不存在");requestWorkspace(app,"activate",p["id"].get<uint64_t>());
     } else if(command=="workspace.close") {
         auto* target=workspaceById(app,p["id"].get<uint64_t>());requireHost(target,"分页不存在");
@@ -287,9 +323,11 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
         std::set<uint64_t> ids;for(const auto& id:p["ids"])requireHost(workspaceById(app,id.get<uint64_t>())&&ids.insert(id.get<uint64_t>()).second,"分页序号无效或重复");
         requireHost(ids.size()==app.session.workspaces.size(),"必须提供全部分页顺序");app.session.pendingOrder=p["ids"].get<std::vector<uint64_t>>();app.session.forceTabOrder=true;
     } else if(command=="workspace.directory") {
-        requireHost(fs::is_directory(u8path(p["path"].get<std::string>())),"目录不存在");
-        setWorkspacePrefabRoot(view, p["path"].get<std::string>()); ++view.search.directoryGeneration;
-        view.search.indexPath.clear();view.search.indexExplicit=false;view.search.indexLoaded=false;configureWorkspaceIndex(view);refreshList(view);saveGuiState(app,view);
+        const auto root=pr::resolvePrefabDirectory(p.at("path").get<std::string>());
+        requireHost(fs::is_directory(u8path(root)),"目录不存在");
+        if(!otherProjectPrefabRoot(view,root).empty()) return openWorkspaceJob(app, view, "new-directory", root, true);
+        setWorkspacePrefabRoot(view, root); ++view.search.directoryGeneration;
+        view.search.indexPath.clear();view.search.indexExplicit=false;view.search.indexLoaded=false;configureWorkspaceIndex(view);refreshList(view);saveOpenedDirectory(app,view);
     } else if(command=="search.query"||command=="search.similar") {
         if(command=="search.query"){std::snprintf(view.search.searchBuf,sizeof(view.search.searchBuf),"%s",p.at("query").get<std::string>().c_str());view.search.selStructure=p.value("structure","");view.search.selFunction=p.value("function","");}
         requireHost(prepareCommandSearch(view,command=="search.similar"),view.logging.log.empty()?"搜索失败，请检查索引":view.logging.log.back(),"search_failed");
@@ -301,6 +339,7 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
     } else if(command=="search.dynamic_open") {
         const auto index=p.at("index").get<size_t>();requireHost(index<view.search.dynRows.size(),"动态 Widget 编号无效");const auto path=view.search.dynRows[index].path;guardPath(app,path);app.ai.searchedPrefabPaths.insert(workspacePathKey(path));return app.ai.commands.call("prefab_open_document",{{"turnId",app.ai.turnId},{"path",path}});
     } else if(command=="search.rebuild") {
+        requireHost(pr::hdProjectRoot(view.search.indexPath).empty(),"HD 索引需要写入本机缓存目录","unsupported_project");
         requireHost(!app.jobs.rebuild->running,"索引正在重建");startRebuildIndex(app,view);auto job=newJob(app,"index",view.workspaceId);return jobStarted(job);
     } else if(command=="view.get")result["state"]=viewState(view);
     else if(command=="view.set") {
@@ -441,22 +480,40 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
         atlas::Request request;request.projectRoot=project;request.pack=command!="atlas.ktx";request.inputs=p.value("inputs",std::vector<std::string>{});request.output=p.value("output","");request.name=p.value("name","");request.recursive=p.value("recursive",false);request.overwrite=p.value("overwrite",false);
         if(command!="atlas.refresh") {
             const auto preview=atlas::inspect(request);if(!preview.value("ok",false))return fail("preflight_failed",preview.value("error","图集任务预检失败"));
-            for(const auto& target:preview.value("writes",ordered_json::array()))guardPath(app,target.get<std::string>());
+            for(const auto& target:preview.value("writes",ordered_json::array())) {
+                guardPath(app,target.get<std::string>());
+                guardAtlasDestination(target.get<std::string>());
+            }
         } else {
             const auto config=atlas::configuration(true,{},project);
             if(!config.value("ok",false))return fail("preflight_failed",config.value("error","图集工具配置无效"));
-            if(!config.value("index_output",std::string()).empty())guardPath(app,config["index_output"].get<std::string>());
+            if(!config.value("index_output",std::string()).empty()) {
+                guardPath(app,config["index_output"].get<std::string>());
+                if (!view.hdProject) guardAtlasDestination(config["index_output"].get<std::string>());
+            }
         }
         auto job=newJob(app,"atlas",view.workspaceId);job->cancellable=true;
         atlas::setExternalBusy(true);
-        launchJob(app,job,[job,request,project,command]{auto progress=[job](const std::string& stage,int done,int total){std::lock_guard<std::mutex> lock(job->mutex);job->stage=stage;job->current=done;job->total=total;};return command=="atlas.refresh"?atlas::refreshAll(project,job->cancel,progress):atlas::run(request,job->cancel,progress);});return jobStarted(job);
+        const bool indexOnly = p.value("indexOnly", false);
+        launchJob(app, job, [job, request, project, command, indexOnly] {
+            auto progress = [job](const std::string& stage, int done, int total) {
+                std::lock_guard<std::mutex> lock(job->mutex);
+                job->stage = stage; job->current = done; job->total = total;
+            };
+            return command == "atlas.refresh" ? atlas::refreshAll(project, job->cancel, progress, indexOnly)
+                                              : atlas::run(request, job->cancel, progress);
+        });
+        return jobStarted(job);
     } else if(command=="atlas.import" && atlas::isTextureDirectory(atlasProjectRoot(view),p.value("path",""))) {
         requireHost(!atlas::editorBusy(),"已有资源任务正在运行","resource_busy");
         const auto request=atlas::textureImportRequest(atlasProjectRoot(view),p.at("path"),p.at("inputs").get<std::vector<std::string>>(),p.value("overwrite",false));
         const auto preview=atlas::inspect(request);
         if(!preview.value("ok",false))return fail("preflight_failed",preview.value("error","Texture 导入预检失败"));
         if(!request.overwrite&&!preview["existing"].empty())return fail("overwrite_required","目标 PNG、KTX 或 META 已存在，请确认覆盖后设置 overwrite=true");
-        for(const auto& target:preview["writes"])guardPath(app,target.get<std::string>());
+        for(const auto& target:preview["writes"]) {
+            guardPath(app,target.get<std::string>());
+            guardAtlasDestination(target.get<std::string>());
+        }
         auto job=newJob(app,"atlas",view.workspaceId);job->cancellable=true;
         atlas::setExternalBusy(true);
         launchJob(app,job,[job,request]{return atlas::run(request,job->cancel,[job](const std::string& stage,int done,int total){std::lock_guard<std::mutex> lock(job->mutex);job->stage=stage;job->current=done;job->total=total;});});
@@ -469,7 +526,13 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
 
 bool commandPathAllowed(Application& app,const std::string& raw) {
     if(!app.ai.commandHost||app.ai.commandHost->turn!=app.ai.turnId)return false;
-    try{const auto path=canonicalPath(u8path(raw));for(const auto& grant:app.ai.commandHost->grants)if(grant.recursive?within(grant.path,path):pathKey(grant.path)==pathKey(path))return true;}catch(...){}return false;
+    try {
+        const auto path = canonicalPath(u8path(raw));
+        if (app.ai.active && app.ai.active == app.ai.external.conversation.get()) return true;
+        for (const auto& grant : app.ai.commandHost->grants)
+            if (grant.recursive ? within(grant.path, path) : pathKey(grant.path) == pathKey(path)) return true;
+    } catch (...) {}
+    return false;
 }
 bool commandHostActive(const Application& app) {return app.ai.commandHost&&app.ai.commandHost->turn==app.ai.turnId;}
 bool commandJobsPending(const Application& app) {
@@ -523,7 +586,8 @@ void pollCommandHost(Application& app) {
         auto job=entry.second;
         if(!job->done&&job->kind=="workspace") {
             if(auto* view=workspaceById(app,job->workspace))if(view->workspaceReady){
-                if(view->editDocument->hasDocument()&&job->turn==app.ai.turnId)app.ai.commands.attachDocument(view->editDocument,{},view->prefabRoot);
+                if(view->editDocument->hasDocument() && job->turn==app.ai.turnId && view->editDocument!=app.ai.target)
+                    app.ai.commands.attachDocument(view->editDocument,{},view->prefabRoot);
                 std::lock_guard<std::mutex> lock(job->mutex);job->result={{"ok",true},{"workspaceId",view->workspaceId},{"documentId",view->editDocument->hasDocument()?ordered_json(view->editDocument->identity()):ordered_json()},{"revision",view->editDocument->revision}};job->done=true;
             }
         }

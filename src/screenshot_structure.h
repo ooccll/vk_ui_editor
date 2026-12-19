@@ -6,7 +6,7 @@
 // 明示边界：`_collect_visual_candidates` 及其图像特征链（_extract_image_features_from_pil /
 // _make_binary_hash / _make_difference_hash / _prefilter_visual_score / 特征缓存）在参考
 // 实现中**无任何调用点**（死代码），故未移植；`search_prefabs_by_image` 实为 index_only
-// （只用结构分 + 文本分）。见 doc/STAGE2_screenshot_structure.md。
+// （只用结构分 + 文本分）。见 doc/archive/STAGE2_screenshot_structure.md。
 #include "prefab_cli.h"
 #include "raster_image.h"
 

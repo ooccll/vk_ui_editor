@@ -171,6 +171,26 @@ int runScreenshot(Application& app, SessionState& session, WorkspaceState& st, H
             if (wait.contains("expectedCount")) satisfied &= paths.size() == wait["expectedCount"].get<size_t>();
             if (wait.value("idle", false)) satisfied &= prefabDirectoryRefreshIdle(app);
             if (wait.contains("failedScans")) satisfied &= prefabDirectoryRefreshReport(app)["failedScans"].get<uint64_t>() >= wait["failedScans"].get<uint64_t>();
+            if (wait.contains("dxErrors"))
+                satisfied &= prefabDirectoryRefreshReport(app)["dxErrors"].size() == wait["dxErrors"].get<size_t>();
+            if (wait.contains("dxParsedMetas"))
+                satisfied &= prefabDirectoryRefreshReport(app).value("dxParsedMetas", uint64_t(0)) >= wait["dxParsedMetas"].get<uint64_t>();
+            if (wait.contains("dxTextureBatches"))
+                satisfied &= prefabDirectoryRefreshReport(app).value("dxTextureBatches", uint64_t(0)) >= wait["dxTextureBatches"].get<uint64_t>();
+            if (wait.contains("legacyResourceRefreshes"))
+                satisfied &= prefabDirectoryRefreshReport(app).value("legacyResourceRefreshes", uint64_t(0)) >=
+                    wait["legacyResourceRefreshes"].get<uint64_t>();
+            if (wait.contains("fileExists")) {
+                std::error_code ec;
+                satisfied &= fs::is_regular_file(u8path(wait["fileExists"].get<std::string>()), ec);
+            }
+            if (wait.contains("previewPending"))
+                satisfied &= target && (target->loading.previewPath.empty() != wait["previewPending"].get<bool>());
+            if (wait.contains("dxPreparing") || wait.contains("resourceEventsPending")) {
+                const auto resources = prefabDirectoryRefreshReport(app);
+                for (const auto key : {"dxPreparing", "resourceEventsPending"})
+                    if (wait.contains(key)) satisfied &= resources.value(key, false) == wait[key].get<bool>();
+            }
             if (wait.contains("resourceRefreshes") || wait.contains("atlasMetaSyncs")) {
                 const auto resources = prefabDirectoryRefreshReport(app);
                 satisfied &= resources.value("resourceRefreshes", uint64_t(0)) >= wait.value("resourceRefreshes", uint64_t(0)) &&

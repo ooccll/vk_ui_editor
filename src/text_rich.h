@@ -2,6 +2,9 @@
 // text_rich.h — RichText 解析与引擎逐字断行（对应 rich_text.py 的 layout 子集）
 #include "font_resolve.h"
 
+#include <array>
+#include <optional>
+
 namespace pr {
 
 struct RichStyle {
@@ -69,6 +72,15 @@ using AtlasResolver = std::function<AtlasFrame(const std::string& name)>;
 
 // 对应 rich_text.parse_rich_text
 std::vector<RichSpan> parseRichText(const std::string& text, const RichStyle& baseStyle);
+
+struct LocalizedRichTextStyle {
+    int size;
+    std::array<int, 3> color;
+};
+using LocalizedRichTextStyleResolver = std::function<std::optional<LocalizedRichTextStyle>(int)>;
+
+// Converts DX legacy text runs and plain localized text to Creator RichText markup.
+std::string localizedRichText(const std::string& text, const LocalizedRichTextStyleResolver& resolveStyle);
 
 // 对应 rich_text.layout_rich_text
 RichLayout layoutRichText(const std::string& text, const RichStyle& baseStyle,

@@ -12,8 +12,10 @@
 #include "text_common.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cctype>
 #include <cstdlib>
+#include <regex>
 
 namespace pr {
 
@@ -589,6 +591,89 @@ FillResult engineFillLine(const std::string& part,
 }
 
 } // namespace
+
+std::string localizedRichText(const std::string& text, const LocalizedRichTextStyleResolver& resolveStyle) {
+    static const std::regex markup(R"(<(?:color|size|font|outline|shadow|b|i|u|img|br|a)[ =>/])",
+                                   std::regex::icase);
+    static const std::regex contentAttribute(R"DX((?:^|\s)text\s*=\s*"((?:\\[\s\S]|[^"\\])*)")DX");
+    static const std::regex fontAttribute(R"((?:^|[\s"])font\s*=\s*([0-9]+))");
+    static const std::regex actionPattern(R"(<KEY\s+([^>]+)>)");
+
+    std::string output;
+    output.reserve(text.size());
+    const auto append = [&](std::string_view value, bool escape) {
+        for (const char c : value) {
+            if (c == '\n') output += "<br/>";
+            else if (escape && c == '&') output += "&amp;";
+            else if (escape && c == '<') output += "&lt;";
+            else if (escape && c == '>') output += "&gt;";
+            else output += c;
+        }
+    };
+    constexpr std::string_view opening = "<text>", closing = "</text>";
+    auto start = text.find(opening);
+    if (start == std::string::npos) {
+        append(text, !std::regex_search(text, markup));
+        return output;
+    }
+
+    constexpr char hex[] = "0123456789abcdef";
+    const std::string_view source(text);
+    size_t offset = 0;
+    while (start != std::string::npos) {
+        const auto end = text.find(closing, start + opening.size());
+        if (end == std::string::npos) break;
+        append(source.substr(offset, start - offset), true);
+        const auto body = text.substr(start + opening.size(), end - start - opening.size());
+        offset = end + closing.size();
+
+        std::smatch content;
+        if (!std::regex_search(body, content, contentAttribute)) {
+            append(source.substr(start, offset - start), true);
+        } else {
+            std::string value;
+            for (auto it = content[1].first; it != content[1].second; ++it) {
+                if (*it == '\\' && std::next(it) != content[1].second) {
+                    const char next = *std::next(it);
+                    if (next == '"' || next == 'n' || next == '\n') {
+                        value += next == '"' ? '"' : '\n';
+                        ++it;
+                        continue;
+                    }
+                    if (next == '\r' && std::distance(it, content[1].second) >= 3 && *std::next(it, 2) == '\n') {
+                        value += '\n';
+                        std::advance(it, 2);
+                        continue;
+                    }
+                }
+                value += *it;
+            }
+            value = std::regex_replace(value, actionPattern, "[$1]");
+            const auto style = [&]() -> std::optional<LocalizedRichTextStyle> {
+                std::smatch font;
+                if (!resolveStyle || !std::regex_search(body, font, fontAttribute)) return std::nullopt;
+                const auto idText = font[1].str();
+                int id = 0;
+                const auto parsed = std::from_chars(idText.data(), idText.data() + idText.size(), id);
+                return parsed.ec == std::errc{} ? resolveStyle(id) : std::nullopt;
+            }();
+            if (style) {
+                output += "<color=#";
+                for (const int component : style->color) {
+                    const auto channel = std::clamp(component, 0, 255);
+                    output += hex[channel >> 4];
+                    output += hex[channel & 15];
+                }
+                output += "><size=" + std::to_string(style->size) + ">";
+            }
+            append(value, true);
+            if (style) output += "</size></color>";
+        }
+        start = text.find(opening, offset);
+    }
+    append(source.substr(offset), true);
+    return output;
+}
 
 std::vector<RichSpan> parseRichText(const std::string& text, const RichStyle& baseStyle) {
     RichParser parser(baseStyle);

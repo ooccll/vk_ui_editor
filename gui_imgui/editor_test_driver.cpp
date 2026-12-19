@@ -732,6 +732,24 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
     else if (op == "window-position") ImGui::SetWindowPos(action.value("name", "").c_str(),
         ImVec2(action.value("x", 0.0f), action.value("y", 0.0f)));
     else if (op == "wait") Sleep(std::min(action.value("ms", 0u), 5000u));
+    else if (op == "frame-delta") ImGui::GetIO().DeltaTime = std::max(0.001f, action.value("seconds", 0.001f));
+    else if (op == "font-sample-checkpoint") {
+        const auto& panel = app.dxFontCatalog;
+        details["ready"] = bool(panel.sampleTexture);
+        details["errorText"] = panel.sampleError;
+        details["missing"] = panel.missingGlyphs;
+        details["text"] = panel.sampleText;
+    }
+    else if (op == "scroll-checkpoint") {
+        details["enabled"] = st.preview.scroll.enabled;
+        details["bars"] = ordered_json::array();
+        for (const auto& bar : st.preview.scroll.bars) {
+            const auto& handle = *st.preview.previewTree->byIdx.at(bar.handle);
+            details["bars"].push_back({{"offset",bar.offset},{"limit",bar.limit},
+                {"size",bar.vertical ? handle.height : handle.width}});
+        }
+        details["zoom"] = st.canvas.zoom;
+    }
     else if (op == "tree-checkpoint") {
         const auto imageHash=testImageHash(st);
         details["tree"] = nodeTreeTestState(app, st);
@@ -780,6 +798,8 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
     else if (op == "preview-checkpoint") {
         details["renderedRevision"]=st.preview.renderedRevision;
         details["frameSerial"]=st.preview.frameSerial;
+        details["labelFullTextTip"]=st.automation.labelFullTextTip;
+        details["buttonHoverTip"]=st.automation.buttonHoverTip;
         details["synchronousRenders"]=st.loading.synchronousRenders;
         details["previewInvalidated"]=st.preview.previewInvalidated;
         details["layoutSourcesCaptured"]=st.preview.layoutSources.captured;
@@ -911,6 +931,19 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
         const auto a = st.automation.testControls.find(target), b = st.panels.inspectorUi.controlRects.find(target);
         if (a != st.automation.testControls.end()) { rect = a->second; found = true; }
         else if (b != st.panels.inspectorUi.controlRects.end()) { rect = b->second; found = true; }
+        if (target == "canvas-node" && st.preview.previewTree && st.automation.testControls.count("preview-view")) {
+            const auto it = st.preview.previewTree->byIdx.find(action.value("id", -1));
+            if (it != st.preview.previewTree->byIdx.end()) {
+                const auto& node = *it->second;
+                const auto view = st.automation.testControls.at("preview-view");
+                const float zoom = st.canvas.zoom;
+                const float x = (view.x + view.z)/2 + st.canvas.pan.x + (node.absLeft-st.preview.imgW/2.)*zoom;
+                const float y = (view.y + view.w)/2 + st.canvas.pan.y +
+                    (st.preview.imgH/2.-node.absBottom-node.absHeight)*zoom;
+                rect = {x,y,float(x+node.absWidth*zoom),float(y+node.absHeight*zoom)};
+                found = true;
+            }
+        }
         if (found) {
             ImGui::GetIO().AddMousePosEvent(rect.x + (rect.z - rect.x) * action.value("x", 0.5f),
                                           rect.y + (rect.w - rect.y) * action.value("y", 0.5f));
@@ -994,6 +1027,18 @@ void writeInspectorTestReport(Application& app, const WorkspaceState& fallback, 
         {"displayNotes",app.updater.available ? app.updater.available->notesSince(VK_EDITOR_VERSION) : std::string()},
         {"historyNotes",app.updater.latest ? app.updater.latest->allNotes() : std::string()},
         {"exitRequested",app.session.exitRequested},{"status",app.updater.status}};
+    report["labelFullTextTip"] = st.automation.labelFullTextTip;
+    report["buttonHoverTip"] = st.automation.buttonHoverTip;
+    report["dxResourceAudit"] = {{"status", app.resourceAudit.status},
+        {"running", app.resourceAudit.process != nullptr}, {"report", app.resourceAudit.report.u8string()}};
+    if (app.resourceScan.paths.isHd) {
+        const auto& state = app.resourceScan.status;
+        ordered_json choices = ordered_json::array();
+        if (st.preview.visualProbeIndex)
+            for (const auto& choice : st.preview.visualProbeIndex->dxChoices()) choices.push_back(choice.uuid);
+        report["dxResourceScanFilter"] = {{"enabled", state.configured}, {"active", state.active},
+            {"error", state.error}, {"choiceUuids", std::move(choices)}};
+    }
     report["inspectorLanguage"] = inspector::inspectorLanguageCode(app.session.inspectorLanguage);
     report["nodeTree"] = nodeTreeTestState(app, st);
     ordered_json temporaryReferences = ordered_json::array();
@@ -1044,7 +1089,12 @@ void writeInspectorTestReport(Application& app, const WorkspaceState& fallback, 
             {"latest", app.session.nodeClipboard.latest() ? app.session.nodeClipboard.latest()->nodeName : ""},
             {"parent", st.editing.nodePasteParent}};
     }
+    // A clipboard manager may be reading the freshly published text at the end of a shot.
     const char* clipboardText = ImGui::GetClipboardText();
+    for (int attempt = 0; !clipboardText && attempt < 10 && IsClipboardFormatAvailable(CF_UNICODETEXT); ++attempt) {
+        Sleep(10);
+        clipboardText = ImGui::GetClipboardText();
+    }
     report["clipboard"] = clipboardText == nullptr ? "" : clipboardText;
     if (app.sessionReady) {
         report["sfxTimings"] = app.session.sfxTimings;

@@ -43,13 +43,14 @@ def external_repack(exe, folder, renderer):
     layout(removed_plist)
     original_png = folder / "original.png"
     shutil.copyfile(png, original_png)
-    actions = [wait(1, 1), action(2, "new-tab", path=str(project / "assets/Prefab/Two.prefab")),
+    actions = [action(1, "wait-directory-refresh", atlasMetaSyncs=1),
+               action(2, "new-tab", path=str(project / "assets/Prefab/Two.prefab")),
                action(3, "wait-workspace-ready", tab=2), action(6, "inspect", id=1),
                action(8, "set", id=1, path="/_name", value="未保存"), action(10, "tree-checkpoint"),
-               *click(12, "2:/_spriteFrame:choose"), wait(15, 1, "asset-choice:" + SPRITE),
+               *click(12, "2:/_spriteFrame:choose"), wait(15, 0, "asset-choice:" + SPRITE),
                action(16, "external-copy", source=str(new_plist), path=str(png.with_suffix(".plist"))),
                action(17, "external-copy", source=str(original_png), path=str(png)),
-               action(18, "wait-directory-refresh", resourceRefreshes=2, atlasMetaSyncs=2, spriteNames=["New"]),
+               action(18, "wait-directory-refresh", atlasMetaSyncs=2, spriteNames=["New"]),
                action(20, "layout-checkpoint"), action(21, "tree-checkpoint"),
                *click(23, "reference-close"),
                action(27, "activate-tab", tab=1), action(30, "tree-checkpoint"),
@@ -83,9 +84,10 @@ def external_repack(exe, folder, renderer):
 def startup(exe, folder):
     project, png, meta_path, old_meta, game_json, index = fixture(folder)
     layout(png.with_suffix(".plist"), added=True)
-    data = run(exe, folder, project, [wait(1, 1), action(3, "inspect", id=1),
+    data = run(exe, folder, project, [action(1, "wait-directory-refresh", atlasMetaSyncs=1),
+        action(3, "inspect", id=1),
         *click(5, "2:/_spriteFrame:choose"),
-        action(8, "wait-directory-refresh", resourceRefreshes=1, atlasMetaSyncs=1, spriteNames=["New"]),
+        action(8, "wait-directory-refresh", atlasMetaSyncs=1, spriteNames=["New"]),
         action(11, "directory-checkpoint")])
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     assert len(meta["subMetas"]) == 2 and meta["subMetas"]["Original"]["trimX"] == 32
@@ -94,7 +96,7 @@ def startup(exe, folder):
     assert 'asset-choice:' + meta['subMetas']['New']['uuid'] in data['controls']
     assert data["events"][-1]["atlasMetaSyncs"] == 1
     before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in (meta_path, png.with_suffix(".png.meta"))}
-    restarted = run(exe, folder / "restart", project, [wait(1, 1), action(4, "directory-checkpoint")])
+    restarted = run(exe, folder / "restart", project, [wait(1, 0), action(4, "directory-checkpoint")])
     restart_check = [e for e in restarted["events"] if e["op"] == "directory-checkpoint"][-1]
     assert restart_check["atlasCacheHits"] >= 1 and restart_check["atlasChecked"] == 0, restart_check
     assert before == {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in before}
@@ -111,7 +113,7 @@ def cangyun_copy(exe, folder, source):
         doc = json.loads(prefab.read_text(encoding="utf-8"))
         doc[2]["_spriteFrame"]["__uuid__"] = original["subMetas"]["UIAtlas2_SkillDX_EnergyBar_CangYun_bar_bg.png"]["uuid"]
         prefab.write_text(json.dumps(doc), encoding="utf-8")
-    run(exe, folder, project, [wait(1, 1), action(3, "inspect", id=1),
+    run(exe, folder, project, [wait(1, 0), action(3, "inspect", id=1),
         *click(5, "2:/_spriteFrame:choose"), action(9, "tree-checkpoint")])
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     assert len(meta["subMetas"]) == 9 and meta["size"] == {"width": 496, "height": 60}

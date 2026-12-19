@@ -1,4 +1,5 @@
 #pragma once
+#include "dx_localization.h"
 #include "editor_common.h"
 #include "editor_canvas_state.h"
 #include "layout_sources.h"
@@ -20,12 +21,51 @@ struct PreviewFitBounds {
     NodeScreenRect bounds;
 };
 
+struct HoverFramePlayback {
+    struct Control {
+        int owner = -1, target = -1;
+        int playCount = 1;
+        double speed = 1;
+        std::vector<std::string> frames;
+        std::string hoverSprite;
+        inspector::polygon::Outline hitPolygon;
+    };
+    std::vector<Control> controls;
+    std::weak_ptr<inspector::EditDocument> document;
+    std::weak_ptr<const pr::AssetIndex> index;
+    uint64_t revision = 0;
+    int hovered = -1;
+    double started = 0;
+};
+
+struct ScrollPreview {
+    struct Bar {
+        int view, track, handle, decrement, increment;
+        bool vertical, interactive, wheelAxis;
+        double offset, limit, page, arrowStep, wheelStep;
+    };
+    bool enabled = false;
+    int drag = -1;
+    double grabOffset = 0;
+    uint64_t revision = 0;
+    std::weak_ptr<inspector::EditDocument> document;
+    std::map<int, double> offsets;
+    std::vector<Bar> bars;
+};
+
 struct PreviewState {
+    ScrollPreview scroll;
+    HoverFramePlayback hoverFrames;
+    std::weak_ptr<inspector::EditDocument> togglePreviewDocument;
+    uint64_t togglePreviewToken = 0;
+    int togglePreviewComponent = -1;
+    int togglePreviewOption = -1;
     // 仅明确打开操作重新请求摘要；普通重绘共享缺失告警基准。
     bool openSummaryPending = true;
     std::string loggedDocumentId;
     int loggedMissingSpriteFrames = 0;
     std::set<std::string> loggedMissingSpriteUuids;
+    std::set<std::string> loggedMissingFonts;
     bool previewInvalidated = false;
     uint64_t renderedRevision = 0;
     // Changes for every published frame, including animations and preview options.
@@ -43,6 +83,7 @@ struct PreviewState {
     ID3D11ShaderResourceView* srv = nullptr;
     std::unique_ptr<GpuPreview> gpuPreview;
     bool gpuFrame = false;
+    bool hasBackgroundBlur = false;
     GpuPreview::View cpuView; // 空表示纹理为整张设计画布，lastImage 始终保留整图
     bool previewPixelsStale = false;
     std::string gpuFallbackReason;
@@ -77,6 +118,10 @@ struct PreviewState {
     std::unique_ptr<pr::ITextRaster> previewTextRaster;
     pr::RenderOptions previewRenderOptions;
     pr::Image lastImage;                // 最近一次渲染结果（保存 PNG 用）
+    std::string dxLocale;
+    int dxFontSizeOffset = 0;
+    std::vector<pr::DxLocalizationDependency> dxLocalizationDependencies;
+    ULONGLONG dxLocalizationCheckAfter = 0;
     bool injectLua = false;     // chk_lua（Lua 动态Widget）
     bool noText = false;        // !chk_show_text（显示文字）
     bool showBackground = true; // chk_show_background（显示背景图）；本版默认开（用户要求）

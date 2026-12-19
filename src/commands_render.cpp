@@ -6,10 +6,13 @@
 #include "dynamic_widgets.h"
 #include "animation_clip.h"
 #include "json_util.h"
+#include "layout_world.h"
 #include "pipeline.h"
 #include "prof.h"
 #include "render_cli.h"
 #include "render_node.h"
+#include "background_blur.h"
+#include "text_prepare.h"
 
 #include <cstdlib>
 
@@ -148,12 +151,15 @@ int cmdRender(const Args& a) {
     pipeline.canvasW = canvasW;
     pipeline.canvasH = canvasH;
     pipeline.diagnostics = &diagnostics;
+    pr::Bounds widgetCanvas;
+    const bool animateDxWidget = animationEnabled && !pr::hdProjectRoot(prefabPath).empty();
+    if (animateDxWidget) pipeline.widgetCanvas = &widgetCanvas;
     {
         pr::ProfScope _p("render.prepareLayout");
         pr::preparePrefabLayout(tree, prefabPath, pipeline);
     }
     if (animationEnabled) {
-        if (!pr::applyAnimationOverrides(tree, animationReport, err)) {
+        if (!pr::applyAnimationOverrides(tree, animationReport, err, pipeline.widgetCanvas)) {
             printErr(err); return 1;
         }
     }
@@ -171,6 +177,12 @@ int cmdRender(const Args& a) {
         pr::AssetIndex::forPrefab(prefabPath);
     const pr::AssetIndex& index = *indexRef;
     pr::AtlasCache atlas(index);
+    if (animationEnabled) {
+        pr::TextRefresh refresh;
+        refresh.atlas = &atlas;
+        refresh.diagnostics = &diagnostics;
+        pr::refreshDxLabelEllipsis(tree.root, index, refresh);
+    }
     pr::RenderStats stats;
     for (const pr::Diagnostic& d : diagnostics) fprintf(stderr, "%s\n", pr::diagnosticLine(d).c_str());
 
@@ -197,6 +209,7 @@ int cmdRender(const Args& a) {
             return 1;
         }
     }
+    if (index.paths().isHd && pr::backgroundBlurCount(*tree.root, opt)) pr::toStraightAlpha(image);
     if (!pr::writePngRgba(outPath, image, err)) {
         printErr(err);
         return 1;

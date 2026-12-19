@@ -4,10 +4,14 @@
 #include "text_label.h"
 #include "text_rich.h"
 
+#include <array>
+#include <optional>
+
 namespace pr {
 
 struct Node;
 struct Image;
+struct DxFontSchemeStyle;
 
 // 注入的动态子控件（对应 core._inject_dynamic_widgets 追加到 node.dynamic_children 的记录）
 struct DynamicChild {
@@ -78,11 +82,32 @@ struct Node {
     // 文本组件刷新结果（对应 Python 动态挂到节点上的 _label_layout / _rich_text_layout）
     bool hasLabelLayout = false;
     std::shared_ptr<LabelLayout> labelLayout;
+    std::shared_ptr<const WrapLabelMetrics> wrapLabelMetrics;
+    std::shared_ptr<const WrapLabelLayout> wrapLabelLayout;
+    std::shared_ptr<const DxLabelEllipsis> labelEllipsis;
+    std::shared_ptr<const std::array<double, 4>> widgetDesignBaseline;
     std::string labelFontFile;   // acquireFont 实际落到的字体文件（绘制用）
     // GUI game-font override, resolved before layout; never serialized.
     std::string previewFontFile;
     double previewFontOffsetY = 0;
+    std::shared_ptr<const DxFontSchemeStyle> labelFontScheme;
+    std::optional<std::array<int, 3>> labelSchemeColor;
     std::shared_ptr<RichLayout> richLayout;
+    std::optional<std::string> localizedText;
+    int localizedTextComponent = -1;
+
+    const std::string* localizedTextFor(const Comp& component) const {
+        return localizedText && localizedTextComponent == component.sourceIndex ? &*localizedText : nullptr;
+    }
+    std::string effectiveText(const Comp& component) const;
+    const std::string* labelDisplayOverride(const Comp& label) const {
+        return labelEllipsis ? &labelEllipsis->displayText : localizedTextFor(label);
+    }
+    std::string displayedLabelText(const Comp& label) const;
+
+    std::array<int, 3> labelColor() const {
+        return labelSchemeColor.value_or(std::array<int, 3>{colorR, colorG, colorB});
+    }
 
     // 组件查找（对应 PrefabNode.get_component / get_enabled_component / get_components）
     Comp* getComponent(const std::string& type);

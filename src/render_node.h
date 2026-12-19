@@ -20,11 +20,15 @@ struct RenderOptions {
     bool showText = true;
     bool sprites = true;
     bool showReferenceImages = true; // GUI preview only; asset exports disable temporary images.
+    struct SpriteFrameOverride {
+        const Node* node = nullptr;
+        std::string uuid;
+    } previewSpriteFrame;
     // Lua 动态子控件（渲染前需先注入；对应参考实现的 no_lua=False 渲染路径）
     bool lua = false;
     // 动态/条件子控件的调试填充与边框（对应 _render_dynamic_widget 的 fill/border）。
     // 注：填充混合沿用本项目 float 口径；参考实现用 PIL Image.alpha_composite
-    // （预乘 + LUT 整数），平局像素可能存在 ≤1/255 的差异（见 doc/STAGE2_dynamic_widgets.md）。
+    // （预乘 + LUT 整数），平局像素可能存在 ≤1/255 的差异（见 doc/archive/STAGE2_dynamic_widgets.md）。
     bool dynamicOverlay = true;
     // 按节点隐藏 / 强制显示（对应 renderer 的 hidden_node_ids / forced_visible_node_ids；
     // 键为 Node::idx）。两者为空时与既有渲染行为完全一致。

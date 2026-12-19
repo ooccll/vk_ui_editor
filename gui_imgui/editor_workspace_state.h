@@ -10,6 +10,7 @@
 #include "editor_playback_state.h"
 #include "editor_logging_state.h"
 #include "editor_loading_state.h"
+#include "editor_localization.h"
 
 namespace editor {
 inline constexpr const char* kDefaultPrefabRoot =
@@ -26,6 +27,7 @@ struct WorkspaceState {
     std::string aiTurnId;
     ordered_json restoreWorkspace;
     std::string prefabRoot = kDefaultPrefabRoot;
+    bool hdProject = false;
 
     // 已落盘 prefab 的绝对路径；未命名文档保持为空，资源解析另用 documentContextPath。
     std::string currentAbs;
@@ -46,6 +48,7 @@ struct WorkspaceState {
     AutomationState automation;
     PlaybackState playback;
     LogState logging;
+    DxLocalizationPanel dxLocalization;
 };
 
 }

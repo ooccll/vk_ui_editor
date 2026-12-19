@@ -1,4 +1,6 @@
 #include "move_gizmo.h"
+#include "layout_component.h"
+#include "dx_widget.h"
 #include "json_util.h"
 #include <cmath>
 
@@ -29,7 +31,8 @@ std::string MovePlan::prepare(const inspector::EditDocument& document, pr::Node&
         if (node.active) if (const auto* layout = node.parent->getEnabledComponent("cc.Layout")) {
             const auto& data = layout->json();
             const int kind = pr::intOr(pr::memberOr(data, "_N$layoutType", pr::member(data, "_layoutType")), 0);
-            if (kind >= 1 && kind <= 3) return "节点由父级 Layout 自动排列，无法直接移动";
+            if ((kind >= 1 && kind <= 3) || (document.isDxProject() && pr::usesDxWrapLayout(*node.parent)))
+                return "节点由父级 Layout 自动排列，无法直接移动";
         }
         parent = {node.parent->linA, node.parent->linB, node.parent->linC, node.parent->linD};
     }
@@ -45,17 +48,31 @@ std::string MovePlan::prepare(const inspector::EditDocument& document, pr::Node&
     targetWidth = canvasWidth;
     targetHeight = canvasHeight;
     const auto& data = document.doc.arr[widgetId];
-    flags = pr::intOr(pr::member(data, "_alignFlags"), 0);
+    const bool dx = document.isDxProject();
+    flags = pr::widgetPositionAlignFlags(data, dx);
     if (flags & 56) baseX = node.posX - (node.parent ? 0 : placement.x);
     if (flags & 7) baseY = node.posY - (node.parent ? 0 : placement.y);
     if (!std::isfinite(baseX) || !std::isfinite(baseY)) return "节点布局位置无效";
-    if (node.parent) {
-        auto* target = pr::widgetTargetNode(&node);
+    if (flags && dx && pr::dxwidget::fullscreen(data, pr::dxwidget::positionType)) {
+        pr::Bounds projected;
+        if (!pr::dxWidgetFullscreenBounds(node, projected, targetScaleX, targetScaleY))
+            return "全屏挂靠的父节点变换不可逆";
+        targetWidth = projected.width * targetScaleX;
+        targetHeight = projected.height * targetScaleY;
+    } else if (flags && (node.parent || (dx && refId(pr::member(data, "_target")) >= 0))) {
+        auto* target = pr::widgetTargetNode(&node, dx);
         if (!target) return "Widget Target 无效";
         targetWidth = target->width; targetHeight = target->height;
-        for (auto* ancestor = node.parent; ancestor != target; ancestor = ancestor->parent) {
-            if (!ancestor) return "Widget Target 必须是祖先节点";
+        auto* ancestor = node.parent;
+        for (; ancestor && ancestor != target; ancestor = ancestor->parent) {
             targetScaleX *= ancestor->scaleX; targetScaleY *= ancestor->scaleY;
+        }
+        if (!ancestor) {
+            pr::Bounds projected;
+            if (!dx || !pr::dxWidgetProjectedTargetBounds(node, *target, data, projected))
+                return "无法计算 Widget Target 的对齐范围";
+            targetWidth = projected.width; targetHeight = projected.height;
+            targetScaleX = targetScaleY = 1;
         }
     }
     for (int i = 0; i < 6; ++i) if (flags & kMasks[i]) {

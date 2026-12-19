@@ -1,6 +1,7 @@
 #include "ai_attachment_files.h"
 #include "editor_context.h"
 #include "editor_platform.h"
+#include "file_open_dialog.h"
 #include "atlas_tools.h"
 #include "editor_ai_panel.h"
 #include "editor_log.h"
@@ -14,7 +15,6 @@
 namespace editor {
 
 static void createRenderTarget(Application& app);
-static std::wstring quoteWindowsArg(const std::wstring& arg);
 static std::wstring modulePathW();
 static std::string exePathU8();
 
@@ -110,6 +110,7 @@ bool openDirNative(const std::string& dir) {
 }
 
 void runGame(WorkspaceState& st) {
+    if (st.hdProject) return;
     std::string executablePath;
     try {
         const auto project = atlasProjectRoot(st);
@@ -218,6 +219,40 @@ std::string pickFolderDialog(HWND owner, const std::string& initial) {
     }
     if (needUninit) CoUninitialize();
     return picked;
+}
+
+std::filesystem::path pickOpenFileDialog(HWND owner, const wchar_t* title, std::filesystem::path initialDir,
+                                        const COMDLG_FILTERSPEC* filters, UINT filterCount) {
+    const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    struct FinishCom { HRESULT result; ~FinishCom() { if (SUCCEEDED(result)) CoUninitialize(); } } cleanup{initialized};
+    IFileOpenDialog* dialog = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))))
+        return {};
+    DWORD options = 0;
+    dialog->GetOptions(&options);
+    dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR);
+    dialog->SetFileTypes(filterCount, filters);
+    dialog->SetTitle(title);
+    if (!initialDir.empty()) {
+        initialDir.make_preferred();
+        IShellItem* folder = nullptr;
+        if (SUCCEEDED(SHCreateItemFromParsingName(initialDir.c_str(), nullptr, IID_PPV_ARGS(&folder)))) {
+            dialog->SetFolder(folder); folder->Release();
+        }
+    }
+    std::filesystem::path result;
+    if (SUCCEEDED(dialog->Show(owner))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dialog->GetResult(&item))) {
+            PWSTR path = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+                result = path; CoTaskMemFree(path);
+            }
+            item->Release();
+        }
+    }
+    dialog->Release();
+    return result;
 }
 
 std::vector<std::string> pickAiAttachmentFiles(HWND owner, const std::string& initial) {
@@ -410,7 +445,7 @@ void openOutputDir() { openDirNative(outputDir()); }
 
 // MSVC 文档的 Windows 命令行参数转义（正确处理内层引号与结尾反斜杠）
 
-static std::wstring quoteWindowsArg(const std::wstring& arg) {
+std::wstring quoteWindowsArg(const std::wstring& arg) {
     if (!arg.empty() && arg.find_first_of(L" \t\n\v\"") == std::wstring::npos) return arg;
     std::wstring out = L"\"";
     for (auto it = arg.begin();; ++it) {

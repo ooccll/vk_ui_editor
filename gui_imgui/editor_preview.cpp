@@ -7,6 +7,10 @@
 #include "editor_selection.h"
 #include "editor_search.h"
 #include "editor_index_jobs.h"
+#include "background_blur.h"
+#include "dx_button.h"
+#include "text_label.h"
+#include "text_prepare.h"
 
 namespace editor {
 
@@ -14,11 +18,25 @@ static bool forceFullPreview();
 static NodeScreenRect subtreeScreenBounds(const pr::Node& node, const pr::Viewport& vp, const pr::AssetIndex& index);
 static bool subtreeHasInvertedMask(pr::Node& node);
 
+static std::optional<pr::DxTogglePreview> activeDxTogglePreview(const WorkspaceState& st) {
+    const auto& preview = st.preview;
+    const int id = preview.togglePreviewComponent;
+    if (!st.hdProject || preview.togglePreviewOption < 0 || preview.togglePreviewOption > 7 ||
+        preview.togglePreviewDocument.lock() != st.editDocument || !st.editDocument->validObject(id) ||
+        preview.togglePreviewToken != st.editDocument->objectToken(id)) return std::nullopt;
+    return pr::DxTogglePreview{nodeOfComponent(st.editDocument->doc.arr, id), preview.togglePreviewOption >= 4,
+        static_cast<pr::DxToggleInteraction>(preview.togglePreviewOption % 4)};
+}
+
 void invalidateViewResourcePreview(WorkspaceState& view, bool keepPicker) {
     if (!keepPicker) view.panels.inspectorUi.invalidateAssets(true);
     view.preview.previewTextRaster.reset();
     view.preview.visualProbeAtlas.reset();
     view.preview.visualProbeIndex.reset();
+    invalidateViewTexturePreview(view);
+}
+
+void invalidateViewTexturePreview(WorkspaceState& view) {
     if (view.preview.gpuPreview) view.preview.gpuPreview->invalidate();
     // A changed texture has no document dirty nodes to drive incremental rendering.
     view.preview.lastImage = pr::Image();
@@ -451,6 +469,9 @@ struct PreviewRenderFrame {
     uint64_t keepPendingToken = 0;
     int keepTreeVisibleFrames = 0;
     pr::PipelineOptions po;
+    pr::Bounds widgetCanvas;
+    std::vector<pr::Diagnostic> layoutDiagnostics;
+    std::vector<pr::DxLocalizationDependency> dxLocalizationDependencies;
     std::shared_ptr<const pr::AssetIndex> indexRef;
     pr::AtlasCache* atlas = nullptr;
     pr::RenderOptions ro;
@@ -503,7 +524,7 @@ bool preparePreviewDocument(Application& app, WorkspaceState& st, PreviewRenderF
 
 void preparePreviewAnimation(WorkspaceState& st, PreviewRenderFrame& frame) {
     const int selectedAnimationNode = st.selection.selectedNodeId;
-    const auto selectedAnimationRefs = animationClipRefs(frame.renderDocument, selectedAnimationNode);
+    const auto selectedAnimationRefs = animationClipRefs(frame.renderDocument, selectedAnimationNode, st.hdProject);
     const std::string selectedAnimationListKey = animationClipListKey(selectedAnimationRefs);
     if (selectedAnimationNode != st.playback.animationNode || selectedAnimationListKey != st.playback.animationClipListKey) {
         st.playback.animationNode = selectedAnimationNode;
@@ -581,6 +602,12 @@ bool preparePreviewLayout(Application& app, WorkspaceState& st, PreviewRenderFra
     broadcastDocumentChanges(app);
     }
     frame.po = pr::PipelineOptions{};
+    frame.po.dxLocale = st.preview.dxLocale;
+    frame.po.dxFontSizeOffset = st.preview.dxFontSizeOffset;
+    if (frame.next == st.editDocument) frame.po.dxTogglePreview = activeDxTogglePreview(st);
+    frame.po.dxLocalizationDependencies = &frame.dxLocalizationDependencies;
+    if (st.hdProject) frame.po.diagnostics = &frame.layoutDiagnostics;
+    if (st.hdProject && frame.animationOverridesReady) frame.po.widgetCanvas = &frame.widgetCanvas;
     frame.po.hiddenPreviewNodes = st.selection.hiddenNodes;
     frame.po.forcedVisiblePreviewNodes = st.selection.forcedVisibleNodes;
     if (!resolveGameFont(app.gameFont, frame.abs, frame.po.previewFont, frame.err)) {
@@ -588,8 +615,17 @@ bool preparePreviewLayout(Application& app, WorkspaceState& st, PreviewRenderFra
         logLine(st, "[字体] " + frame.err);
         return false;
     }
+    frame.indexRef = pr::AssetIndex::forPrefab(frame.abs);
+    // Keep the atlas alive across redraws, including bitmap-font page lookups during layout.
+    if (st.preview.visualProbeIndex != frame.indexRef || !st.preview.visualProbeAtlas) {
+        st.preview.visualProbeIndex = frame.indexRef;
+        st.preview.visualProbeAtlas = std::make_unique<pr::AtlasCache>(*frame.indexRef);
+    }
+    frame.atlas = st.preview.visualProbeAtlas.get();
+    if (st.hdProject) frame.po.textureDependencies = frame.atlas;
     frame.po.canvasW = static_cast<double>(st.canvas.previewCanvasWidth);
     frame.po.canvasH = static_cast<double>(st.canvas.previewCanvasHeight);
+    frame.po.dxDesignViewport = st.hdProject;
     frame.po.cocosCanvas = st.preview.cocosCanvas;             // 与 render 子命令同口径（本版默认 false，见 WorkspaceState 注释）
     // 预览专用：按整棵树的内容包围盒居中。根锚点不是 (0.5,0.5) 的 prefab（如列表 cell）按参考
     // 口径会有一半伸出画布被裁掉；根节点自带 cc.Widget(left/right/top/bottom) 时，根节点的贴边
@@ -620,6 +656,8 @@ bool preparePreviewLayout(Application& app, WorkspaceState& st, PreviewRenderFra
             st.canvas.movePlacement.x = frame.moveRootX - frame.tree->root->worldAnchorX;
             st.canvas.movePlacement.y = frame.moveRootY - frame.tree->root->worldAnchorY;
             pr::translateTree(frame.tree->root, st.canvas.movePlacement.x, st.canvas.movePlacement.y);
+            frame.widgetCanvas.left += st.canvas.movePlacement.x;
+            frame.widgetCanvas.bottom += st.canvas.movePlacement.y;
             st.canvas.movePlacementReady = true;
             st.canvas.movePlacementPath = frame.abs;
         } else {
@@ -632,10 +670,28 @@ bool preparePreviewLayout(Application& app, WorkspaceState& st, PreviewRenderFra
             {"kind","animation"},{"tracked",false},{"nodeId",o.nodeId},{"componentId",o.componentId},
             {"property",o.property},{"clip",st.playback.animationRef},{"time",st.playback.animationNodeTimes[st.playback.animationNode]}});
         std::string animationError;
-        if (!pr::applyAnimationOverrides((*frame.tree), frame.animationReport, animationError)) {
+        if (!pr::applyAnimationOverrides((*frame.tree), frame.animationReport, animationError,
+                                         frame.po.widgetCanvas)) {
             st.playback.animationError = animationError;
             logLine(st, "[AnimationClip] " + animationError);
             return false;
+        }
+        pr::TextRefresh refresh;
+        refresh.diagnostics = frame.po.diagnostics;
+        refresh.atlas = frame.atlas;
+        pr::refreshDxLabelEllipsis(frame.tree->root, *frame.indexRef, refresh);
+    }
+    auto& scroll = st.preview.scroll;
+    if (scroll.enabled) {
+        if (!st.hdProject || scroll.document.lock() != frame.next) {
+            scroll = {};
+        } else {
+            if (scroll.revision != frame.next->revision) {
+                scroll.offsets.clear();
+                scroll.drag = -1;
+                scroll.revision = frame.next->revision;
+            }
+            applyDxScrollPreview(scroll, *frame.tree);
         }
     }
     return true;
@@ -648,7 +704,12 @@ void preparePreviewResources(Application& app, WorkspaceState& st, PreviewRender
         pr::ProfScope _p("gui.injectLua");
         pr::InjectOptions inject;
         inject.previewFont = frame.po.previewFont;
+        inject.dxLocale = frame.po.dxLocale;
+        inject.dxFontSizeOffset = frame.po.dxFontSizeOffset;
+        inject.dxLocalizationDependencies = frame.po.dxLocalizationDependencies;
         inject.showConditional = true;
+        inject.hiddenPreviewNodes = st.selection.hiddenNodes;
+        inject.forcedVisiblePreviewNodes = st.selection.forcedVisibleNodes;
         pr::injectDynamicWidgetsRecursive(frame.tree->root, (*frame.tree), frame.abs, inject);
         buildDynamicRows(st, pr::collectDynamicWidgetRecords(frame.tree->root), frame.abs);
         // 传当前隐藏集合：宿主不可见时其动态控件不出几何，画布上的名称标签/悬停框/选中框/命中
@@ -665,19 +726,11 @@ void preparePreviewResources(Application& app, WorkspaceState& st, PreviewRender
         st.canvas.dynHoverIdx = 0;
     }
 
-    frame.indexRef = pr::AssetIndex::forPrefab(frame.abs);
-
     if (frame.indexRef != app.startupAssets.index) warmFontNamesInBackground(app, frame.indexRef);
-    // 图集缓存常驻：既让测距的惰性探测能在后续帧复用已解码贴图，也让改属性后的重渲染
-    // 不必重新解码全部贴图。AtlasCache 持有 index 的引用，故索引变化时必须重建。
-    if (st.preview.visualProbeIndex.get() != frame.indexRef.get() || !st.preview.visualProbeAtlas) {
-        st.preview.visualProbeIndex = frame.indexRef;
-        st.preview.visualProbeAtlas = std::make_unique<pr::AtlasCache>((*frame.indexRef));
-    }
-    frame.atlas = &(*st.preview.visualProbeAtlas);
     frame.ro = pr::RenderOptions{};
-    frame.ro.canvasWidth = st.canvas.previewCanvasWidth;
-    frame.ro.canvasHeight = st.canvas.previewCanvasHeight;
+    const bool fullscreen = st.hdProject && pr::usesDxFullscreen(frame.tree->root);
+    frame.ro.canvasWidth = fullscreen ? pr::dxDesignWidth : st.canvas.previewCanvasWidth;
+    frame.ro.canvasHeight = fullscreen ? pr::dxDesignHeight : st.canvas.previewCanvasHeight;
     frame.ro.scale = 1.0;
     frame.ro.showBackground = st.preview.showBackground;
     frame.ro.showText = !st.preview.noText;
@@ -692,6 +745,11 @@ void preparePreviewResources(Application& app, WorkspaceState& st, PreviewRender
     }
     frame.ro.textRaster = st.preview.previewTextRaster.get();
     frame.ro.hiddenNodes = st.selection.hiddenNodes;
+    frame.ro.forcedVisibleNodes = st.selection.forcedVisibleNodes;
+    frame.vp = pr::Viewport{};
+    frame.vp.imgW = static_cast<int>(frame.ro.canvasWidth * frame.ro.scale);
+    frame.vp.imgH = static_cast<int>(frame.ro.canvasHeight * frame.ro.scale);
+    frame.vp.scale = frame.ro.scale;
 }
 
 void configureSfxRenderOptions(WorkspaceState& st, pr::RenderOptions& options, int selectedId) {
@@ -716,14 +774,9 @@ void configureSfxRenderOptions(WorkspaceState& st, pr::RenderOptions& options, i
 
 void preparePreviewSfx(Application& app, WorkspaceState& st, PreviewRenderFrame& frame) {
     // 选中 cc.SFX 时预热当前资源。--sfx 保留开发导出入口。
-    frame.sfxSelId = -1;
-    {
-        const auto sit = frame.tree->byIdx.find(st.selection.selectedNodeId);
-        if (sit != frame.tree->byIdx.end() && sit->second != nullptr
-            && sit->second->getEnabledComponent("cc.SFX") != nullptr) {
-            frame.sfxSelId = sit->second->idx;
-        }
-    }
+    const auto node = selectedPreviewNode(st);
+    const auto component = node ? node->getEnabledComponent("cc.SFX") : nullptr;
+    frame.sfxSelId = component ? node->idx : -1;
     st.playback.sfxEnabled = st.playback.sfxDevForceAll || frame.sfxSelId >= 0;
     st.playback.sfxSelectedId = st.playback.sfxDevForceAll ? -1 : frame.sfxSelId;
     if (st.playback.sfxOwnerDocument != frame.abs || st.playback.sfxOwnerNode != frame.sfxSelId) {
@@ -754,26 +807,13 @@ void preparePreviewSfx(Application& app, WorkspaceState& st, PreviewRenderFrame&
         pr::collectSfxNodeIds(frame.tree->root, st.playback.sfxForcedNodes);
     }
     // 当前选中特效的时长（供 inspector 的播放/滑块使用）
-    if (!st.playback.sfxDevForceAll && frame.sfxSelId >= 0 && !st.playback.sfxRoot.empty()) {
-        const auto sit = frame.tree->byIdx.find(frame.sfxSelId);
-        pr::Comp* c = sit != frame.tree->byIdx.end() && sit->second != nullptr
-            ? sit->second->getEnabledComponent("cc.SFX") : nullptr;
-        if (c != nullptr) {
-            const auto& sfxJson = c->json();
-            st.playback.sfxLoop = pr::member(sfxJson, "loop").is_null()
-                ? true : pr::truthy(pr::member(sfxJson, "loop"));
-        }
+    if (!st.playback.sfxDevForceAll && component && !st.playback.sfxRoot.empty()) {
+        const auto& loop = pr::member(component->json(), "loop");
+        st.playback.sfxLoop = loop.is_null() || pr::truthy(loop);
     }
 }
 
 void preparePreviewSfxFrame(Application& app, WorkspaceState& st, PreviewRenderFrame& frame) {
-    // 本次布局后各节点的屏幕包围盒
-    frame.vp = pr::Viewport{};
-    frame.vp.imgW = static_cast<int>(frame.ro.canvasWidth * frame.ro.scale);
-    frame.vp.imgH = static_cast<int>(frame.ro.canvasHeight * frame.ro.scale);
-    frame.vp.scale = frame.ro.scale;
-    frame.vp.offsetX = 0.0;
-    frame.vp.offsetY = 0.0;
     if (!st.playback.sfxDevForceAll) {
         if (frame.sfxSelId >= 0 && !st.playback.sfxRoot.empty()) {
             pr::Node* node = frame.tree->byIdx.at(frame.sfxSelId);
@@ -812,9 +852,6 @@ void preparePreviewSfxFrame(Application& app, WorkspaceState& st, PreviewRenderF
         if (!st.playback.sfxBackendError.empty()) st.playback.sfxWarnings.push_back(st.playback.sfxBackendError);
     }
     configureSfxRenderOptions(st, frame.ro, frame.sfxSelId);
-    st.reference.references.inject((*frame.tree), *frame.next);
-    if (!st.reference.references.nodes.empty()) st.reference.references.owner = frame.next;
-    st.preview.previewRenderOptions = frame.ro;
 }
 
 void calculatePreviewDirtyRegion(Application& app, WorkspaceState& st, PreviewRenderFrame& frame, bool allowIncremental) {
@@ -826,7 +863,8 @@ void calculatePreviewDirtyRegion(Application& app, WorkspaceState& st, PreviewRe
     // 增量重绘判定：仅属性编辑（allowIncremental）且各项前提成立时走局部重绘。
     frame.incremental = false;
     frame.dirty = NodeScreenRect{};
-    if (!app.platform.gpuPreviewEnabled && !st.preview.gpuFrame && allowIncremental && !forceFullPreview() && frame.sameDocument && st.preview.hasImage && !st.preview.lastImage.empty() &&
+    if (!app.platform.gpuPreviewEnabled && !st.preview.gpuFrame && allowIncremental && !st.preview.previewInvalidated &&
+        !forceFullPreview() && frame.sameDocument && st.preview.hasImage && !st.preview.lastImage.empty() &&
         // 缺失尚未恢复时检查整幅，避免脏区外缺失被裁掉后误报恢复。
         !st.preview.openSummaryPending && st.preview.loggedMissingSpriteFrames == 0 &&
         !frame.next->dirtyAll && !st.preview.injectLua && st.reference.references.nodes.empty() &&
@@ -940,7 +978,7 @@ bool publishPreviewFrame(Application& app, WorkspaceState& st, PreviewRenderFram
         pr::ProfScope _p("gui.collectSliceSkeleton");
         // 传真实 index：骨架才会带 sprite/text 字段（线框填充与节点名的判定需要）
         st.preview.skeleton = pr::collectSliceSkeleton(frame.tree->root,
-            static_cast<double>(st.canvas.previewCanvasHeight), &(*frame.indexRef));
+            static_cast<double>(frame.vp.imgH), &(*frame.indexRef));
     }
     // 视觉边界不再在打开时全量预计算：每个带精灵/文字的节点都要跑一次全画布渲染
     // （当前画布尺寸各加一圈余量的帧缓冲 + 全图像素扫描），上千节点的面板会因此卡住数秒到数十秒。
@@ -995,6 +1033,8 @@ bool publishPreviewFrame(Application& app, WorkspaceState& st, PreviewRenderFram
         if (!st.panels.inspectorDocked) st.panels.showInspector = false;
         st.automation.treeScrollX = st.panels.treeScrollY = 0; st.panels.restoreTreeScroll = true;
     }
+    st.preview.dxLocalizationDependencies = std::move(frame.dxLocalizationDependencies);
+    st.preview.dxLocalizationCheckAfter = GetTickCount64() + 1000;
     st.preview.renderedRevision = frame.inputRevision;
     ++st.preview.frameSerial;
     if(frame.collectLayoutSources) {
@@ -1011,40 +1051,330 @@ bool publishPreviewFrame(Application& app, WorkspaceState& st, PreviewRenderFram
         st.currentRel = frame.untitled || rec ? std::string() : rel.u8string();
     }
 
-    updatePreviewLog(st, frame.stats, GetTickCount64() - frame.t0, frame.animationOnlyFrame);
+    updatePreviewLog(st, frame.stats, GetTickCount64() - frame.t0, frame.animationOnlyFrame, frame.layoutDiagnostics);
     st.preview.previewCpuMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-frame.cpuStart).count();
     return true;
 }
 
 } // namespace
 
-static bool refreshPreparedPreview(Application& app, WorkspaceState& st) {
+static bool redrawPreparedPreview(Application& app, WorkspaceState& st, const GpuPreview::View& view,
+                                  std::string& error) {
     auto& preview = st.preview;
-    if (preview.previewInvalidated || st.editDocument->revision != preview.renderedRevision ||
-        !preview.hasImage || !preview.previewTree || !preview.previewTree->root) return false;
-    if (st.playback.sfxRequestDirty) updateSfxPlaybackRequest(st);
-    if (!st.playback.sfxPixelsDirty) return true;
-    if (st.playback.sfxDevForceAll || !preview.visualProbeIndex || !preview.visualProbeAtlas) return false;
-    pr::ProfScope timer("gui.redrawSfxPixels");
     const auto started = std::chrono::steady_clock::now();
-    configureSfxRenderOptions(st, preview.previewRenderOptions, st.playback.sfxSelectedId);
-    const auto view = displayedPreviewRect(preview);
-    std::string error;
+    pr::Image previous;
     if (!preview.gpuFrame) {
         // CPU 模式的缩放视口和整图导出共用同一棵树，lastImage 始终保留完整设计画布。
         pr::RenderStats stats;
+        pr::Image fresh;
         if (!pr::renderPreview(preview.previewTree->root, *preview.visualProbeIndex, *preview.visualProbeAtlas,
-                               preview.previewRenderOptions, preview.lastImage, stats, error)) return false;
+                               preview.previewRenderOptions, fresh, stats, error)) return false;
+        previous = std::move(preview.lastImage);
+        preview.lastImage = std::move(fresh);
     }
-    if (!drawPreviewView(app, st, view, error)) return false;
+    if (!drawPreviewView(app, st, view, error)) {
+        if (!preview.gpuFrame) preview.lastImage = std::move(previous);
+        return false;
+    }
     preview.previewPixelsStale = preview.gpuFrame;
     // 这一帧只换了像素，已采集的布局声明和来源仍适用。
     if (preview.layoutSources.captured && preview.layoutSources.frameSerial == preview.frameSerial)
         ++preview.layoutSources.frameSerial;
     ++preview.frameSerial;
     preview.previewCpuMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    return true;
+}
+
+static void checkDxStringTables(PreviewState& preview) {
+    if (!preview.visualProbeIndex || preview.dxLocalizationDependencies.empty()) return;
+    const auto now = GetTickCount64();
+    if (now < preview.dxLocalizationCheckAfter) return;
+    preview.dxLocalizationCheckAfter = now + 1000;
+    const auto root = u8path(preview.visualProbeIndex->paths().productUiRoot);
+    for (const auto& dependency : preview.dxLocalizationDependencies) {
+        std::string error;
+        const auto table = pr::dxStringTableFor(root, dependency.tablePath, dependency.locale, error);
+        if (table != dependency.table || error != dependency.error) {
+            preview.previewInvalidated = true;
+            return;
+        }
+    }
+}
+
+static bool refreshPreparedPreview(Application& app, WorkspaceState& st) {
+    auto& preview = st.preview;
+    if (preview.previewInvalidated || st.editDocument->revision != preview.renderedRevision ||
+        !preview.hasImage || !preview.previewTree || !preview.previewTree->root) return false;
+    checkDxStringTables(preview);
+    if (preview.previewInvalidated) return false;
+    if (st.playback.sfxRequestDirty) updateSfxPlaybackRequest(st);
+    if (!st.playback.sfxPixelsDirty) return true;
+    if (st.playback.sfxDevForceAll || !preview.visualProbeIndex || !preview.visualProbeAtlas) return false;
+    pr::ProfScope timer("gui.redrawSfxPixels");
+    configureSfxRenderOptions(st, preview.previewRenderOptions, st.playback.sfxSelectedId);
+    std::string error;
+    if (!redrawPreparedPreview(app, st, displayedPreviewRect(preview), error)) return false;
     st.playback.sfxPixelsDirty = false;
     return true;
+}
+
+static void collectHoverFrameControls(HoverFramePlayback& playback, pr::PrefabTree& tree, const pr::AssetIndex& index) {
+    using namespace inspector::dxbutton;
+    std::map<std::string, std::vector<pr::AtlasAnimationGroup>> atlases;
+    const auto hasSpriteFrame = [](pr::Node* node) {
+        const auto* sprite = node->sprite();
+        return sprite && !pr::strOr(pr::member(pr::member(sprite->json(), "_spriteFrame"), "__uuid__"), "").empty();
+    };
+    const auto visit = [&](const auto& visit, pr::Node& node) -> void {
+        for (const auto& component : node.comps) {
+            if (!hasHoverAnimation(component.type) || !component.enabled()) continue;
+            const auto& data = component.json();
+            if (pr::member(data, hoverAnimationEnabled) != true ||
+                pr::firstNonNull(data, "_N$interactable", "interactable") == false) continue;
+            const auto uuid = pr::strOr(pr::member(pr::member(data, hoverAnimationAtlas), "__uuid__"), "");
+            const auto name = pr::strOr(pr::member(data, hoverAnimationGroup), "");
+            if (uuid.empty() || name.empty()) continue;
+            auto [atlas, added] = atlases.try_emplace(uuid);
+            if (added) atlas->second = index.atlasAnimationGroups(uuid);
+            const auto& groups = atlas->second;
+            const auto group = std::find_if(groups.begin(), groups.end(), [&](const auto& entry) {
+                return entry.name == name && !entry.duplicateIndices;
+            });
+            if (group == groups.end()) continue;
+
+            HoverFramePlayback::Control control;
+            control.owner = node.idx;
+            const auto target = tree.byIdx.find(::refId(pr::firstNonNull(data, "_N$target", "target")));
+            control.target = target != tree.byIdx.end() && target->second->sprite() &&
+                (component.type == "cc.Toggle" || !hasSpriteFrame(&node)) ? target->first : node.idx;
+            const auto& count = pr::member(data, hoverAnimationCount);
+            if (!count.is_null()) {
+                if (!count.is_number()) continue;
+                const auto repeats = count.get<double>();
+                if (repeats < INT32_MIN || repeats > INT32_MAX || std::trunc(repeats) != repeats) continue;
+                control.playCount = static_cast<int>(repeats);
+            }
+            const auto& speedValue = pr::member(data, hoverAnimationSpeed);
+            if (!speedValue.is_null() && !speedValue.is_number()) continue;
+            const double speed = pr::numOr(speedValue, 1);
+            if (speed < std::numeric_limits<float>::denorm_min() || speed > std::numeric_limits<float>::max()) continue;
+            control.speed = static_cast<float>(speed);
+            control.frames = group->frames;
+
+            if (pr::firstNonNull(data, "_N$transition", "transition") == 2) {
+                const bool checked = component.type == "cc.Toggle" &&
+                    pr::firstNonNull(data, "_N$enableCheckedSprites", "enableCheckedSprites") == true &&
+                    pr::firstNonNull(data, "_N$isChecked", "isChecked") != false;
+                const auto& sprite = checked ? pr::firstNonNull(data, "_N$checkedHoverSprite", "checkedHoverSprite")
+                                             : pr::firstNonNull(data, "_N$hoverSprite", "hoverSprite");
+                auto hover = pr::strOr(pr::member(sprite, "__uuid__"), "");
+                if (index.resolveSpriteFrame(hover)) control.hoverSprite = std::move(hover);
+            }
+            if (component.type == "cc.Button" && pr::member(data, "buttonHitPolygonEnabled") == true) {
+                try {
+                    control.hitPolygon = inspector::polygon::read(pr::strOr(pr::member(data, "buttonHitPolygon"), ""));
+                } catch (const std::exception&) {
+                    // A missing or invalid polygon leaves the normal rectangular hit area.
+                }
+            }
+            playback.controls.push_back(std::move(control));
+        }
+        for (auto* child : node.children) visit(visit, *child);
+    };
+    visit(visit, *tree.root);
+}
+
+static bool nodeHoverUv(const pr::Node& node, double x, double y, double& u, double& v) {
+    const double det = node.linA * node.linD - node.linB * node.linC;
+    if (std::abs(det) < 1e-12 || node.width <= 0 || node.height <= 0) return false;
+    x -= node.worldAnchorX;
+    y -= node.worldAnchorY;
+    u = (node.linD * x - node.linC * y) / det / node.width + node.anchorX;
+    v = (node.linA * y - node.linB * x) / det / node.height + node.anchorY;
+    return true;
+}
+
+static bool hitsHoverFrameControl(const pr::Node& node, const pr::RenderOptions& options,
+                                 const inspector::polygon::Outline& outline, double x, double y) {
+    for (auto* n = &node; n; n = n->parent) {
+        if (options.hiddenNodes.count(n->idx) || (!n->active && !options.forcedVisibleNodes.count(n->idx)) ||
+            n->opacity <= 0) return false;
+    }
+    double u, v;
+    if (!nodeHoverUv(node, x, y, u, v)) return false;
+    if (outline.empty()) return u >= 0 && u <= 1 && v >= 0 && v <= 1;
+    const inspector::polygon::Point point{u, v};
+    bool inside = false;
+    for (size_t i = 0, j = outline.size() - 1; i < outline.size(); j = i++) {
+        const auto a = outline[j], b = outline[i];
+        if (inspector::polygon::turn(a, b, point) == 0 &&
+            u >= std::min(a.x, b.x) && u <= std::max(a.x, b.x) &&
+            v >= std::min(a.y, b.y) && v <= std::max(a.y, b.y)) return true;
+        if ((a.y > v) != (b.y > v) && u < a.x + (b.x - a.x) * (v - a.y) / (b.y - a.y)) inside = !inside;
+    }
+    return inside;
+}
+
+static bool insideTipMasks(const PreviewState& preview, pr::Node& node, double x, double y) {
+    for (auto* ancestor = &node; ancestor; ancestor = ancestor->parent) {
+        const auto* mask = ancestor->getEnabledComponent("cc.Mask");
+        if (!mask) continue;
+        const auto& data = mask->json();
+        const int kind = pr::intOr(pr::member(data, "_type"), 0);
+        double u, v;
+        bool inside = nodeHoverUv(*ancestor, x, y, u, v) && u >= 0 && u <= 1 && v >= 0 && v <= 1;
+        if (inside && kind == 1) inside = std::hypot(u - 0.5, v - 0.5) <= 0.5;
+        if (inside && kind == 2) {
+            const auto uuid = pr::strOr(pr::member(pr::member(data, "_spriteFrame"), "__uuid__"), "");
+            const auto* sprite = preview.visualProbeIndex && preview.previewRenderOptions.sprites && !uuid.empty()
+                ? preview.visualProbeIndex->resolveSpriteFrame(uuid) : nullptr;
+            pr::Image image;
+            inside = sprite && preview.visualProbeAtlas &&
+                preview.visualProbeAtlas->getSpriteImage(*sprite, image) && !image.empty();
+            if (inside) {
+                const int px = std::min(int(u * image.width), image.width - 1);
+                const int py = std::min(int((1.0 - v) * image.height), image.height - 1);
+                const double threshold = pr::numOr(pr::firstNonNull(data, "_N$alphaThreshold", "_alphaThreshold"), 0.1);
+                inside = image.at(px, py)[3] >= threshold * 255.0;
+            }
+        }
+        if (inside == pr::truthy(pr::firstNonNull(data, "_N$inverted", "_inverted"))) return false;
+    }
+    return true;
+}
+
+bool hitsPreviewControl(const PreviewState& preview, pr::Node& node, double x, double y) {
+    return hitsHoverFrameControl(node, preview.previewRenderOptions, {}, x, y) &&
+           insideTipMasks(preview, node, x, y);
+}
+
+const std::string* labelFullTextTipAt(const WorkspaceState& st, int nodeId, float docX, float docY) {
+    const auto& preview = st.preview;
+    if (!preview.previewTree || preview.previewInvalidated || preview.renderedRevision != st.editDocument->revision ||
+        !preview.previewRenderOptions.showText || preview.previewRenderOptions.scale <= 0) return nullptr;
+    const auto node = preview.previewTree->byIdx.find(nodeId);
+    if (node == preview.previewTree->byIdx.end() || node->second->colorA <= 0) return nullptr;
+    const auto* text = pr::dxLabelFullTextTip(*node->second);
+    if (!text) return nullptr;
+    const double scale = preview.previewRenderOptions.scale;
+    const double x = docX / scale, y = (preview.imgH - docY) / scale;
+    if (!hitsHoverFrameControl(*node->second, preview.previewRenderOptions, {}, x, y) ||
+        !insideTipMasks(preview, *node->second, x, y)) return nullptr;
+    return text;
+}
+
+std::optional<DxButtonHoverTip> dxButtonHoverTipAt(const WorkspaceState& st, int nodeId, float docX, float docY) {
+    const auto& preview = st.preview;
+    const double scale = preview.previewRenderOptions.scale;
+    if (!st.hdProject || !preview.previewTree || preview.previewInvalidated ||
+        preview.renderedRevision != st.editDocument->revision || !preview.visualProbeIndex || scale <= 0) return std::nullopt;
+    const auto hit = preview.previewTree->byIdx.find(nodeId);
+    if (hit == preview.previewTree->byIdx.end()) return std::nullopt;
+    const double x = docX / scale, y = (preview.imgH - docY) / scale;
+    if (!insideTipMasks(preview, *hit->second, x, y)) return std::nullopt;
+    for (auto* node = hit->second; node; node = node->parent) {
+        const auto* component = node->getEnabledComponent("cc.Toggle");
+        if (!component) component = node->getEnabledComponent("cc.Button");
+        if (!component) continue;
+        const auto& data = component->json();
+        if (pr::member(data, "buttonTipsEnabled") != true ||
+            pr::firstNonNull(data, "_N$interactable", "interactable") == false ||
+            !hitsHoverFrameControl(*node, preview.previewRenderOptions, {}, x, y)) continue;
+        DxButtonHoverTip tip;
+        tip.text = pr::strOr(pr::member(data, "buttonTipsText"), "");
+        const auto table = pr::strOr(pr::member(data, "buttonTipsTable"), "");
+        const auto key = pr::strOr(pr::member(data, "buttonTipsKey"), "");
+        if (!table.empty() && !key.empty()) {
+            std::string error;
+            const auto root = u8path(preview.visualProbeIndex->paths().productUiRoot);
+            if (auto text = pr::resolveDxString(root, table, key, preview.dxLocale, error)) tip.text = std::move(*text);
+        }
+        if (tip.text.empty()) continue;
+        using Position = pr::DxHoverTipPosition;
+        using Direction = pr::DxHoverTipAlignment;
+        const int position = pr::intOr(pr::member(data, "buttonTipsPosition"), int(Position::MouseSide));
+        if (position >= int(Position::ByDirection) && position <= int(Position::Fixed))
+            tip.position = static_cast<Position>(position);
+        if (tip.position == Position::ByDirection) {
+            const int direction = pr::normalizeDxHoverTipAlignment(
+                pr::intOr(pr::member(data, "buttonTipsAlignment"), int(Direction::Auto)));
+            if (direction >= int(Direction::Auto) && direction <= int(Direction::Middle))
+                tip.direction = static_cast<Direction>(direction);
+            const auto offset = [&](const char* name) {
+                const auto value = float(pr::numOr(pr::member(data, name), 0));
+                return std::isfinite(value) ? value : 0.0f;
+            };
+            tip.offset = ImVec2(offset("buttonTipsOffsetX"), -offset("buttonTipsOffsetY"));
+        }
+        tip.sourceMin = ImVec2(float(node->absLeft * scale),
+            float(preview.imgH - (node->absBottom + node->absHeight) * scale));
+        tip.sourceMax = ImVec2(float((node->absLeft + node->absWidth) * scale),
+            float(preview.imgH - node->absBottom * scale));
+        return tip;
+    }
+    return std::nullopt;
+}
+
+void updateHoverFrameAnimation(Application& app, WorkspaceState& st, const ImVec2* mouse,
+                               const GpuPreview::View& view) {
+    auto& preview = st.preview;
+    if (!st.hdProject || preview.previewInvalidated || preview.renderedRevision != st.editDocument->revision ||
+        !preview.previewTree || !preview.previewTree->root || !preview.visualProbeIndex || !preview.visualProbeAtlas)
+        return;
+
+    auto& playback = preview.hoverFrames;
+    auto& tree = *preview.previewTree;
+    auto& options = preview.previewRenderOptions;
+    int hovered = -1;
+    if (mouse && options.sprites) {
+        if (playback.document.lock() != st.editDocument || playback.revision != st.editDocument->revision ||
+            playback.index.lock() != preview.visualProbeIndex) {
+            playback = {};
+            playback.document = st.editDocument;
+            playback.index = preview.visualProbeIndex;
+            playback.revision = st.editDocument->revision;
+            collectHoverFrameControls(playback, tree, *preview.visualProbeIndex);
+        }
+        const auto forced = activeDxTogglePreview(st);
+        for (int i = int(playback.controls.size()) - 1; i >= 0; --i) {
+            const auto& control = playback.controls[i];
+            if (forced && control.owner == forced->nodeId) continue;
+            const auto node = tree.byIdx.find(control.owner);
+            if (node != tree.byIdx.end() && hitsHoverFrameControl(*node->second, options, control.hitPolygon,
+                    mouse->x / options.scale, (preview.imgH - mouse->y) / options.scale)) {
+                hovered = i;
+                break;
+            }
+        }
+    }
+    const double now = ImGui::GetTime();
+    if (hovered != playback.hovered) {
+        playback.hovered = hovered;
+        playback.started = now;
+    }
+
+    pr::RenderOptions::SpriteFrameOverride next;
+    if (hovered >= 0) {
+        const auto& control = playback.controls[hovered];
+        const double frame = std::floor((now - playback.started) * 30 * control.speed);
+        const double frames = double(control.frames.size());
+        const auto& uuid = control.playCount > 0 && frame >= frames * control.playCount ? control.hoverSprite
+            : control.frames[size_t(std::fmod(frame, frames))];
+        const auto target = tree.byIdx.find(control.target);
+        if (target != tree.byIdx.end() && !uuid.empty()) next = {target->second, uuid};
+    }
+
+    auto& current = options.previewSpriteFrame;
+    if (next.node == current.node && next.uuid == current.uuid) return;
+    auto previous = std::exchange(current, std::move(next));
+    std::string error;
+    const auto region = view.width > 0 ? view : displayedPreviewRect(preview);
+    if (!redrawPreparedPreview(app, st, region, error)) {
+        current = std::move(previous);
+        return;
+    }
+    preview.visualBounds.clear();
+    preview.hasBackgroundBlur = pr::backgroundBlurCount(*tree.root, options) > 0;
 }
 
 bool refreshCurrentPreview(Application& app, WorkspaceState& st) {
@@ -1084,8 +1414,16 @@ bool renderPrefab(Application& app, WorkspaceState& st, const std::string& reque
     preparePreviewResources(app, st, frame);
     preparePreviewSfx(app, st, frame);
     preparePreviewSfxFrame(app, st, frame);
+    st.reference.references.inject(*frame.tree, *frame.next);
+    if (!st.reference.references.nodes.empty()) st.reference.references.owner = frame.next;
+    const bool hasBlur = st.hdProject && pr::backgroundBlurCount(*frame.tree->root, frame.ro);
+    // A lower-layer edit can change glass pixels outside the edited node's dirty rectangle.
+    if (st.preview.hasBackgroundBlur || hasBlur || st.preview.previewRenderOptions.previewSpriteFrame.node)
+        allowIncremental = false;
+    st.preview.previewRenderOptions = frame.ro;
     calculatePreviewDirtyRegion(app, st, frame, allowIncremental);
     if (!renderPreviewFrame(app, st, frame)) return false;
+    st.preview.hasBackgroundBlur = hasBlur;
     return publishPreviewFrame(app, st, frame);
 }
 }

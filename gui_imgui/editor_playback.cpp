@@ -6,7 +6,7 @@
 namespace editor {
 namespace {
 void preloadVisibleSfx(Application& app, WorkspaceState& st) {
-    if (!app.session.sfxBackgroundStarted || !st.workspaceReady || !st.editDocument) return;
+    if (app.session.sfxEngines.empty() || !app.session.sfxBackgroundStarted || !st.workspaceReady || !st.editDocument) return;
     std::string context = std::to_string(st.workspaceId) + ":" + st.currentAbs + ":" +
         st.playback.sfxRoot + ":" + app.session.explicitSfxRoot + ":" +
         std::to_string(st.editDocument->revision) + ":" + std::to_string(st.selection.selectedNodeId) +
@@ -196,20 +196,25 @@ static void preparePendingSfx(Application& app, WorkspaceState& selected) {
 
 void startBackgroundSfx(Application& app, WorkspaceState& selected) {
     app.session.sfxBackgroundStarted = true;
-    sessionSfxEngine(app, resolveSfxRoot(app, selected));
+    if (!selected.hdProject) sessionSfxEngine(app, resolveSfxRoot(app, selected));
     // 隐藏窗口期间发布的分页尚未绑定特效服务，首帧后立即接上并预热。
     bindPreparedPlayback(app, selected);
     preparePendingSfx(app, selected);
-    selected.preview.previewInvalidated = true;
+    if (!selected.hdProject || selected.playback.sfxDevForceAll) selected.preview.previewInvalidated = true;
 }
 
-void prepareStaticPlaybackMetadata(WorkspaceState& st, const std::string& prefabPath, int selectedNode) {
+void prepareStaticAnimationMetadata(WorkspaceState& st, const std::string& prefabPath, int selectedNode) {
     auto& playback = st.playback;
     playback.animationNode = selectedNode;
-    const auto refs = animationClipRefs(st.editDocument->doc.arr, selectedNode);
+    const auto refs = animationClipRefs(st.editDocument->doc.arr, selectedNode, st.hdProject);
     playback.animationClipListKey = animationClipListKey(refs);
     rebuildAnimationClipList(st, prefabPath, refs);
     playback.animationNodeTimes[selectedNode] = 0;
+}
+
+void prepareStaticPlaybackMetadata(WorkspaceState& st, const std::string& prefabPath, int selectedNode) {
+    prepareStaticAnimationMetadata(st, prefabPath, selectedNode);
+    auto& playback = st.playback;
     playback.sfxLastSelected = selectedNode;
     playback.sfxOwnerDocument = prefabPath;
     if (!st.preview.previewTree) return;
@@ -256,14 +261,20 @@ void bindPreparedPlayback(Application& app, WorkspaceState& st, bool prepareImme
     if (prepareImmediately) preparePendingSfx(app, st);
 }
 
-std::vector<std::string> animationClipRefs(const ordered_json& prefab, int nodeId) {
+std::vector<std::string> animationClipRefs(const ordered_json& prefab, int nodeId, bool dxProject) {
     std::vector<std::string> refs;
     if (nodeId < 0 || nodeId >= static_cast<int>(prefab.size()) || !prefab[nodeId].is_object()) return refs;
     for (const int componentId : compIds(prefab, nodeId)) {
         if (componentId < 0 || componentId >= static_cast<int>(prefab.size())) continue;
         const std::string type = prefab[componentId].value("__type__", "");
-        if (type != "cc.Animation" && type != "cc.SkeletonAnimation") continue;
+        if (type != "cc.Animation" && (dxProject || type != "cc.SkeletonAnimation")) continue;
         const auto clips = prefab[componentId].value("_clips", ordered_json::array());
+        if (dxProject) {
+            const auto& defaultClip = pr::member(prefab[componentId], "_defaultClip");
+            const auto uuid = pr::strOr(pr::member(defaultClip, "__uuid__"), "");
+            if (!uuid.empty() && (!clips.is_array() || std::find(clips.begin(), clips.end(), defaultClip) == clips.end()))
+                refs.push_back(uuid);
+        }
         if (!clips.is_array()) continue;
         for (const auto& value : clips) {
             if (!value.is_object()) { refs.emplace_back(); continue; }
@@ -288,6 +299,15 @@ void rebuildAnimationClipList(WorkspaceState& st, const std::string& prefabPath,
                               const std::vector<std::string>& refs) {
     st.playback.animationClips.clear();
     st.playback.animationClips.reserve(refs.size());
+    std::map<std::string, std::string> clipFiles;
+    if (st.hdProject && !refs.empty() && st.preview.visualProbeIndex) {
+        for (const auto& ref : refs) clipFiles.emplace(ref, "");
+        for (const auto& asset : st.preview.visualProbeIndex->dxChoices()) {
+            if (asset.type != "cc.AnimationClip") continue;
+            const auto wanted = clipFiles.find(asset.uuid);
+            if (wanted != clipFiles.end()) wanted->second = asset.path;
+        }
+    }
     for (const auto& ref : refs) {
         AnimationClipEntry entry;
         entry.ref = ref;
@@ -298,7 +318,9 @@ void rebuildAnimationClipList(WorkspaceState& st, const std::string& prefabPath,
             continue;
         }
         std::string error;
-        if (!pr::loadAnimationClip(prefabPath, ref, entry.clip, entry.info, error)) {
+        const auto& file = clipFiles.empty() ? ref : clipFiles.at(ref);
+        if (file.empty()) error = "找不到 AnimationClip: " + ref;
+        if (file.empty() || !pr::loadAnimationClip(prefabPath, file, entry.clip, entry.info, error)) {
             entry.name = ref;
             entry.error = error;
         } else {

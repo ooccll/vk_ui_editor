@@ -153,14 +153,14 @@ ordered_json referenceNodeSummary(const ordered_json& node) {
     result["readOnly"] = true;
     return result;
 }
-inspector::Property checkedProperty(const ordered_json& object, const std::string& path) {
+inspector::Property checkedProperty(const inspector::EditDocument& document, int id, const std::string& path) {
     ordered_json::json_pointer pointer(path);
     require(!path.empty(), "invalid_property", "不允许替换整个对象");
     while (!pointer.parent_pointer().empty()) pointer = pointer.parent_pointer();
     const auto key = pointer.back();
-    const auto property = inspector::propertyFor(object, key);
+    const auto property = document.describeProperty(id, key);
     bool known = key == "_name" || key == "_active" || key == "_enabled";
-    for (const auto& candidate : inspector::properties(object))
+    for (const auto& candidate : document.listProperties(id))
         known |= candidate.key == property.key;
     require(known && !property.readOnly, "invalid_property", "属性不存在或只读，请使用 get_properties 返回的路径");
     return property;
@@ -201,6 +201,55 @@ bool pathWithin(const fs::path& root, const fs::path& target) {
     for (; a != root.end(); ++a, ++b) if (b == target.end() || !samePathPart(*a, *b)) return false;
     return b != target.end();
 }
+
+// Only locate the product-owned guide on demand. The native CLI follows its
+// current instructions off the GUI thread, including status/cache handling.
+ordered_json locateUiQuery(const fs::path& target) {
+    ordered_json result = {{"ok", true}, {"available", false}};
+    auto unavailable = [&](const char* reason) {
+        result["reason"] = reason;
+        return result;
+    };
+    if (target.empty()) return unavailable("没有目标工程目录");
+    std::error_code ec;
+    auto project = fs::absolute(target, ec).lexically_normal();
+    if (ec) return unavailable("无法定位目标工程");
+    for (; !project.empty() && project != project.root_path(); project = project.parent_path()) {
+        if (fs::is_regular_file(project / "project.json", ec) && fs::is_directory(project / "assets" / "Prefab", ec)) break;
+        if (samePathPart(project.parent_path().filename(), "CocosCreator"))
+            return unavailable("目标工程缺少 project.json 或 assets/Prefab");
+    }
+    if (project.empty() || project == project.root_path()) return unavailable("未找到目标 Creator 工程");
+    std::string bytes, error;
+    if (!readFileBin(project / "project.json", bytes, error)) return unavailable("无法读取目标工程 project.json");
+    const auto profile = ordered_json::parse(bytes, nullptr, false);
+    if (!profile.is_object() || !profile.contains("version") || profile["version"] != "2.4.9")
+        return unavailable("无法确认 Creator 工程版本为 2.4.9");
+    const bool dx = profile.contains("ui_solution") && profile["ui_solution"] == "hd";
+    if (!dx && profile.contains("ui_solution") && profile["ui_solution"] != "vk")
+        return unavailable("无法识别目标工程 ui_solution");
+    result["project"] = dx ? "DX" : "VK";
+    if (!dx) result["platform"] = "MUI";
+
+    // Do not stop at tools/项目大脑 or walk above the product into another checkout.
+    const auto creator = project.parent_path(), tools = creator.parent_path();
+    auto product = tools.parent_path();
+    if (!samePathPart(creator.filename(), "CocosCreator") || !samePathPart(tools.filename(), dx ? "Tools" : "tools") ||
+        (dx && !samePathPart(product.filename(), "JX3Client")))
+        return unavailable("无法确认目标工程所属的产品根目录");
+    if (dx) product = product.parent_path();
+    product = fs::canonical(product, ec);
+    if (ec || product == product.root_path()) return unavailable("目标产品根目录不可用");
+    const auto entry = (product / u8path("项目大脑/项目智能体/实习生/UI查询/SKILL.md")).lexically_normal();
+    if (!fs::is_regular_file(entry, ec)) return unavailable("目标产品缺少 UI 查询入口或无法访问");
+    const auto actual = fs::canonical(entry, ec);
+    if (ec || !pathWithin(product, actual)) return unavailable("无法确认 UI 查询入口属于目标产品");
+    result["available"] = true;
+    result["skillPath"] = entry.u8string();
+    result["workingDirectory"] = entry.parent_path().u8string();
+    return result;
+}
+
 bool validUtf8Text(const std::string& bytes) {
     size_t i = 0;
     while (i < bytes.size()) {
@@ -344,6 +393,7 @@ ordered_json editorToolSchemas() {
     add("prefab_wait_document", "Wait for an asynchronous Prefab open request. The host waits locally without blocking the UI (default 10000 ms, max 30000); timeoutMs=0 polls immediately. Returns ready or failed when known, otherwise pending at the deadline. Reuse requestId; do not open duplicate pages.",
         objectSchema({{"requestId", text}, {"timeoutMs", {{"type", "integer"}, {"minimum", 0}, {"maximum", 30000}, {"default", 10000}}}}, {"requestId"}));
     add("prefab_get_context", "Read the bound in-memory prefab, revision and selected nodes. Pass documentId to inspect another open Prefab. Selection is context, not a hard edit boundary. Selected temporary reference-image nodes are returned with kind=referenceImage and negative ids. Never edit the prefab file directly; use apply_operations.", objectSchema({{"documentId", text}}));
+    add("prefab_locate_ui_query", "Locate the target product's read-only UI query skill for design examples, assets and behavior. Pass documentId for a bound document or omit for the current workspace. Read skillPath and follow it in workingDirectory using native tools. If unavailable, continue with local editor tools.", objectSchema({{"documentId", text}}));
     add("prefab_get_tree", "Read nodes, component IDs and stable tokens from the in-memory tree. Omit root for the prefab root; depth defaults to 8 (max 64). Temporary reference-image nodes (negative ids, kind=referenceImage, readOnly) are listed alongside document nodes; pass their id/token to read their properties or image.", objectSchema({{"documentId", text}, {"root", ref}, {"depth", {{"type", "integer"}, {"minimum", 0}, {"maximum", 64}}}}));
     add("prefab_get_properties", "Read editable property paths, values, types and constraints. Include the object id and token from get_tree or the references returned by this tool. references lists valid objects referenced by property values, including Lua variables and tables. Query those objects to edit their exposed properties. positionControl describes the owning node and per-axis Layout/Widget controllers, including when querying a Label or other component. Inspect it before answering position questions or editing. Synthetic /@position, /@scale, /@rotation use {x,y,z}. For reference-image nodes it returns read-only metadata such as the source path and image size.", objectSchema({{"documentId", text}, {"object", ref}}, {"object"}));
     add("prefab_get_component_catalog", "List component types that can be added, their categories and defaults.", objectSchema());
@@ -424,6 +474,13 @@ void EditorCommands::attachDocument(std::shared_ptr<inspector::EditDocument> doc
             const auto* entry = findReferenceNode(references, node);
             binding.selectedTokens.push_back(entry ? tokenField(*entry) : 0);
         } else binding.selectedTokens.push_back(binding.document->objectToken(node));
+    }
+    // The blank tab acquired its first document in place. Preserve this turn's
+    // receipts, permissions and any reference documents already opened.
+    if (binding.document == document_ && boundDocumentId_.empty()) {
+        boundDocumentId_ = id;
+        selectedNodes_ = binding.selectedNodes;
+        selectedTokens_ = binding.selectedTokens;
     }
     documentBindings_[id] = std::move(binding);
     if (!finishedDocuments_.count(id)) finished_ = false;
@@ -599,7 +656,7 @@ ordered_json EditorCommands::apply(const ordered_json& args) {
                 if (kind == "set_property" || kind == "set_resource" || kind == "array_add" || kind == "array_remove") {
                     const int id = object("object");
                     const auto path = stringField(op, "path");
-                    const auto property = checkedProperty(staged.doc.arr[id], path);
+                    const auto property = checkedProperty(staged, id, path);
                     if (kind == "set_property") {
                         // 属性的结构、枚举和类型校验统一由 EditDocument 执行；这里
                         // 只负责解析对象引用与协议字段，避免 AI 与 GUI 规则漂移。
@@ -910,6 +967,8 @@ ordered_json EditorCommands::call(const std::string& tool, const ordered_json& a
         };
         if (!effective.contains("documentId")) {
             if (effective.contains("workspaceId")) reject("invalid_arguments", "已指定 workspaceId，文档级命令仍需明确的 documentId，不能根据分页猜测目标。");
+            if (boundDocumentId_.empty() && documentBindings_.size() == 1)
+                reject("invalid_arguments", "当前分页没有目标预制，请新建预制或明确指定目标 documentId。");
             if (documentBindings_.size() != 1) reject("invalid_arguments", documentBindings_.empty()
                 ? "缺少 documentId，当前没有绑定的目标预制，请先打开或新建预制。"
                 : "缺少 documentId，本轮绑定了多个预制，请明确指定目标。可用目标见 error.details.documents。");
@@ -1064,13 +1123,29 @@ ordered_json EditorCommands::dispatch(const std::string& tool, const ordered_jso
             }
             return waitDocumentCallback(args);
         }
+        if (tool == "prefab_locate_ui_query" || tool == "prefab_search_resources") {
+            const bool loaded = document_ && document_->hasDocument();
+            require(!args.contains("documentId") || (loaded && args["documentId"] == boundDocumentId_),
+                    "unknown_document", "目标文档未绑定到当前轮次");
+            require(loaded ? document_->identity() == boundDocumentId_ : !turnId_.empty() && boundDocumentId_.empty(),
+                    "document_closed", "目标文档已替换或没有工作区轮次");
+            if (tool == "prefab_locate_ui_query") {
+                if (loaded && !document_->projectContextPath().empty()) return locateUiQuery(document_->projectContextPath());
+                return locateUiQuery(u8path(cwd_));
+            }
+            stringField(args, "query"); const auto limit = args.value("limit", 30);
+            require(limit >= 1 && limit <= 100, "invalid_arguments", "limit 必须在 1 到 100 之间");
+            if (args.contains("type")) stringField(args, "type");
+            require(bool(searchResources), "unavailable", "资源搜索尚未连接");
+            auto result = context();
+            result["data"] = searchResources(args);
+            return result;
+        }
         if(tool=="prefab_get_context" && (!document_ || !document_->hasDocument())) {
             require(!turnId_.empty(),"document_closed","没有活动文档或工作区轮次"); return context();
         }
-        require(args.is_object(), "invalid_arguments", "参数必须为 JSON 对象");
         auto result = context();
         if (tool == "prefab_get_context") return result;
-        if (tool == "prefab_search_bound_script") return searchBoundScripts(*document_, cwd_, args);
         if (tool == "prefab_ask_user") {
             const auto question = stringField(args, "question");
             require(!question.empty() && question.size() <= 8000, "invalid_arguments", "问题必须为 1 到 8000 字节");
@@ -1080,6 +1155,7 @@ ordered_json EditorCommands::dispatch(const std::string& tool, const ordered_jso
             return {{"ok", false}, {"turnId", turnId_}, {"error", {{"code", "user_input_required"}, {"message", question}}}, {"question", question}, {"options", options}};
         }
         require(document_ && document_->hasDocument() && document_->identity() == boundDocumentId_, "document_closed", "目标文档已关闭或替换");
+        if (tool == "prefab_search_bound_script") return searchBoundScripts(*document_, cwd_, args);
         if (tool == "prefab_apply_operations") return apply(args);
         if (tool == "prefab_finish_editing") return finish(args);
         if (tool == "prefab_get_tree") {
@@ -1160,7 +1236,7 @@ ordered_json EditorCommands::dispatch(const std::string& tool, const ordered_jso
             result["object"] = objectSummary(*document_, id); result["properties"] = ordered_json::array();
             for (const char* key : {"_name", isNode(object) ? "_active" : "_enabled"})
                 result["properties"].push_back(propertyInfo(object, inspector::propertyFor(object, key)));
-            for (const auto& property : inspector::properties(object)) result["properties"].push_back(propertyInfo(object, property));
+            for (const auto& property : document_->listProperties(id)) result["properties"].push_back(propertyInfo(object, property));
             result["references"] = ordered_json::array();
             std::set<int> seen;
             auto collect = [&](auto&& self, const ordered_json& value) -> void {
@@ -1172,13 +1248,8 @@ ordered_json EditorCommands::dispatch(const std::string& tool, const ordered_jso
             for (const auto& property : result["properties"]) collect(collect, property["value"]);
         } else if (tool == "prefab_get_component_catalog") {
             result["components"] = ordered_json::array();
-            for (const auto& component : inspector::componentCatalog()) result["components"].push_back({{"type", component.type},
+            for (const auto& component : inspector::componentCatalog(document_->isDxProject())) result["components"].push_back({{"type", component.type},
                 {"name", component.name}, {"category", component.category}, {"defaults", component.defaults}});
-        } else if (tool == "prefab_search_resources") {
-            stringField(args, "query"); const auto limit = args.value("limit", 30);
-            require(limit >= 1 && limit <= 100, "invalid_arguments", "limit 必须在 1 到 100 之间");
-            if (args.contains("type")) stringField(args, "type");
-            require(bool(searchResources), "unavailable", "资源搜索尚未连接"); result["data"] = searchResources(args);
         } else if (tool == "prefab_capture_screenshot") {
             require(bool(captureScreenshot), "unavailable", "截图尚未连接"); result["data"] = captureScreenshot(args);
         } else if (tool == "prefab_capture_node_screenshot") {

@@ -1,5 +1,6 @@
 // state_compare.cpp — 引擎参考态 vs 本工具预览态的逐字段比较
 #include "state_compare.h"
+#include "dx_layout.h"
 #include "json_util.h"
 #include "pipeline.h"
 #include "state_snapshot.h"
@@ -585,6 +586,8 @@ ordered_json compareStatesV2(const ordered_json& cocosState, const ordered_json&
                     if (field == uuidField) { isUuidField = true; break; }
                 }
                 if (isUuidField) continue;   // 资源引用字段由下面的 uuid 循环处理
+                if (componentType == "cc.Layout" && dxlayout::isSpacingModeField(field) &&
+                    !cocosComponent.contains(field) && !previewComponent.contains(field)) continue;
                 if (!cocosComponent.contains(field) || !previewComponent.contains(field)) {
                     coverage["componentFieldUnavailable"]++;
                     continue;

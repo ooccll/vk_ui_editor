@@ -3,7 +3,36 @@
 #include "font_resolve.h"
 #include "vertical_label_layout.h"
 
+#include <optional>
+
 namespace pr {
+
+struct DxFontSchemeStyle;
+struct Node;
+
+struct WrapLabelLayout {
+    struct Line {
+        std::string text;
+        double x, y, width;
+    };
+    double width, height;
+    std::vector<Line> lines;
+};
+
+struct WrapLabelMetrics {
+    double lineHeight;
+    std::function<double(const std::string&)> measure;
+};
+
+struct DxLabelEllipsis {
+    std::string displayText;
+    std::optional<std::string> tip;
+};
+
+// Width fitting preserves grapheme boundaries and measures the marker with the prefix.
+std::optional<std::string> ellipsizeLabel(const std::string& text, double width, const std::string& marker,
+                                         const std::function<double(const std::string&)>& measure);
+const std::string* dxLabelFullTextTip(const Node& node);
 
 // 与"某个字号下的某套字体表"绑定的测宽器（对应 Python 的 lambda s: text_advance(font, s)）
 struct FontMeasure {
@@ -58,10 +87,13 @@ struct LabelLayout {
     bool measured = false;     // false 表示无可用字体表
 };
 
+void applyWrapLabelLayout(LabelLayout& label, const WrapLabelLayout& wrap);
+
 // 完整移植 label_texture.measure_label（含绘制所需的字段）。
 // outlineData/shadowData 为对应组件数据；hasOutline/hasShadow 表示组件存在且启用。
 LabelLayout measureLabel(const ordered_json& labelData, const ordered_json& outlineData,
                          bool hasOutline, const ordered_json& shadowData, bool hasShadow,
-                         double nodeWidth, double nodeHeight, const FontTables* tables);
+                         double nodeWidth, double nodeHeight, const FontTables* tables,
+                         const DxFontSchemeStyle* scheme = nullptr, const std::string* displayText = nullptr);
 
 } // namespace pr

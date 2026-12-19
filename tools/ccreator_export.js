@@ -7,7 +7,8 @@ const crypto = require('crypto');
 const cp = require('child_process');
 
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
-const readJson = filename => JSON.parse(fs.readFileSync(filename, 'utf8').replace(/^\uFEFF/, ''));
+const parseJson = bytes => JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, ''));
+const readJson = filename => parseJson(fs.readFileSync(filename, 'utf8'));
 const copy = value => JSON.parse(JSON.stringify(value));
 function xmlElements(filename, xpath, attribute) {
   // Use Windows' XML parser for XML resources, including quoted attributes, entities and external TSX files.
@@ -36,10 +37,60 @@ function projectFor(prefab) {
   throw Error('未找到预制所属的 Creator 工程或 creator-luacpp-support 扩展');
 }
 
-function createOfflineDb(project, resources, defaults) {
+function metadataStamp(filename) {
+  const {dev, ino, size, mtimeNs, ctimeNs} = fs.statSync(filename, {bigint: true});
+  return `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}`;
+}
+function metadataIdentity(meta) {
+  const uuid = meta.uuid || null;
+  const children = uuid ? Object.entries(meta.subMetas || {}).filter(([, sub]) => sub.uuid)
+    .map(([name, sub]) => [name, sub.uuid]) : [];
+  return [uuid, children];
+}
+function metadataChanged(filename) {
+  return Error('资源元数据在导出期间已改变，请重新生成：' + filename);
+}
+function stableMetadata(filename, stamp, bytes = fs.readFileSync(filename)) {
+  if (metadataStamp(filename) !== stamp) throw metadataChanged(filename);
+  return {meta: parseJson(bytes), digest: hash(bytes)};
+}
+function readMetadataIndex(filename) {
+  try {
+    const cache = readJson(filename);
+    if (cache.version !== 1 || !Array.isArray(cache.files) || cache.hash !== hash(JSON.stringify(cache.files)))
+      return new Map();
+    const validUuid = value => typeof value === 'string' && value.length > 0;
+    for (const [file, [stamp, [uuid, children]]] of cache.files) {
+      if (typeof file !== 'string' || typeof stamp !== 'string' || (uuid !== null && !validUuid(uuid)) ||
+          !Array.isArray(children) || !children.every(child => Array.isArray(child) &&
+            child.length === 2 && typeof child[0] === 'string' && validUuid(child[1]))) return new Map();
+    }
+    return new Map(cache.files);
+  } catch (_) { return new Map(); }
+}
+function metadataIndexPath(cache, project, resources) {
+  const root = resources && fs.existsSync(resources) ? fs.realpathSync(resources) : resources ? path.resolve(resources) : '';
+  const key = hash(JSON.stringify([fs.realpathSync(project).toLowerCase(), root.toLowerCase()])).slice(0, 24);
+  return path.join(cache, 'dx-meta-' + key + '.json');
+}
+
+function createOfflineDb(project, resources, defaults, cache = '') {
   const assets = path.join(project, 'assets'), records = new Map(), byPath = new Map(), locations = new Map();
+  const isDx = path.basename(fs.realpathSync(project)) === 'project_hd';
+  const schema = path.join(project, 'packages', 'creator-luacpp-support', 'CreatorReader.fbs');
+  const schemaText = isDx && fs.existsSync(schema) ? fs.readFileSync(schema, 'utf8') : '';
+  const fullscreenWidgets = /targetType\s*:\s*WidgetTargetType/.test(schemaText);
+  const wrapLayout = /enum\s+LayoutType\s*:[^{]+\{[^}]*\bWrap\s*=\s*4\b/.test(schemaText) &&
+    /\bwrapRowReverse\s*:/.test(schemaText) && /\bwrapItemVerticalAlign\s*:/.test(schemaText);
+  const modernTipDirections =
+    /enum\s+ButtonTipsAlignment\s*:\s*\w+\s*\{\s*AUTO\s*=\s*1\b/.test(schemaText);
   const virtualFiles = new Map(), normalized = new Map(), loadedSources = new Map();
   const conflicts = new Map(), usedConflicts = new Map();
+  const loadedMetadata = new Map(), metadataFailures = new Map();
+  const indexPath = isDx && cache ? metadataIndexPath(cache, project, resources) : '';
+  const previousIndex = indexPath ? readMetadataIndex(indexPath) : null;
+  const nextIndex = new Map();
+  let indexChanged = false;
   const defaultMap = new Map(defaults.map(c => [c.type, c.defaults]));
   function register(record) {
     const previous = records.get(record.uuid);
@@ -57,11 +108,39 @@ function createOfflineDb(project, resources, defaults) {
     usedConflicts.set(uuid, message);
     throw Error(message);
   }
-  function assertNoUsedConflicts() {
-    if (usedConflicts.size) throw Error([...usedConflicts.values()].join('\n'));
+  function assertNoResourceFailures() {
+    const failures = [...usedConflicts.values(), ...metadataFailures.values()];
+    if (failures.length) throw Error(failures.join('\n'));
   }
   function conflictWarnings() {
     return [...conflicts.keys()].sort().map(uuid => '已跳过与本次导出无关的冲突；' + conflictMessage(uuid));
+  }
+  function indexMetadata(filename, mount) {
+    const source = filename.slice(0, -5);
+    let metadata, identity, file;
+    if (previousIndex) {
+      const stamp = metadataStamp(filename);
+      const previous = previousIndex.get(filename);
+      if (previous && previous[0] === stamp) {
+        identity = previous[1];
+      } else {
+        metadata = stableMetadata(filename, stamp);
+        identity = metadataIdentity(metadata.meta);
+        indexChanged = true;
+      }
+      nextIndex.set(filename, [stamp, identity]);
+      file = {filename, stamp, metadata, identity};
+    } else {
+      metadata = {meta: readJson(filename)};
+      identity = metadataIdentity(metadata.meta);
+    }
+    const [uuid, children] = identity;
+    if (!uuid) return;
+    const record = {uuid, source, mount, meta: metadata?.meta, imported: source, file};
+    register(record); byPath.set(path.resolve(source).toLowerCase(), record);
+    for (const [name, uuid] of children) {
+      register({uuid, source, mount, meta: metadata?.meta.subMetas[name], parent: record, subName: name, file});
+    }
   }
   function index(dir, mount, visited = new Set()) {
     if (!fs.existsSync(dir)) return;
@@ -71,25 +150,50 @@ function createOfflineDb(project, resources, defaults) {
     for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
       const filename = path.join(dir, entry.name);
       if (entry.isDirectory() || (entry.isSymbolicLink() && fs.statSync(filename).isDirectory())) index(filename, mount, visited);
-      else if (entry.name.endsWith('.meta')) {
-        const meta = readJson(filename), source = filename.slice(0, -5);
-        if (!meta.uuid) continue;
-        const record = {uuid: meta.uuid, source, mount, meta, imported: source};
-        register(record); byPath.set(path.resolve(source).toLowerCase(), record);
-        for (const [name, sub] of Object.entries(meta.subMetas || {})) if (sub.uuid) {
-          register({uuid: sub.uuid, source, mount, meta: sub, parent: record, subName: name});
-        }
-      }
+      else if (entry.name.endsWith('.meta')) indexMetadata(filename, mount);
     }
   }
   if (resources) index(path.join(resources, 'static', 'default-assets'), path.join(resources, 'static', 'default-assets'));
   index(path.join(project, 'temp', 'internal'), path.join(project, 'temp', 'internal'));
   index(assets, assets);
+  if (previousIndex && (indexChanged || previousIndex.size !== nextIndex.size)) {
+    try {
+      const files = [...nextIndex];
+      atomicWrite(indexPath, JSON.stringify({version: 1, files, hash: hash(JSON.stringify(files))}));
+    } catch (_) { /* The index is disposable. The current export uses the actual inventory. */ }
+  }
+  function useMetadata(file, bytes) {
+    try {
+      if (!file.metadata) {
+        const metadata = stableMetadata(file.filename, file.stamp, bytes);
+        if (JSON.stringify(metadataIdentity(metadata.meta)) !== JSON.stringify(file.identity))
+          throw metadataChanged(file.filename);
+        file.metadata = metadata;
+      } else if (bytes && hash(bytes) !== file.metadata.digest) throw metadataChanged(file.filename);
+      loadedMetadata.set(file.filename, file.metadata.digest);
+      return file.metadata.meta;
+    } catch (error) {
+      metadataFailures.set(file.filename, error.message);
+      throw error;
+    }
+  }
+  function verifyMetadataRead(filename, bytes) {
+    if (!previousIndex || !filename.toLowerCase().endsWith('.meta')) return;
+    const r = byPath.get(path.resolve(filename.slice(0, -5)).toLowerCase());
+    if (r?.file) useMetadata(r.file, bytes);
+  }
   function record(uuid) {
     checkConflict(uuid);
     const r = records.get(uuid);
     if (!r || !fs.existsSync(r.source)) throw Error('无法解析资源 UUID：' + uuid + (locations.has(uuid) ? '；' + locations.get(uuid) : ''));
     if (r.parent) checkConflict(r.parent.uuid, uuid);
+    if (r.file) {
+      const meta = useMetadata(r.file);
+      if (r.parent) {
+        r.parent.meta = meta;
+        r.meta = meta.subMetas[r.subName];
+      } else r.meta = meta;
+    }
     return r;
   }
   function sourceRecord(filename) {
@@ -143,6 +247,11 @@ function createOfflineDb(project, resources, defaults) {
     r.prepared = true;
     return r.imported;
   }
+  const dxScrollbarKeys = {
+    'cc.ScrollView': ['_N$content', '_N$horizontalScrollBar', '_N$verticalScrollBar'],
+    'cc.Scrollbar': ['_N$handle', 'handleButton', 'fixedHandleLength', 'wheelScrollStep',
+      'decrementButton', 'incrementButton', 'scrollStep']
+  };
   function normalize(filename) {
     // The root prefab is opened by path, so it may never pass through uuidToFspath.
     if (byPath.has(path.resolve(filename).toLowerCase())) sourceRecord(filename);
@@ -171,7 +280,50 @@ function createOfflineDb(project, resources, defaults) {
       for (const object of objects) rewrite(object);
     }
     for (let i = 0; i < objects.length; ++i) {
-      const o = objects[i], defs = defaultMap.get(o.__type__);
+      const o = objects[i];
+      if (isDx && !fullscreenWidgets && o.__type__ === 'cc.Widget' && (o['_N$targetType'] === 1 ||
+          (o['_N$sizeAnchorTargetType'] === 1 && (o.sizeAnchorWidth || o.sizeAnchorHeight)))) {
+        throw Error('全屏 Widget 需要 DX r7137 或更新的导出器，请更新当前工程的 creator-luacpp-support：' + filename);
+      }
+      if (isDx && o.__type__ === 'cc.Layout' && (o['_N$layoutType'] ?? o._layoutType) === 4) {
+        if (!wrapLayout) {
+          throw Error('自动换行 Layout 需要 DX r7794 或更新的导出器，请更新当前工程的 creator-luacpp-support：' + filename);
+        }
+        o['_N$layoutType'] = 4;
+        o['_N$horizontalDirection'] ??= o._horizontalDirection ?? 0;
+        o['_N$verticalDirection'] ??= o._verticalDirection ?? 1;
+      }
+      if (isDx && o.__type__ === 'cc.NodeLoadPrefab-EditorOnly') {
+        // Creator filters these references on the entry prefab. Nested sources bypass
+        // that filter and may use the first component of a render target directly.
+        const owner = objects[o.node?.__id__];
+        if (Array.isArray(owner?._components)) owner._components = owner._components.filter(ref => ref?.__id__ !== i);
+        continue;
+      }
+      if (isDx && o.__type__ === 'cc.Toggle') {
+        // The native parser prefers the serialized fields when both forms exist.
+        // Apply aliases before the default table fills missing fields with null.
+        for (const key of ['transition', 'target', 'interactable', 'isChecked', 'enableCheckedSprites',
+          'normalSprite', 'hoverSprite', 'pressedSprite', 'disabledSprite',
+          'checkedNormalSprite', 'checkedHoverSprite', 'checkedPressedSprite', 'checkedDisabledSprite']) {
+          const stored = '_N$' + key;
+          if (Object.hasOwn(o, stored)) o[key] = o[stored];
+          else if (Object.hasOwn(o, key)) o[stored] = o[key];
+        }
+      }
+      // Only zero is unambiguously from the old enum. Other old values overlap the current enum.
+      if (modernTipDirections && o.buttonTipsAlignment === 0 &&
+          (o.__type__ === 'cc.Button' || o.__type__ === 'cc.Toggle')) o.buttonTipsAlignment = 3;
+      if (isDx && Object.hasOwn(dxScrollbarKeys, o.__type__)) {
+        for (const stored of dxScrollbarKeys[o.__type__]) {
+          if (Object.hasOwn(o, stored)) continue;
+          const key = stored.startsWith('_N$') ? stored.slice(3) : stored;
+          const alias = ['_' + key, '_N$' + key, key].find(name => Object.hasOwn(o, name));
+          if (alias) o[stored] = o[alias];
+        }
+        if (o.__type__ === 'cc.ScrollView' && Object.hasOwn(o, '_N$content')) o.content = o._N$content;
+      }
+      const defs = defaultMap.get(o.__type__);
       if (defs) for (const [key, value] of Object.entries(defs)) if (!Object.hasOwn(o, key)) o[key] = copy(value);
       const owner = o.node && objects[o.node.__id__], node = owner ? owner._name : o._name;
       function refs(v, property) {
@@ -188,13 +340,33 @@ function createOfflineDb(project, resources, defaults) {
   const assetdb = {uuidToFspath: uuid => record(uuid).source,
     mountInfoByUuid: uuid => ({path: record(uuid).mount}),
     _uuid2meta: new Proxy({}, {get: (_, uuid) => {const r = record(uuid); return {...r.meta, __subMetas__: r.meta.subMetas || {}};}})};
-  return {assets, assetdb, record, importedFile, normalize, virtualFiles, loadedSources,
-    beginConversion: () => usedConflicts.clear(), assertNoUsedConflicts, conflictWarnings,
-    uuidmap: new Proxy({}, {get: (_, uuid) => {const r = record(uuid); return [importedFile(uuid), r.meta];}})};
+  function lookupExportAsset(uuid) {
+    const asset = record(uuid);
+    return [importedFile(uuid), asset.meta];
+  }
+  // DX calls get(uuid); VK and older exporters index by UUID.
+  const uuidmap = new Proxy({}, {
+    get: (_, key) => key === 'get' ? lookupExportAsset : lookupExportAsset(key)
+  });
+  return {assets, assetdb, record, importedFile, normalize, virtualFiles, loadedSources, loadedMetadata, verifyMetadataRead,
+    beginConversion: () => {usedConflicts.clear(); metadataFailures.clear(); loadedMetadata.clear();},
+    assertNoResourceFailures, conflictWarnings, uuidmap};
 }
 
 function convert(project, prefab, defaults, resources, database) {
-  const core = path.join(project, 'packages', 'creator-luacpp-support', 'core');
+  const packages = path.join(project, 'packages');
+  const core = path.join(packages, 'creator-luacpp-support', 'core');
+  // The DX parser uses these sibling packages for exported UI properties.
+  const parserDependencies = new Set([
+    '_common/lib/atlas-animation-groups.js',
+    'button-hit-area/geometry.js',
+    'font-scheme-editor/lib/catalog.js',
+    'font-scheme-editor/lib/tables.js',
+    'localization-editor/binding.js',
+    'localization-editor/export.js',
+    'localization-editor/rich-text.js',
+    'localization-editor/tables.js'
+  ].map(relative => path.resolve(packages, relative)));
   const db = database || createOfflineDb(project, resources, defaults), output = new Map(), handles = new Map();
   let serial = 100;
   db.beginConversion();
@@ -205,9 +377,11 @@ function convert(project, prefab, defaults, resources, database) {
       const p = String(filename);
       if (within(p, path.join(project, 'library'))) throw Error('离线导出不得读取 Creator library：' + p);
       const bytes = db.virtualFiles.get(p) || (p.toLowerCase().endsWith('.prefab') ? db.normalize(p) : fs.readFileSync(p));
+      db.verifyMetadataRead(p, bytes);
       return options ? bytes.toString(typeof options === 'string' ? options : options.encoding || 'utf8') : bytes;
     },
     existsSync: fs.existsSync.bind(fs), statSync: fs.statSync.bind(fs), readdirSync: fs.readdirSync.bind(fs),
+    realpathSync: fs.realpathSync.bind(fs),
     openSync(filename, flags) {
       if (flags !== 'w') throw Error('转换器打开文件的方式不受支持：' + flags);
       const fd = serial++; handles.set(fd, filename); output.set(filename, ''); return fd;
@@ -218,7 +392,7 @@ function convert(project, prefab, defaults, resources, database) {
   const errors = [], warnings = [];
   const profilePath = path.join(project, 'settings', 'project.json');
   const profile = fs.existsSync(profilePath) ? readJson(profilePath) : {'collision-matrix': [[true]]};
-  const Editor = {log() {}, warn: x => warnings.push(String(x)), error: (...args) => errors.push(args.map(String).join(' ')),
+  const Editor = {Project: {path: project}, log() {}, warn: x => warnings.push(String(x)), error: (...args) => errors.push(args.map(String).join(' ')),
     remote: {assetdb: db.assetdb, Profile: {load: () => ({data: profile})}}};
   const context = vm.createContext({Buffer, Editor, console: {log() {}, warn() {}, error() {}}});
   const constants = {ASSETS_PATH: db.assets, PROJECT_PATH: project, TEMP_PATH: path.join(project, 'temp'), VERDION: '0.4.0'};
@@ -227,12 +401,34 @@ function convert(project, prefab, defaults, resources, database) {
   function load(filename) {
     filename = path.resolve(filename);
     if (modules.has(filename)) return modules.get(filename).exports;
-    if (!within(filename, core)) throw Error('不受支持的转换器模块：' + filename);
+    if (!within(filename, core) && !parserDependencies.has(filename)) throw Error('不受支持的转换器模块：' + filename);
     const module = {exports: {}}; modules.set(filename, module);
     const req = name => {
       if (name === 'fs') return safeFs;
       if (name === 'path') return path;
-      if (name === 'fire-fs') return {ensureDirSync() {}};
+      if (name === 'fire-fs') return {ensureDirSync() {}, readFileSync: safeFs.readFileSync, statSync: safeFs.statSync};
+      if (name === 'iconv-lite' && filename === path.resolve(packages, 'font-scheme-editor/lib/tables.js')) {
+        // DX font tables can be GB18030. The original parser verifies a byte-for-byte round trip.
+        const installed = path.join(path.dirname(process.execPath), 'node_modules/npm/node_modules/iconv-lite');
+        if (fs.existsSync(installed)) {
+          const codec = require(installed);
+          return {decode: codec.decode, encode: codec.encode};
+        }
+        return {
+          decode: bytes => new TextDecoder('gb18030', {fatal:true}).decode(bytes),
+          encode(text) {
+            const script = '[Console]::InputEncoding=[Text.Encoding]::UTF8;' +
+              '$s=[Console]::In.ReadToEnd();$b=[Text.Encoding]::GetEncoding(54936).GetBytes($s);' +
+              '[Console]::Write([Convert]::ToBase64String($b))';
+            const encoded = cp.spawnSync('powershell.exe', ['-NoProfile','-NonInteractive','-Command',script],
+              {input:text, encoding:'utf8', windowsHide:true, timeout:10000, maxBuffer:8*1024*1024});
+            if (encoded.status !== 0) throw Error('无法校验 GB18030 字体表编码');
+            return Buffer.from(encoded.stdout, 'base64');
+          }
+        };
+      }
+      if (name === 'util') return {TextDecoder: require('util').TextDecoder};
+      if (name === 'crypto') return {createHash: crypto.createHash};
       if (!name.startsWith('.')) throw Error('转换器依赖不受支持：' + name);
       let target = path.resolve(path.dirname(filename), name); if (!target.endsWith('.js')) target += '.js';
       if (target === path.join(core, 'Constants.js')) return constants;
@@ -248,13 +444,14 @@ function convert(project, prefab, defaults, resources, database) {
     load(path.join(core, 'parser', 'ConvertFireToJson.js'))([prefab], 'creator', path.join(project, 'json'), db.uuidmap, 'offline');
   } finally {
     // Some original parsers catch resource errors and continue with incomplete output.
-    db.assertNoUsedConflicts();
+    db.assertNoResourceFailures();
   }
   if (errors.length) throw Error(errors.join('\n'));
   if (output.size !== 1) throw Error('转换器没有生成唯一的预制 JSON');
   const json = [...output.values()][0], parsed = JSON.parse(json);
   if (!parsed.root || !parsed.root.object) throw Error('转换器生成的 JSON 缺少有效根节点');
-  return {json, warnings: warnings.concat(db.conflictWarnings()), loadedSources: db.loadedSources};
+  return {json, warnings: warnings.concat(db.conflictWarnings()),
+    loadedSources: db.loadedSources, loadedMetadata: db.loadedMetadata};
 }
 
 function atomicWrite(filename, bytes) {
@@ -276,23 +473,26 @@ function publish(files) {
     throw Error(error.message + (restoreErrors.length ? '\n恢复旧输出失败：' + restoreErrors.join('\n') : ''));
   }
 }
-function runUnlocked(request) {
-  const prefab = path.resolve(request.prefab), project = projectFor(prefab);
+function runUnlocked(request, prefab, project, cache) {
   const core = path.join(project, 'packages', 'creator-luacpp-support', 'core');
   const profile = readJson(path.join(project, 'settings', 'creator-luacpp-support.json'));
   if (!profile.path || typeof profile.path !== 'string') throw Error('LuaCpp Support 未配置目标目录');
-  // The original Project.js concatenates these strings before resolving. Keep its exact convention.
-  const target = path.resolve(core + profile.path);
+  const projectProfile = path.join(project, 'project.json');
+  const uiSolution = fs.existsSync(projectProfile) ? readJson(projectProfile).ui_solution : undefined;
+  // DX resolves relative to the project. The VK exporter concatenates the core path and setting.
+  const target = typeof uiSolution === 'string' && uiSolution.trim() === 'hd'
+    ? path.resolve(project, profile.path) : path.resolve(core + profile.path);
   if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) throw Error('客户端目标目录不存在：' + target);
   const compiler = path.join(core, '..', 'bin', 'flatc.exe'), schema = path.join(core, '..', 'CreatorReader.fbs');
   if (!fs.existsSync(compiler) || !fs.existsSync(schema)) throw Error('原 flatc.exe 或 CreatorReader.fbs 不存在');
   const original = fs.readFileSync(prefab);
   if (request.source_hash && hash(original) !== request.source_hash) throw Error('预制已被再次保存，请重新生成');
-  const result = convert(project, prefab, request.defaults || [], request.creator_resources || process.env.PREFAB_PREVIEW_CREATOR_RESOURCES ||
-    'C:\\ProgramData\\cocos\\editors\\Creator\\2.4.9\\resources');
+  const resources = request.creator_resources || process.env.PREFAB_PREVIEW_CREATOR_RESOURCES ||
+    'C:\\ProgramData\\cocos\\editors\\Creator\\2.4.9\\resources';
+  const defaults = request.defaults || [];
+  const db = createOfflineDb(project, resources, defaults, profile.optimizePrefabSave === false ? '' : cache);
+  const result = convert(project, prefab, defaults, resources, db);
   if (result.loadedSources.get(prefab) !== hash(original)) throw Error('预制在资源扫描期间已被再次保存，请重新生成');
-  const cache = path.resolve(request.cache_dir || path.join(require('os').tmpdir(), 'PrefabPreview', 'ccreator'));
-  fs.mkdirSync(cache, {recursive: true});
   const staging = fs.mkdtempSync(path.join(cache, 'job-'));
   if (!within(staging, cache)) throw Error('临时目录无效');
   try {
@@ -305,6 +505,11 @@ function runUnlocked(request) {
     if (binary.length < 8 || binary.toString('ascii', 4, 8) !== 'CCRE') throw Error('生成的二进制缺少 CCRE 标识');
     const jsonPath = path.join(project, 'json', relative + '.json'), binaryPath = path.join(target, relative + '.ccreator');
     for (const [filename, expected] of result.loadedSources) if (hash(fs.readFileSync(filename)) !== expected) throw Error('预制已被再次保存，请重新生成：' + filename);
+    for (const [filename, expected] of result.loadedMetadata) {
+      let current;
+      try {current = hash(fs.readFileSync(filename));} catch (_) {throw metadataChanged(filename);}
+      if (current !== expected) throw metadataChanged(filename);
+    }
     if (!request.stage_only) {
       const metaPath = prefab + '.meta';
       if (fs.existsSync(metaPath)) {
@@ -343,7 +548,7 @@ function run(request) {
     if (alive) throw Error('此工程正在另一个工具窗口中生成 ccreator，请稍后重试');
     fs.unlinkSync(lock); acquire();
   }
-  try {return runUnlocked(request);} finally {fs.unlinkSync(lock);}
+  try {return runUnlocked(request, prefab, project, cache);} finally {fs.unlinkSync(lock);}
 }
 
 module.exports = {run, convert, createOfflineDb, publish, projectFor};

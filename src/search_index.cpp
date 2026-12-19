@@ -7,10 +7,12 @@
 //   * round(x, n) 用「正确舍入到 n 位小数」（snprintf %.nf），与 Python 的 round-half-even 一致。
 #include "search_index.h"
 
+#include "asset_index.h"
 #include "font_tables.h"
 #include "index_binary.h"
 #include "json_util.h"
 #include "layout_world.h"
+#include "prefab_cli.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1383,8 +1385,9 @@ std::string mostCommonZone(const std::vector<std::string>& insertionOrder,
     return best;
 }
 
-ordered_json makeStructureFingerprint(Node* root) {
-    computeLayout(root, orDefault(root->width, 1600.0), orDefault(root->height, 900.0), false, nullptr);
+ordered_json makeStructureFingerprint(Node* root, bool dxProject) {
+    computeLayout(root, orDefault(root->width, 1600.0), orDefault(root->height, 900.0),
+                  false, nullptr, false, nullptr, dxProject);
     const Frame frame = chooseMainFrame(root);
 
     std::vector<NodeMeta> nodeMetas;
@@ -1694,7 +1697,7 @@ ordered_json analyzePrefab(PrefabTree& tree,
     Node* root = tree.root;
     if (root == nullptr) throw std::runtime_error("prefab 根节点为空");
 
-    const ordered_json fingerprint = makeStructureFingerprint(root);
+    const ordered_json fingerprint = makeStructureFingerprint(root, !hdProjectRoot(prefabPath.u8string()).empty());
 
     std::map<std::string, int> compCounts;
     std::vector<std::string> nodeNames;
@@ -2020,7 +2023,7 @@ int scanSpriteAliasMeta(const fs::path& metaPath, const fs::path& scanRoot,
     std::string lower = asciiLower(metaStr);
     fs::path plistPath = metaPath;
     if (lower.size() >= 5 && lower.compare(lower.size() - 5, 5, ".meta") == 0)
-        plistPath = fs::path(metaStr.substr(0, metaStr.size() - 5));
+        plistPath = u8path(metaStr.substr(0, metaStr.size() - 5));
 
     const ordered_json& subMetas = pr::member(meta, "subMetas");
     int count = 0;
@@ -2060,6 +2063,29 @@ std::vector<fs::path> spriteScanRoots(const fs::path& prefabRoot) {
     return roots;
 }
 
+template<class Visitor>
+void visitSpriteAliasMetas(const fs::path& prefabRoot, const Visitor& visit) {
+    const auto consider = [&](const fs::path& root, const fs::path& path) {
+        const auto name = asciiLower(path.filename().u8string());
+        constexpr size_t suffixLength = 11;  // ".plist.meta"
+        if (name.size() >= suffixLength && name.compare(name.size() - suffixLength, suffixLength, ".plist.meta") == 0)
+            visit(root, path);
+    };
+    const auto paths = detectProjectPaths(prefabRoot.u8string());
+    if (paths.isHd) {
+        visitHdAssetFiles(paths, consider);
+        return;
+    }
+    for (const auto& root : spriteScanRoots(prefabRoot)) {
+        std::error_code ec;
+        for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
+             it != end; it.increment(ec)) {
+            if (ec) { ec.clear(); continue; }
+            if (it->is_regular_file(ec)) consider(root, it->path());
+        }
+    }
+}
+
 // 收集 prefab 根下全部 *.prefab，按原生路径排序（全量构建与增量构建共用同一口径）
 std::vector<fs::path> collectPrefabFiles(const fs::path& root) {
     std::vector<fs::path> files;
@@ -2091,21 +2117,9 @@ uint64_t fnv1a64(const void* data, size_t n, uint64_t h = 1469598103934665603ULL
 // sprite 别名表就没变，已索引条目里的 sprite_refs 可以原样沿用。
 uint64_t metaSignatureHash(const fs::path& prefabRoot) {
     std::vector<std::pair<std::string, double>> entries;
-    std::error_code ec;
-    for (const fs::path& scanRoot : spriteScanRoots(prefabRoot)) {
-        if (!fs::is_directory(scanRoot, ec)) continue;
-        for (fs::recursive_directory_iterator it(scanRoot, fs::directory_options::skip_permission_denied, ec), end;
-             it != end; it.increment(ec)) {
-            if (ec) { ec.clear(); continue; }
-            if (!it->is_regular_file(ec)) continue;
-            const std::string lower = asciiLower(it->path().filename().u8string());
-            constexpr size_t kPlistMetaLen = 11;   // ".plist.meta"
-            if (lower.size() < kPlistMetaLen
-                || lower.compare(lower.size() - kPlistMetaLen, kPlistMetaLen, ".plist.meta") != 0)
-                continue;
-            entries.emplace_back(it->path().u8string(), fileMtimeEpoch(it->path()));
-        }
-    }
+    visitSpriteAliasMetas(prefabRoot, [&](const fs::path&, const fs::path& path) {
+        entries.emplace_back(path.u8string(), fileMtimeEpoch(path));
+    });
     if (entries.empty()) return 0;
     std::sort(entries.begin(), entries.end());
     uint64_t h = 1469598103934665603ULL;
@@ -2223,22 +2237,9 @@ std::map<std::string, std::vector<std::string>> loadTabDescriptions(const fs::pa
 
 std::map<std::string, std::vector<std::string>> buildSpriteAliasesByUuid(const fs::path& prefabRoot) {
     std::map<std::string, std::set<std::string>> collected;
-    std::error_code ec;
-    for (const fs::path& scanRoot : spriteScanRoots(prefabRoot)) {
-        if (!fs::is_directory(scanRoot, ec)) continue;
-        for (fs::recursive_directory_iterator it(scanRoot, fs::directory_options::skip_permission_denied, ec), end;
-             it != end; it.increment(ec)) {
-            if (ec) { ec.clear(); continue; }
-            if (!it->is_regular_file(ec)) continue;
-            const std::string filename = it->path().filename().u8string();
-            const std::string lower = asciiLower(filename);
-            constexpr size_t kPlistMetaLen = 11;  // ".plist.meta"
-            if (lower.size() < kPlistMetaLen
-                || lower.compare(lower.size() - kPlistMetaLen, kPlistMetaLen, ".plist.meta") != 0)
-                continue;
-            scanSpriteAliasMeta(it->path(), scanRoot, collected);
-        }
-    }
+    visitSpriteAliasMetas(prefabRoot, [&](const fs::path& root, const fs::path& path) {
+        scanSpriteAliasMeta(path, root, collected);
+    });
     std::map<std::string, std::vector<std::string>> out;
     for (auto& kv : collected) {
         out[kv.first] = sortSpriteAliases(std::vector<std::string>(kv.second.begin(), kv.second.end()));

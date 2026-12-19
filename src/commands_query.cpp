@@ -6,6 +6,7 @@
 // context（none/ancestors/related）。无 select 时只返回计数摘要——但要全体节点时
 // 必须显式给出选择范围；工具不替调用方挑"重要"节点、不排序、不评分。
 #include "asset_index.h"
+#include "dx_widget.h"
 #include "font_resolve.h"
 #include "json_util.h"
 #include "layout_trace.h"
@@ -242,7 +243,7 @@ ordered_json collectVisual(pr::Node& node, const std::string& basis,
             out["note"] = "该节点没有 Label 组件（RichText 等其他文字未提供文字层采集）";
             return out;
         }
-        if (endsWithLower(pr::resolveFontRefPath(labelComp->json(), index), ".fnt")) {
+        if (endsWithLower(pr::resolveLabelFontRefPath(node, labelComp->json(), index), ".fnt")) {
             out["status"] = "unsupported-kind";
             out["note"] = "位图字体(.fnt)只支持绘制，未提供等价的文字层采集";
             return out;
@@ -520,10 +521,10 @@ bool ancestorInactive(const pr::Node* node) {
 }
 
 // 未计算排版时给出可核对的分类（只读组件字段，不重算排版）
-std::string labelNotMeasuredReason(const pr::Comp* label, const pr::AssetIndex& index) {
+std::string labelNotMeasuredReason(const pr::Node& node, const pr::Comp* label, const pr::AssetIndex& index) {
     const ordered_json& data = label->json();
-    if (endsWithLower(pr::resolveFontRefPath(data, index), ".fnt")) return "bitmap-font";
-    const std::string text = pr::strOr(pr::firstNonNull(data, "_N$string", "_string"), "");
+    if (endsWithLower(pr::resolveLabelFontRefPath(node, data, index), ".fnt")) return "bitmap-font";
+    const std::string text = node.displayedLabelText(*label);
     const double overflowRaw = pr::numOr(
         pr::firstNonNull(data, "_N$overflow", "_overflow"), 0.0);
     const int overflow = static_cast<int>(overflowRaw);
@@ -555,10 +556,14 @@ ordered_json buildTextFacts(pr::Node* node, const ordered_json& stateEntry,
         item["componentIndex"] = static_cast<int>(k);
         item["enabled"] = pr::member(cs, "enabled");
         item["declaredString"] = pr::member(cs, "string");
-        // prefab 里没有运行时插值，声明文案与生效文案同值；两者分开输出以便将来区分
-        item["effectiveString"] = pr::member(cs, "string");
+        const auto* localizedText = node && comp ? node->localizedTextFor(*comp) : nullptr;
+        item["effectiveString"] = localizedText ? ordered_json(*localizedText) : pr::member(cs, "string");
 
         if (type == "cc.Label") {
+            if (node && comp && index.paths().isHd) {
+                item["displayString"] = node->displayedLabelText(*comp);
+                item["truncated"] = static_cast<bool>(node->labelEllipsis);
+            }
             item["overflow"] = pr::member(cs, "overflow");
             item["enableWrapText"] = pr::member(cs, "enableWrapText");
             item["horizontalAlign"] = pr::member(cs, "horizontalAlign");
@@ -647,7 +652,7 @@ ordered_json buildTextFacts(pr::Node* node, const ordered_json& stateEntry,
             } else {
                 item["layoutStatus"] = "not-computed";
                 item["notComputedReason"] = comp != nullptr
-                    ? labelNotMeasuredReason(comp, index) : "unknown";
+                    ? labelNotMeasuredReason(*node, comp, index) : "unknown";
                 item["layout"] = nullptr;
             }
         } else {
@@ -887,6 +892,7 @@ int cmdQuery(const Args& a) {
 
     std::map<int, ordered_json> declaredByIdx;
     if (traceNeeded) {
+        const bool dxProject = !pr::hdProjectRoot(prefabPath).empty();
         for (const auto& kv : tree.byIdx) {
             pr::Node* node = kv.second;
             ordered_json d = ordered_json::object();
@@ -918,6 +924,13 @@ int cmdQuery(const Args& a) {
                     margins[key] = it != wd.end() ? *it : ordered_json();
                 }
                 d["widgetMargins"] = margins;
+                if (dxProject) {
+                    for (const char* key : {pr::dxwidget::positionType, pr::dxwidget::sizeType, pr::dxwidget::target, pr::dxwidget::width, pr::dxwidget::height,
+                                            pr::dxwidget::widthOffset, pr::dxwidget::heightOffset}) {
+                        const auto field = wd.find(key);
+                        if (field != wd.end()) d[key] = *field;
+                    }
+                }
             }
             declaredByIdx[node->idx] = std::move(d);
         }

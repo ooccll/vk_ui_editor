@@ -267,55 +267,72 @@ def readonly_property(exe):
     assert picker["picker"]["open"]
 
 
-def source_sprite_map(exe):
-    """图集帧定位到未打包切图：帧名 <根名>_<相对目录>_<图集名>_<文件名>，
-    对应切图在 <工程根>/<根名>/<相对目录>/<图集名>/ 下（图集经 junction 挂在 assets 里）。
-    单独用一个干净的工程目录：本套件前面的场景会在共享工程里堆很多资源，影响资源扫描结果。"""
+def source_sprite_map(exe, client_mui=False):
+    """隔离验证 assets 内图集，以及 VK 从 client/mui 读取的图集。"""
     saved = (ui.OUT, ui.PROJECT, ui.PREFABS)
     ui.OUT = saved[0] / "isolated_source_names"
-    ui.PROJECT = ui.OUT / "project"
+    if client_mui:
+        ui.OUT = saved[0] / "isolated_source_names_vk"
+        ui.PROJECT = ui.OUT / "tools" / "CocosCreator" / "project"
+        atlas_root = ui.OUT / "client" / "mui" / "UIAtlas2"
+        atlas_path = Path("Activity/Match_3/Match_3.plist")
+        slice_name = "imgTitle.png"
+    else:
+        ui.PROJECT = ui.OUT / "project"
+        atlas_root = ui.PROJECT / "assets" / "UIAtlas2"
+        atlas_path = Path("Public/PublicButton/PublicButton1.png")
+        slice_name = "Btn_FuncTion.png"
     ui.PREFABS = ui.PROJECT / "assets" / "Prefab"
     ui.PREFABS.mkdir(parents=True, exist_ok=True)
     (ui.PROJECT / "settings").mkdir(parents=True, exist_ok=True)
     (ui.PROJECT / "settings" / "project.json").write_text("{}", encoding="utf-8")
     try:
         frame_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, "picker-source-sprite"))
-        atlas = ui.PROJECT / "assets" / "UIAtlas2" / "Public" / "PublicButton" / "PublicButton1.png.meta"
+        atlas = atlas_root / atlas_path
         atlas.parent.mkdir(parents=True, exist_ok=True)
-        atlas.write_text(json.dumps({
-            "uuid": str(uuid.uuid5(uuid.NAMESPACE_URL, "picker-source-atlas")), "importer": "texture",
-            "subMetas": {"UIAtlas2_Public_PublicButton_PublicButton1_Btn_FuncTion.png": {"uuid": frame_uuid, "width": 16, "height": 16,
-                "trimX": 0, "trimY": 0, "rotated": False, "sprite": "Btn_FuncTion"}}}, ensure_ascii=False),
+        frame_name = "_".join(("UIAtlas2", *atlas_path.with_suffix("").parts, slice_name))
+        atlas.with_suffix(atlas.suffix + ".meta").write_text(json.dumps({
+            "uuid": str(uuid.uuid5(uuid.NAMESPACE_URL, "picker-source-atlas")),
+            "importer": "asset" if client_mui else "texture",
+            "subMetas": {frame_name: {"uuid": frame_uuid, "importer": "sprite-frame", "width": 16, "height": 16,
+                "trimX": 0, "trimY": 0, "rotated": False}}}, ensure_ascii=False),
             encoding="utf-8")
-        sprite = ui.PROJECT / "UIAtlas2" / "Public" / "PublicButton" / "PublicButton1" / "Btn_FuncTion.png"
+        sprite = ui.PROJECT / "UIAtlas2" / atlas_path.with_suffix("") / slice_name
         sprite.parent.mkdir(parents=True, exist_ok=True)
         Image.new("RGBA", (16, 16), (10, 200, 90, 255)).save(sprite)
-        Image.new("RGBA", (16, 16), (10, 200, 90, 255)).save(atlas.with_suffix(""))
+        Image.new("RGBA", (16, 16), (10, 200, 90, 255)).save(atlas.with_suffix(".png"))
+        if client_mui:
+            atlas.write_text('<?xml version="1.0"?><plist version="1.0"><dict/></plist>', encoding="utf-8")
 
         data = ui.fixture()
         data[12]["_spriteFrame"] = {"__uuid__": frame_uuid}
         open_picker = [{"frame": 2, "op": "scroll", "y": 9000}] + ui.click(4, "12:/_spriteFrame:choose")
-        result, before, after = ui.run(exe, "picker_source_sprite", open_picker, frames=126, data=data)
+        result, before, after = ui.run(exe, "picker_source_sprite",
+            open_picker + rclick(104, "asset-choice:" + frame_uuid), frames=126, data=data)
         # 不套 unchanged()：这里故意把当前引用换成图集帧。
         assert before == after and not result["dirty"]
-        assert "asset-choice:" + frame_uuid in result["controls"], sorted(result["controls"])
-        reveal = result["picker"]["revealCurrent"]
-        assert reveal == str(sprite), (reveal, str(sprite))
-        assert "/" not in reveal, reveal
-        assert result["propertyLabels"]["asset-slice-name:" + frame_uuid] == "Btn_FuncTion.png"
-        assert result["propertyLabels"]["asset-frame-name:" + frame_uuid] == "UIAtlas2_Public_PublicButton_PublicButton1_Btn_FuncTion.png"
+        assert "asset-open-dir:" + frame_uuid in result["controls"], sorted(result["controls"])
+        for key in ("revealCurrent", "revealPending"):
+            reveal = result["picker"][key]
+            assert reveal == str(sprite), (key, reveal, str(sprite))
+        assert result["propertyLabels"]["asset-slice-name:" + frame_uuid] == slice_name
+        assert result["propertyLabels"]["asset-frame-name:" + frame_uuid] == frame_name
 
         # 切图被改名/删除时退回打开它所在的目录，而不是图集文件。
         sprite.unlink()
         result, before, after = ui.run(exe, "picker_source_sprite_gone", open_picker, frames=126, data=data)
         assert before == after and not result["dirty"]
         assert result["picker"]["revealCurrent"] == str(sprite.parent), result["picker"]["revealCurrent"]
-        assert result["propertyLabels"]["asset-slice-name:" + frame_uuid] == "Btn_FuncTion.png"
+        assert result["propertyLabels"]["asset-slice-name:" + frame_uuid] == slice_name
+
+        # 源目录也不存在时，不应打开打包后的图集目录。
+        sprite.parent.rmdir()
         listed, before, after = ui.run(exe, "picker_source_sprite_list",
             open_picker + ui.click(104, "reference-list"), frames=126, data=data)
         assert before == after and not listed["dirty"]
-        assert listed["propertyLabels"]["asset-slice-name:" + frame_uuid] == "Btn_FuncTion.png"
-        assert listed["propertyLabels"]["asset-frame-name:" + frame_uuid] == "UIAtlas2_Public_PublicButton_PublicButton1_Btn_FuncTion.png"
+        assert not listed["picker"]["revealCurrent"] and not listed["picker"]["revealPending"], listed["picker"]
+        assert listed["propertyLabels"]["asset-slice-name:" + frame_uuid] == slice_name
+        assert listed["propertyLabels"]["asset-frame-name:" + frame_uuid] == frame_name
     finally:
         ui.OUT, ui.PROJECT, ui.PREFABS = saved
 
@@ -695,6 +712,7 @@ def main():
     open_dir_menu(args.exe, choose)
     readonly_property(args.exe)
     source_sprite_map(args.exe)
+    source_sprite_map(args.exe, client_mui=True)
     automatic_zoom(args.exe, open_picker)
     print("All reference picker scenarios passed:", ui.OUT)
 

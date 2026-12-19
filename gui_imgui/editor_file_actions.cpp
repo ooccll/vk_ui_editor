@@ -252,11 +252,13 @@ void renamed(Application& app, const std::string& oldPath, const std::string& ne
 void renamePair(const fs::path& source, const fs::path& target) {
     if (source == target) return;
     const bool caseOnly = samePrefabPath(source.u8string(), target.u8string());
-    for (const auto& path : {target, u8path(target.u8string() + ".meta")})
+    for (const auto& path : {target, u8path(target.u8string() + ".meta")}) {
         if (fs::exists(path) && !caseOnly) throw std::runtime_error("目标名称已存在：" + path.u8string());
+    }
+    const auto sources = pairedPaths(source);
     std::vector<std::pair<fs::path, fs::path>> completed;
     try {
-        for (const auto& file : pairedPaths(source)) {
+        for (const auto& file : sources) {
             const auto destination = file == source ? target : u8path(target.u8string() + ".meta");
             if (caseOnly) {
                 auto temporary = file; temporary += L".rename-" + std::to_wstring(GetTickCount64());
@@ -406,6 +408,16 @@ void processListFileActions(Application& app, WorkspaceState& st) {
     ui::centerNextModal(title);
     if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
     ui::updateModalCenterState(title);
+    if (st.hdProject) {
+        const bool titleClose = ui::modalCloseButton();
+        recordUiControl(st, "result-file-title-close");
+        if (titleClose) {
+            a = {};
+            ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+            return;
+        }
+    }
     ImGui::TextWrapped("%s", a.path.c_str());
     if (a.kind == "create") {
         if (a.focus) { ImGui::SetKeyboardFocusHere(); a.focus = false; }

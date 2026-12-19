@@ -11,7 +11,7 @@ public:
     PssPicker();
     ~PssPicker();
     void open(const std::string& root, const std::string& current, uint64_t workspace, int node,
-              std::shared_ptr<pr::SfxPreview> service);
+              std::shared_ptr<pr::SfxPreview> service, bool dxProject);
     void close();
     bool isOpen() const;
     void tick();

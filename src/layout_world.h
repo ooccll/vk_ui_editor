@@ -1,6 +1,7 @@
 #pragma once
 // layout_world.h — 世界变换与 Widget 对齐（对应参考实现的 layout_engine.py）
 #include "prefab_tree.h"
+#include "diagnostics.h"
 
 namespace pr {
 
@@ -33,15 +34,19 @@ Linear composeLinear(const Linear& parent, double thetaDeg, double sx, double sy
 void updateWorldBounds(Node* node);
 void anchorFromAxisAlignedBounds(Node* node);
 
-Node* widgetTargetNode(Node* node);
+Node* widgetTargetNode(Node* node, bool allowRootTarget = false);
 bool widgetTargetBounds(Node* node, Bounds& out);
 void widgetTargetScale(Node* node, double& sx, double& sy);
+// Cross-target AABB in the source parent's local coordinates.
+inline constexpr int dxDesignWidth = 1280, dxDesignHeight = 960;
+bool usesDxFullscreen(Node* node);
+bool dxWidgetFullscreenBounds(const Node& node, Bounds& out, double& unitsX, double& unitsY);
+bool dxWidgetProjectedTargetBounds(const Node& node, const Node& target, const ordered_json& widget, Bounds& out);
 // _resolve_widget_offset：绝对(px) 或百分比（乘目标跨度）
 double resolveWidgetOffset(double rawValue, bool isAbs, double targetSpan);
 
 // 单个节点的 Widget 对齐；无 cc.Widget 或无法对齐时返回 false
 bool applyWidgetToNode(Node* node, const Bounds& target);
-bool alignWidgetInParentSpace(Node* node, Node* target);
 
 void layoutChildren(Node* parent, bool applyWidgets);
 
@@ -64,12 +69,18 @@ void translateTree(Node* root, double dx, double dy);
 // 不能在第 2 条改用「根节点自身包围盒」居中：根节点若带 cc.Widget 的 left/right/top/bottom，
 // applyWidgetToNode 会把它贴到画布边上，把居中结果覆盖掉。
 // （列为参考口径的 CLI / 对拍路径保持 false，仅 GUI 预览打开。）
-void computeLayout(Node* root, double canvasW, double canvasH, bool cocosCanvas,
-                   const std::function<void(Node*)>& textMeasure, bool centerContentByBounds = false,
-                   const PreviewPlacement* placement = nullptr);
+Bounds computeLayout(Node* root, double canvasW, double canvasH, bool cocosCanvas,
+                     const std::function<void(Node*)>& textMeasure, bool centerContentByBounds = false,
+                     const PreviewPlacement* placement = nullptr, bool dxProject = false,
+                     std::vector<Diagnostic>* diagnostics = nullptr,
+                     const std::function<void()>& finishGeometry = {});
 void refreshWorldBounds(Node* root);
+bool refreshDxWidgetDependencies(Node* root, const Bounds& canvas, bool includeSizeAnchors);
 
-// 对应 layout_engine.layout_dynamic_root：把注入的动态子控件根挂到宿主节点下并布局
-void layoutDynamicRoot(Node* root, Node* parent, const std::function<void(Node*)>& textMeasure);
+enum class DynamicRootOrigin { ParentAnchor, ScrollContent, ListPreview };
+
+void layoutDynamicRoot(Node* root, Node* parent, const std::function<void(Node*)>& textMeasure,
+                       bool dxProject, DynamicRootOrigin origin, const std::function<void()>& finishGeometry);
+void refreshDynamicHostLayouts(Node* root, const std::set<Node*>& scrollContents, bool dxProject);
 
 } // namespace pr

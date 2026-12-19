@@ -11,9 +11,11 @@
 #include "editor_overlay.h"
 #include "editor_options.h"
 #include "editor_edit_actions.h"
+#include "editor_external_mcp.h"
 
 namespace editor {
 std::optional<int> runProcessMode(const std::vector<std::string>& args) {
+    if (args.size() >= 2 && args[1] == "--mcp-stdio") return runExternalMcp(args);
     if (args.size() == 5 && args[1] == "--apply-update" && args[3] == "--parent-handle") {
         try { return update::applyJob(std::filesystem::u8path(args[2]),
             reinterpret_cast<HANDLE>(static_cast<uintptr_t>(std::stoull(args[4])))); }

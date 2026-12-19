@@ -13,6 +13,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
+from layout_component_parity import fixture
+
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_EXE = ROOT / "prefab_preview_c++.exe"
@@ -83,13 +85,15 @@ def prefab(text: str, *, size=(48, 25), overflow=0, wrap=False) -> list[dict]:
     ]
 
 
-def make_fixture() -> tuple[Path, Path]:
+def make_fixture(dx=False) -> tuple[Path, Path]:
     temp = Path(tempfile.mkdtemp(prefix="bmfont_wrap_"))
-    project = temp / "project"
+    project = temp / ("Tools/CocosCreator/project_hd" if dx else "project")
     fonts = project / "assets" / "Fonts"
-    prefabs = project / "assets" / "Prefab"
+    prefabs = project / "assets" / ("Fixtures" if dx else "Prefab")
     fonts.mkdir(parents=True)
     prefabs.mkdir(parents=True)
+    if dx:
+        (project / "project.json").write_text('{"version":"2.4.9","ui_solution":"hd"}', encoding="utf-8")
 
     atlas = Image.new("RGBA", (64, 32), (0, 0, 0, 0))
     draw = ImageDraw.Draw(atlas)
@@ -158,6 +162,27 @@ def run_manifest(exe: Path, prefab_path: Path) -> dict:
     return json.loads(proc.stdout.decode("utf-8"))
 
 
+def test_dx_inline(exe: Path) -> None:
+    temp, prefabs = make_fixture(dx=True)
+    try:
+        data = fixture(4, width=100, children=[("Block", 0, 0, 45, 16), ("Label", 0, 0, 20, 20)])
+        data[3]["_components"] = [ref(len(data))]
+        data[-1]["_N$spacingY"] = 8
+        data.append({**label(3, "ABC"), "_spacingX": 4.5})
+        prefab_path = prefabs / "inline.prefab"
+        prefab_path.write_text(json.dumps(data), encoding="utf-8")
+        output = temp / "inline.png"
+        run_render(exe, prefab_path, output)
+        red = color_bounds(output, (255, 0, 0))
+        green = color_bounds(output, (0, 255, 0))
+        blue = color_bounds(output, (0, 0, 255))
+        assert red and green and blue
+        assert red[0] - green[0] == 50 and green[1] - red[1] == 28, (red, green)
+        assert blue[0] - green[0] == 20 and blue[1] == green[1], (green, blue)
+    finally:
+        shutil.rmtree(temp, ignore_errors=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=DEFAULT_EXE)
@@ -217,7 +242,8 @@ def main() -> None:
     finally:
         shutil.rmtree(temp, ignore_errors=True)
 
-    print("[OK] BMFont 换行、显式换行、CLAMP 和 RESIZE_HEIGHT 通过")
+    test_dx_inline(args.exe)
+    print("[OK] BMFont 换行、显式换行、CLAMP、RESIZE_HEIGHT 和 DX Layout Wrap 通过")
 
 
 if __name__ == "__main__":

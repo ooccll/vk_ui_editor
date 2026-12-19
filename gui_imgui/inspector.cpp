@@ -1,5 +1,14 @@
 #include "inspector.h"
+#include "directory_monitor.h"
 #include "component_materials.h"
+#include "dx_button.h"
+#include "dx_button_tips.h"
+#include "dx_toggle.h"
+#include "dx_editor_components.h"
+#include "dx_layout.h"
+#include "dx_widget.h"
+#include "dx_text_catalog.h"
+#include "file_open_dialog.h"
 #include "inspector_visibility.h"
 #include "ui_widgets.h"
 #include "imgui_internal.h"
@@ -14,6 +23,7 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <algorithm>
 #include <charconv>
 #include <cctype>
@@ -24,10 +34,12 @@
 #include <set>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 namespace inspector {
 namespace {
 const ImVec4 kEditableTextColor(1, 0.55f, 0, 1);
+constexpr const char* kHdNineSliceUnsupported = "HD 工程暂不支持修改图片的九宫格元数据";
 // 仅由 UI 线程访问；跨 Inspector/分页共享，并随 gui_state.json 落盘。
 // 按引用类型分组，组内最近使用过的搜索词排在前面。
 std::map<std::string, std::vector<std::string>> referenceSearchHistory;
@@ -49,22 +61,29 @@ std::string token(const std::string& s) {
     return out;
 }
 std::string fieldId(int id, const std::string& path) { return std::to_string(id) + ":" + path; }
+bool isLabelManualFontProperty(std::string_view name) {
+    return name == "fontSize" || name == "font" || name == "useSystemFont";
+}
 bool isLabelExtWritingProperty(std::string_view name) {
     if (name.rfind("_N$", 0) == 0) name.remove_prefix(3);
     else if (!name.empty() && name.front() == '_') name.remove_prefix(1);
     return name == "writingMode" || name == "columnDirection" || name == "verticalCharacterSpacing" ||
            name == "verticalColumnSpacing" || name == "verticalOverflow";
 }
-int layoutPropertyInt(const ordered_json& object, const char* name, int fallback) {
-    const auto value = propertyValue(object, propertyFor(object, name));
+int layoutPropertyInt(const ordered_json& object, const char* name, int fallback, bool dxProject = false) {
+    const auto value = propertyValue(object, propertyFor(object, name, dxProject));
     return value.is_number() ? value.get<int>() : fallback;
 }
-bool layoutPropertyVisible(const ordered_json& object, const Property& property) {
+bool layoutPropertyVisible(const ordered_json& object, const Property& property, bool dxProject) {
     if (objectType(object) != "cc.Layout") return true;
 
     const int type = layoutPropertyInt(object, "type", 0);
     const int resize = layoutPropertyInt(object, "resizeMode", 0);
     const std::string name = property.name.empty() ? property.key : property.name;
+    if (dxProject && name == "affectedByScale") return false;
+    const bool wrap = dxProject && type == pr::dxlayout::wrap;
+    if (name == "wrapRowReverse" || name == "wrapItemVerticalAlign") return wrap;
+    if (wrap) return name != "cellSize" && name != "startAxis" && name != "spacingModeX" && name != "spacingModeY";
     if (name == "cellSize") {
         return type == 3 && resize == 2; // GRID + CHILDREN
     }
@@ -78,10 +97,10 @@ bool layoutPropertyVisible(const ordered_json& object, const Property& property)
     if (name == "paddingTop" || name == "paddingBottom") {
         return showPadding && type != 1;
     }
-    if (name == "spacingX") {
+    if (name == "spacingX" || name == "spacingModeX") {
         return type == 1 || type == 3;
     }
-    if (name == "spacingY") {
+    if (name == "spacingY" || name == "spacingModeY") {
         return type == 2 || type == 3;
     }
     if (name == "verticalDirection") {
@@ -91,6 +110,29 @@ bool layoutPropertyVisible(const ordered_json& object, const Property& property)
         return type == 1 || type == 3;
     }
     return true;
+}
+bool cellMarginsOverrideSpacing(const ordered_json& objects, int layoutId) {
+    if (layoutPropertyInt(objects[layoutId], "type", 0) == 0) return false;
+    const int owner = nodeOfComponent(objects, layoutId);
+    if (owner < 0) return false;
+    for (int node = owner, visited = 0; node >= 0 && node < int(objects.size()) && visited < int(objects.size());
+         node = parentNodeId(objects, node), ++visited) {
+        if (pr::member(objects[node], "_active") == false) return false;
+        if (node == owner) continue;
+        for (int comp : compIds(objects, node)) {
+            if (objectType(objects[comp]) == "cc.PageView" &&
+                refId(pr::firstNonNull(objects[comp], "_N$content", "_content", "content")) == owner)
+                return false;
+        }
+    }
+    for (int child : childIds(objects, owner)) {
+        if (pr::member(objects[child], "_active") == false) continue;
+        for (int comp : compIds(objects, child)) {
+            if (objectType(objects[comp]) == pr::dxlayout::cellMarginType && pr::dxlayout::cellMargins(objects[comp]).any())
+                return true;
+        }
+    }
+    return false;
 }
 float luaVariableNameOffset(size_t count, float scale) {
     const auto lastIndex = "[" + std::to_string(count > 0 ? count - 1 : 0) + "]";
@@ -126,6 +168,39 @@ std::string trim(std::string s) {
     if (begin == std::string::npos) return {};
     const auto end = s.find_last_not_of(" \t\r\n");
     return s.substr(begin, end - begin + 1);
+}
+std::u32string fontSchemeSearchText(std::string_view text) {
+    std::u32string result;
+    bool gap = false;
+    for (char32_t character : pr::utf8ToCodepoints(std::string(text))) {
+        if (character == U' ' || character == U'\u3000' || character == U'\u00a0' || character == U'·' ||
+            (character >= U'\t' && character <= U'\r')) {
+            gap = true;
+            continue;
+        }
+        if (character >= U'！' && character <= U'～') character -= U'！' - U'!';
+        if (character >= U'A' && character <= U'Z') character += U'a' - U'A';
+        if (gap && !result.empty()) result += U' ';
+        result += character;
+        gap = false;
+    }
+    return result;
+}
+int fontSchemeWordScore(std::u32string_view name, std::u32string_view word) {
+    if (name == word) return 0;
+    const auto start = name.find(word);
+    if (start == 0) return 1;
+    if (start != std::u32string_view::npos) return 2;
+    size_t index = 0;
+    for (const auto character : name) if (character == word[index] && ++index == word.size()) return 3;
+    return -1;
+}
+bool dxFontSchemeProperty(const ordered_json& objects, int id, const std::string& field) {
+    const auto type = objectType(objects[id]);
+    if (type == "cc.LabelExt") return field == "fontSchemeId";
+    if (type == "cc.Button") return dxbutton::schemeField(field);
+    return dxtoggle::fontField(field) && (type == "cc.Toggle" || (type == "cc.ButtonExt" &&
+        dxbutton::component(objects, nodeOfComponent(objects, id), "cc.Toggle") >= 0));
 }
 std::string fitCaption(std::string text, float width) {
     if (ImGui::CalcTextSize(text.c_str()).x <= width) return text;
@@ -171,35 +246,6 @@ bool atlasFilterMatches(const std::string& filter, const std::string& source) {
     if (source == filter) return true;
     return source.size() > filter.size() && source.compare(0, filter.size(), filter) == 0 &&
         source[filter.size()] == '\\';
-}
-std::string assetType(const ordered_json& meta, const fs::path& file) {
-    const auto importer = meta.contains("importer") && meta["importer"].is_string() ? meta["importer"].get<std::string>() : "";
-    static const std::map<std::string, std::string> types = {{"sprite-frame", "cc.SpriteFrame"},
-        {"sprite-atlas", "cc.SpriteAtlas"}, {"texture", "cc.Texture2D"}, {"ttf-font", "cc.TTFFont"},
-        {"bitmap-font", "cc.BitmapFont"}, {"material", "cc.Material"}, {"animation-clip", "cc.AnimationClip"},
-        {"audio-clip", "cc.AudioClip"}, {"prefab", "cc.Prefab"}, {"json", "cc.JsonAsset"},
-        {"text", "cc.TextAsset"}, {"spine", "sp.SkeletonData"}, {"dragonbones", "dragonBones.DragonBonesAsset"},
-        {"dragonbones-atlas", "dragonBones.DragonBonesAtlasAsset"}, {"auto-atlas", "cc.SpriteAtlas"},
-        {"video-clip", "cc.VideoClip"}, {"texture-cube", "cc.TextureCube"}, {"cube-map", "cc.TextureCube"},
-        {"mesh", "cc.Mesh"}, {"effect", "cc.EffectAsset"}, {"tiled-map", "cc.TiledMapAsset"},
-        {"particle", "cc.ParticleAsset"}, {"physics-material", "cc.PhysicsMaterial"},
-        {"label-atlas", "cc.BitmapFont"}, {"scene", "cc.SceneAsset"}, {"buffer", "cc.BufferAsset"}};
-    auto it = types.find(importer);
-    if (it != types.end()) return it->second;
-    const auto ext = lower(file.extension().u8string());
-    if (ext == ".ttf" || ext == ".otf" || ext == ".ttc" || ext == ".otc") return "cc.TTFFont";
-    if (ext == ".fnt" || ext == ".labelatlas") return "cc.BitmapFont";
-    if (ext == ".mtl" || ext == ".material") return "cc.Material";
-    if (ext == ".anim") return "cc.AnimationClip";
-    if (ext == ".prefab") return "cc.Prefab";
-    if (ext == ".plist") return "cc.SpriteAtlas";
-    if (ext == ".png" || ext == ".jpg" || ext == ".jpeg") return "cc.Texture2D";
-    if (ext == ".mp3" || ext == ".wav" || ext == ".ogg") return "cc.AudioClip";
-    if (ext == ".mp4" || ext == ".webm" || ext == ".mov") return "cc.VideoClip";
-    if (ext == ".tmx") return "cc.TiledMapAsset";
-    if (ext == ".effect") return "cc.EffectAsset";
-    if (ext == ".json") return "cc.JsonAsset";
-    return "cc.Asset";
 }
 bool assetMatches(const std::string& expected, const std::string& actual) {
     return expected.empty() || expected == "Object" || expected == "cc.Asset" || isAssignable(actual, expected) ||
@@ -428,12 +474,28 @@ bool folderIconButton(const char* id, const char* tooltip) {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tooltip);
     return pressed;
 }
-// 资源来源路径可能混用正/反斜杠；explorer 的 /select 只认反斜杠，先规范化。
+// 资源来源路径可能混用正/反斜杠，传给 Windows Shell 前统一为本机格式。
 std::string nativePath(const std::string& file) {
     fs::path path = u8path(file);
     path.make_preferred();
     return path.u8string();
 }
+
+// Creator saves the path as spelled under assets, including paths through junctions.
+fs::path relativePrefabNotePath(fs::path selected, fs::path assets) {
+    selected = selected.lexically_normal().make_preferred();
+    assets = assets.lexically_normal().make_preferred();
+    const auto samePart = [](const fs::path& a, const fs::path& b) {
+        return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
+    };
+    if (!samePart(selected.root_path(), assets.root_path())) return {};
+    auto [filePart, assetPart] = std::mismatch(selected.begin(), selected.end(), assets.begin(), assets.end(), samePart);
+    fs::path relative;
+    for (; assetPart != assets.end(); ++assetPart) relative /= "..";
+    for (; filePart != selected.end(); ++filePart) relative /= *filePart;
+    return relative;
+}
+
 // 打开目录并选中其中的文件；传入目录时直接打开该目录；两者都不存在时打开其父目录。
 void revealInExplorer(const std::string& file) {
     const fs::path path = u8path(nativePath(file));
@@ -442,10 +504,16 @@ void revealInExplorer(const std::string& file) {
         ShellExecuteW(nullptr, L"open", path.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         return;
     }
-    if (fs::exists(path, ec)) {
-        const std::wstring parameters = L"/select,\"" + path.wstring() + L"\"";
-        ShellExecuteW(nullptr, L"open", L"explorer.exe", parameters.c_str(), nullptr, SW_SHOWNORMAL);
-        return;
+    if (fs::is_regular_file(path, ec)) {
+        const HRESULT apartment = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        PIDLIST_ABSOLUTE item = nullptr;
+        HRESULT result = SHParseDisplayName(path.c_str(), nullptr, &item, 0, nullptr);
+        if (SUCCEEDED(result)) {
+            result = SHOpenFolderAndSelectItems(item, 0, nullptr, 0);
+            CoTaskMemFree(item);
+        }
+        if (SUCCEEDED(apartment)) CoUninitialize();
+        if (SUCCEEDED(result)) return;
     }
     const std::wstring parent = path.parent_path().wstring();
     if (!parent.empty()) ShellExecuteW(nullptr, L"open", parent.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
@@ -453,11 +521,15 @@ void revealInExplorer(const std::string& file) {
 // 图集帧名形如 <根名>_<相对目录>_<图集名>_<切图文件名>，下划线在目录名和
 // 文件名里原样保留（如 Match_3、Btn_Cancel），所以只能按已知的图集来源路径拼出前缀、再取余下部分，
 // 不能反向截取下划线。纯路径解析不依赖切图文件是否存在，也供缩略图显示名称使用。
-fs::path sourceSpriteRelativePath(const AssetChoice& choice) {
+fs::path sourceSpriteRelativePath(const std::string& projectRoot, const AssetChoice& choice) {
     const size_t frame = choice.name.find_first_of("/\\");
     if (frame == std::string::npos) return {};
     std::string source = displayPath(choice.source);
-    while (source.rfind("..\\", 0) == 0) source.erase(0, 3);
+    // VK 有时从 client/mui 扫到图集。树中仍显示相对 assets 的路径，帧名前缀则从 UIAtlas2 开始。
+    if (source.rfind("..\\", 0) == 0) {
+        const auto mui = pr::clientMuiForProject(u8path(projectRoot));
+        source = displayPath(u8path(choice.path).lexically_relative(mui).u8string());
+    }
     const size_t first = source.find('\\');
     if (first == std::string::npos) return {};
     const std::string root = source.substr(0, first), rest = source.substr(first + 1);
@@ -475,18 +547,48 @@ fs::path sourceSpriteRelativePath(const AssetChoice& choice) {
     folder /= u8path(stem);
     return folder / u8path(key.substr(prefix.size()));
 }
-// 未打包的切图在工程的 <根名> 目录下。缺失时沿用所在目录、图集文件的回退顺序。
+// 独立图片可以直接定位；图集帧只定位到未打包的切图或其源目录。
 std::string sourceSpriteFile(const std::string& projectRoot, const AssetChoice& choice) {
-    const auto relative = sourceSpriteRelativePath(choice);
-    if (relative.empty() || projectRoot.empty()) return choice.path;
+    const auto relative = sourceSpriteRelativePath(projectRoot, choice);
+    if (relative.empty()) return lower(u8path(choice.path).extension().u8string()) == ".plist" ? "" : choice.path;
+    if (projectRoot.empty()) return {};
     const fs::path file = u8path(projectRoot) / relative;
     const auto folder = file.parent_path();
     std::error_code ec;
-    if (fs::exists(file, ec)) return file.u8string();
-    if (fs::exists(folder, ec)) return folder.u8string();
-    return choice.path;
+    if (fs::is_regular_file(file, ec)) return file.u8string();
+    if (fs::is_directory(folder, ec)) return folder.u8string();
+    return {};
 }
 } // namespace
+
+DxFontSchemeFilter::DxFontSchemeFilter(std::string_view query) : query_(fontSchemeSearchText(query)) {
+    for (size_t start = 0; start < query_.size();) {
+        const auto end = query_.find(U' ', start);
+        words_.push_back(query_.substr(start, end == std::u32string::npos ? end : end - start));
+        if (end == std::u32string::npos) break;
+        start = end + 1;
+    }
+}
+
+int DxFontSchemeFilter::score(int id, std::string_view name) const {
+    if (words_.empty()) return 0;
+    const auto number = fontSchemeSearchText(std::to_string(id));
+    const auto title = fontSchemeSearchText(name);
+    if (query_ == number || query_ == title || query_ == number + U' ' + title) return 0;
+    if (words_.size() == 1) {
+        const int numberScore = fontSchemeWordScore(number, query_);
+        const int titleScore = fontSchemeWordScore(title, query_);
+        if (numberScore < 0 && titleScore < 0) return -1;
+        return 1 + std::min(numberScore < 0 ? 4 : numberScore, titleScore < 0 ? 4 : titleScore);
+    }
+    int score = 0;
+    for (const auto& word : words_) {
+        const int match = number == word ? 0 : fontSchemeWordScore(title, word);
+        if (match < 0) return -1;
+        score = std::max(score, match);
+    }
+    return 1 + score;
+}
 
 Inspector::~Inspector() { invalidateAssets(); }
 void Inspector::invalidateAssets(bool resumePicker) {
@@ -532,8 +634,53 @@ void Inspector::invalidateAssets(bool resumePicker) {
         }
     }
 }
+void Inspector::refreshDxAssets(const std::set<std::string>& files, const std::shared_ptr<const pr::AssetIndex>& previous,
+                                const std::shared_ptr<const pr::AssetIndex>& next) {
+    invalidateTextures(files, previous);
+    invalidateTextures(files, next);
+    if (picker_.open && !picker_.nineSliceDirty && !picker_.nineSliceDrag) {
+        const bool editing = picker_.nineSliceEditing;
+        resetNineSliceEditor();
+        picker_.nineSliceEditing = editing;
+    }
+    if (catalog_) {
+        auto replacement = std::make_shared<AssetCatalog>();
+        replacement->dxIndex = next;
+        replacement->ready = true;
+        catalog_->canceled = true;
+        catalog_->loaded.notify_all();
+        catalog_ = std::move(replacement);
+    }
+    displayIndex_ = next;
+}
+void Inspector::invalidateTextures(const std::set<std::string>& paths, const std::shared_ptr<const pr::AssetIndex>& index) {
+    std::lock_guard<std::mutex> lock(previewMutex_);
+    auto changed = [&](const std::string& uuid) {
+        if (!index) return true;
+        const auto* frame = index->resolveSpriteFrame(uuid);
+        if (!frame) return false;
+        const auto resource = DirectoryMonitor::normalizeRoot(frame->plist);
+        const auto texture = DirectoryMonitor::normalizeRoot(spriteTexturePath(*index, *frame));
+        return paths.count(resource + ".meta") || paths.count(resource) ||
+               paths.count(texture) || paths.count(texture + ".meta");
+    };
+    ++imageEpoch_;
+    if (changed(thumbnailInFlight_)) discardThumbnail_ = true;
+    for (auto it = thumbnails_.begin(); it != thumbnails_.end();)
+        if (changed(it->first)) it = thumbnails_.erase(it); else ++it;
+    if (previewInfo_.active && (previewIsFont_ || changed(previewUuid_))) {
+        ++previewInfo_.serial;
+        previewInfo_.loading = previewRequested_ = true;
+        imageWake_.notify_one();
+    }
+}
+
 void Inspector::reset() {
+    multi_ = {};
     finishTextEdit();
+    richTextWidthRequest_ = 0;
+    fontSchemeQuery_ = {};
+    polygon_ = {};
     referenceDrafts_.clear(); referenceIdentity_.clear(); referenceOpacityFocused_ = false; wheelSlider_ = false;
     referenceDropChoice_ = ReferenceDropChoice{};
     referenceClick_ = {};
@@ -650,6 +797,7 @@ void Inspector::ensureImageWorker() {
     const std::string prefab = prefabPath_;
     imageWorker_ = std::thread([this, prefab] {
         std::string cachedPath;
+        uint64_t epoch = 0;
         pr::Image atlas;
         pr::GlyphEngine glyphs;
         for (;;) {
@@ -662,13 +810,14 @@ void Inspector::ensureImageWorker() {
                 std::unique_lock<std::mutex> lock(previewMutex_);
                 imageWake_.wait(lock, [this] { return imageStopped_ || previewRequested_ || !thumbnailQueue_.empty(); });
                 if (imageStopped_) return;
+                if (epoch != imageEpoch_) { cachedPath.clear(); epoch = imageEpoch_; }
                 preview = previewRequested_;
                 serial = previewInfo_.serial;
                 if (preview) {
                     uuid = previewUuid_; previewRequested_ = false;
                     font = previewIsFont_; settings = previewFontSettings_;
                 }
-                else { uuid = thumbnailQueue_.front(); thumbnailQueue_.pop_front(); thumbnailInFlight_ = uuid; }
+                else { uuid = thumbnailQueue_.front(); thumbnailQueue_.pop_front(); thumbnailInFlight_ = uuid; discardThumbnail_ = false; }
             }
             pr::Image image;
             std::string error;
@@ -697,6 +846,7 @@ void Inspector::ensureImageWorker() {
                 ++previewInfo_.serial;
             } else {
                 thumbnailInFlight_.clear();
+                if (discardThumbnail_) continue;
                 auto it = thumbnails_.find(uuid);
                 if (it == thumbnails_.end()) continue;
                 auto& t = it->second;
@@ -849,6 +999,10 @@ void Inspector::loadNineSliceEditor(const std::string& uuid) {
 }
 bool Inspector::applyNineSliceEditor() {
     if (!picker_.nineSliceAvailable || picker_.nineSliceMetaPath.empty()) return false;
+    if (!pr::hdProjectRoot(prefabPath_).empty() || !pr::hdProjectRoot(picker_.nineSliceMetaPath).empty()) {
+        picker_.nineSliceError = kHdNineSliceUnsupported;
+        return false;
+    }
     std::string bytes, error;
     if (!readFileBin(u8path(picker_.nineSliceMetaPath), bytes, error)) {
         picker_.nineSliceError = "无法读取图片元数据：" + error;
@@ -889,6 +1043,10 @@ bool Inspector::applyNineSliceEditor() {
     return true;
 }
 ordered_json Inspector::editNineSlice(const std::string& prefab, const ordered_json& parameters) {
+    const bool edits = parameters.contains("left") || parameters.contains("right") ||
+        parameters.contains("top") || parameters.contains("bottom");
+    if (edits && !pr::hdProjectRoot(prefab).empty())
+        return {{"ok",false},{"error",{{"code","unsupported_project"},{"message",kHdNineSliceUnsupported}}}};
     // Use a separate inspector so an AI command never overwrites a human picker draft.
     prefabPath_ = prefab;
     picker_.pending = {{"__uuid__",parameters.at("uuid")}};
@@ -1077,7 +1235,7 @@ void Inspector::selectPending(const ordered_json& value, const std::string& labe
         startPreview(value, picker_.pendingLabel);
     }
     if (catalog_ && catalog_->ready && value.is_object()) {
-        for (const auto& c : catalog_->choices) if (value.value("__uuid__", "") == c.uuid) {
+        for (const auto& c : catalog_->items()) if (value.value("__uuid__", "") == c.uuid) {
             if (picker_.property.type == "cc.SpriteFrame" && picker_.search[0] != '\0')
                 syncAtlasTreeSelection(c.source);
             setReferenceLog(c.path + "\n" + c.uuid); break;
@@ -1113,6 +1271,7 @@ bool Inspector::hasDrafts() const {
 }
 void Inspector::forgetRemovedObjects(const std::set<int>& objects) {
     if (liveTextDraft_ && objects.count(liveTextDraft_->id)) finishTextEdit();
+    if (objects.count(fontSchemeQuery_.component)) fontSchemeQuery_ = {};
     if(objects.count(pssComponent_) || objects.count(pssNode_))pssPicker_.close();
     if (objects.empty()) return;
     for (auto it = drafts_.begin(); it != drafts_.end();) {
@@ -1148,6 +1307,11 @@ bool Inspector::conflictAt(const ImVec2& position) const {
 void Inspector::queue(int id, const std::string& path, const ordered_json& value, bool luaArrayMember) {
     actions_.push_back({id, path, value});
     actions_.back().luaArrayMember = luaArrayMember;
+}
+void Inspector::queueDxFontScheme(int id, const std::string& path, int schemeId) {
+    queue(id, path, schemeId);
+    actions_.back().dxFontScheme = true;
+    error.clear();
 }
 void Inspector::record(const std::string& key) {
     const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
@@ -1210,8 +1374,34 @@ void Inspector::itemTooltip(const std::string& text, float scale) {
 void Inspector::finishTextEdit() {
     liveTextDraft_ = nullptr; liveTextSession_ = 0; liveTextInput_ = 0; liveTextFrame_ = -1;
 }
+std::string Inspector::setDxLocalizationId(int id, const std::string& previousTable, const std::string& key) {
+    if (key.empty()) return document_->setDxStringBinding(id, "", "");
+    const auto hasKey = [&](const std::string& table) {
+        std::string readError;
+        const auto entries = pr::dxStringTableFor(dxResources_, table, {}, readError);
+        return entries && entries->entries.count(key);
+    };
+    const bool hasPreviousTable = pr::isDxStringTable(previousTable);
+    if (hasPreviousTable && hasKey(previousTable)) return document_->setDxStringBinding(id, previousTable, key);
+
+    std::string table, listError;
+    for (const auto& candidate : pr::dxStringTables(dxResources_, listError)) {
+        if (candidate == previousTable || !hasKey(candidate)) continue;
+        if (!table.empty()) return "多个字符串表包含此 ID，请点击「选择」指定词条";
+        table = candidate;
+    }
+    if (table.empty() && hasPreviousTable) table = previousTable;
+    if (table.empty()) return listError.empty() ? "未找到此字符串 ID，请点击「选择」查找词条" : listError;
+    return document_->setDxStringBinding(id, table, key);
+}
 bool Inspector::commitDraft(Draft& d) {
     if (!d.touched) return true;
+    if (dxLabelManualFontLocked(d.id, d.path)) {
+        d.error.clear();
+        d.id = -1;
+        d.touched = d.conflicted = d.externalConflict = false;
+        return true;
+    }
     if (d.externalConflict) return false;
     if (liveTextDraft_ && liveTextDraft_ != &d) finishTextEdit();
     if (d.applyTemporary) {
@@ -1225,12 +1415,29 @@ bool Inspector::commitDraft(Draft& d) {
     std::string cap = d.widgetOffset;
     if (!cap.empty()) cap[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(cap[0])));
     if (!document_->validObject(d.id) || document_->value(d.id, d.path) != d.storedOriginal ||
+        (d.dxStringTable && document_->value(d.id, "/tablePath") != *d.dxStringTable) ||
         (!cap.empty() && propertyValue(document_->doc.arr[d.id], propertyFor(document_->doc.arr[d.id], "isAbsolute" + cap)) != d.originalAbsolute)) {
         d.conflicted = true;
         d.error = "此属性已在其他分页修改，请恢复当前值后重新输入";
         return false;
     }
     const std::string text(d.buffer.c_str());
+    if (d.dxStringTable) {
+        const auto key = dxbutton::trim(text);
+        if (key != d.original)
+            d.error = setDxLocalizationId(d.id, pr::strOr(*d.dxStringTable, ""), key);
+        else d.error.clear();
+        if (!d.error.empty()) return false;
+        if (key != text) {
+            d.buffer = key;
+            d.buffer.resize(d.buffer.size() + 128, '\0');
+        }
+        d.original = key;
+        d.storedOriginal = document_->value(d.id, d.path);
+        d.dxStringTable = document_->value(d.id, "/tablePath");
+        d.touched = d.conflicted = false;
+        return true;
+    }
     if (!d.widgetOffset.empty()) {
         d.error = document_->setWidgetOffset(d.id, d.widgetOffset, text);
         if (!d.error.empty()) return false;
@@ -1322,6 +1529,114 @@ void Inspector::adjustWithWheel(Draft& d, const Property& property) {
     ImGui::MarkItemEdited(input);
     error.clear();
 }
+std::string Inspector::validateStateFont(EditDocument& document, const Action& a) {
+    const auto& objects = document.doc.arr;
+    const auto type = isDx_ && document.validObject(a.id) ? objectType(objects[a.id]) : "";
+    const bool dxButton = type == "cc.Button";
+    const bool dxToggle = type == "cc.Toggle" || (type == "cc.ButtonExt" &&
+        dxbutton::component(objects, nodeOfComponent(objects, a.id), "cc.Toggle") >= 0);
+    const auto key = a.path.size() > 1 ? a.path.substr(1) : std::string{};
+    const bool assigningFont = ((dxButton && dxbutton::schemeField(key)) ||
+                                (dxToggle && dxtoggle::fontField(key))) && a.value != -1;
+    const bool selectingLabel = (dxButton || dxToggle) && key == "labelTransTarget" && !a.value.is_null();
+    const auto hasScheme = [&](const char* field) { return pr::intOr(pr::member(objects[a.id], field), -1) >= 0; };
+    const bool movingStyledLabel = selectingLabel && (dxToggle ?
+        std::any_of(std::begin(dxtoggle::fonts), std::end(dxtoggle::fonts),
+                    [&](const auto& state) { return hasScheme(state.key); }) :
+        !document.value(a.id, a.path).is_null() &&
+        std::any_of(std::begin(dxbutton::states), std::end(dxbutton::states),
+                    [&](const auto& state) { return hasScheme(state.scheme); }));
+    if (assigningFont || movingStyledLabel) {
+        const int target = refId(movingStyledLabel ? a.value : document.value(a.id, "/labelTransTarget"));
+        const int label = dxbutton::component(objects, target, "cc.Label");
+        const int ext = dxbutton::component(objects, target, "cc.LabelExt");
+        if (label >= 0 && (ext < 0 || !objects[ext].value("_enabled",true) || objects[ext].value("fontSchemeId",-1) < 0)) {
+            auto index = displayIndex_.lock();
+            if (!index) index = pr::AssetIndex::forPrefab(prefabPath_);
+            const auto file = objects[label].value("_N$file", ordered_json{});
+            if (!file.is_object() || !index || lower(u8path(index->resolvePath(file.value("__uuid__", ""))).extension().u8string()) != ".ttf") {
+                return "TargetLabel 的字体引用必须是可解析的 TTF";
+            }
+        }
+    }
+    return {};
+}
+
+std::string Inspector::validateDxFontScheme(EditDocument& document, int component, const std::string& path, int schemeId) {
+    if (!document.isDxProject() || !document.validObject(component) || path.size() < 2 ||
+        path.front() != '/' || path.find('/', 1) != std::string::npos || schemeId < -1)
+        return "字体方案的属性已失效";
+    const auto& objects = document.doc.arr;
+    const auto& object = objects[component];
+    const auto property = document.describeProperty(component, path.substr(1));
+    if (property.key.empty() || property.readOnly || path != "/" + token(storageKey(object, property)) ||
+        !dxFontSchemeProperty(objects, component, property.name))
+        return "字体方案的属性已失效";
+    if (schemeId == -1) return {};
+    if (objectType(object) == "cc.LabelExt") {
+        if (dxbutton::component(objects, nodeOfComponent(objects, component), "cc.Label") < 0)
+            return "字体方案需要同节点的 Label";
+        refreshDxLabelSchemes();
+        if (!labelSchemeError_.empty()) return labelSchemeError_;
+        if (!validLabelSchemes_.count(schemeId)) return "字体方案已不存在或不可用";
+    } else {
+        const int target = refId(document.value(component, "/labelTransTarget"));
+        if (auto message = dxbutton::schemeTargetError(objects, component, target); !message.empty()) return message;
+        return validateStateFont(document, {component, path, schemeId});
+    }
+    return {};
+}
+
+bool Inspector::applyDxFontScheme(EditDocument& document, int component, const std::string& path, int schemeId) {
+    fontSchemeQuery_ = {};
+    queueDxFontScheme(component, path, schemeId);
+    return flush(document);
+}
+bool Inspector::applyDxNamedColor(EditDocument& document, int component, const std::string& path, const std::string& name) {
+    const auto& objects = document.doc.arr;
+    if (!document.isDxProject() || !document.validObject(component) || objectType(objects[component]) != "cc.LabelExt" ||
+        dxbutton::component(objects, nodeOfComponent(objects, component), "cc.Label") < 0) {
+        error = "颜色方案的原组件已失效";
+        return false;
+    }
+    const auto property = document.describeProperty(component, "fontSchemeColorName");
+    if (property.key.empty() || property.readOnly || path != "/" + token(storageKey(objects[component], property))) {
+        error = "颜色方案的属性已失效";
+        return false;
+    }
+    error.clear();
+    std::string colorName;
+    if (!name.empty()) {
+        const auto catalog = pr::dxTextCatalogFor(dxResources_, error, true);
+        if (!catalog) return false;
+        const auto* color = catalog->findColor(name);
+        if (!color) {
+            error = "颜色方案已不存在，请重新载入后选择";
+            return false;
+        }
+        colorName = color->name;
+    }
+    queue(component, path, colorName);
+    return flush(document);
+}
+std::string Inspector::syncSpriteSize(EditDocument& document, const Action& a) {
+    if (document.validObject(a.id) && objectType(document.doc.arr[a.id]) == "cc.Sprite" &&
+             (a.path == "/_spriteFrame" || a.path == "/_sizeMode")) {
+        const auto& sprite = document.doc.arr[a.id];
+        const auto frame = sprite.value("_spriteFrame", ordered_json());
+        const int mode = sprite.value("_sizeMode", 1), owner = nodeOfComponent(document.doc.arr, a.id);
+        if (mode != 0 && document.validObject(owner) && frame.is_object() && frame.contains("__uuid__") && frame["__uuid__"].is_string()) {
+            const auto index = pr::AssetIndex::forPrefab(prefabPath_);
+            if (const auto* meta = index->resolveSpriteFrame(frame["__uuid__"].get<std::string>())) {
+                auto size = document.doc.arr[owner].value("_contentSize", ordered_json{{"__type__", "cc.Size"}});
+                size["width"] = mode == 2 && meta->rawWidth > 0 ? meta->rawWidth : meta->width;
+                size["height"] = mode == 2 && meta->rawHeight > 0 ? meta->rawHeight : meta->height;
+                return document.set(owner, "/_contentSize", size);
+            }
+        }
+    }
+    return {};
+}
 bool Inspector::flush(EditDocument& document) {
     if (document_ != &document || !actions_.empty() || (liveTextDraft_ &&
         (ImGui::GetActiveID() != liveTextInput_ || ImGui::GetIO().AppFocusLost))) finishTextEdit();
@@ -1329,6 +1644,29 @@ bool Inspector::flush(EditDocument& document) {
     forgetRemovedObjects(document.removedObjects);
     bool ok = true;
     for (const auto& a : actions_) {
+        if (dxLabelManualFontLocked(a.id, a.path)) {
+            ok = false;
+            error = "当前字体方案控制此属性。清除方案后可继续编辑原设置。";
+            continue;
+        }
+        if (a.path == "@dxStringBinding") {
+            const auto message = document.setDxStringBinding(a.id, a.value.at(0), a.value.at(1));
+            if (!message.empty()) { ok=false; error=message; }
+            else error.clear();
+            continue;
+        }
+        if (retargetDxWidget && !a.resize && document.isDxProject() && document.validObject(a.id) &&
+            objectType(document.doc.arr[a.id]) == "cc.Widget" && a.path.size() > 1 &&
+            propertyFor(document.doc.arr[a.id], a.path.substr(1)).name == "target") {
+            const auto message = retargetDxWidget(document, a.id, a.path, a.value);
+            if (!message.empty()) { error = message; ok = false; }
+            continue;
+        }
+        auto fontMessage = a.dxFontScheme ? validateDxFontScheme(document, a.id, a.path, a.value.get<int>()) :
+                                           validateStateFont(document, a);
+        if (!fontMessage.empty()) {
+            error = std::move(fontMessage); ok = false; continue;
+        }
         if (a.textFontPreset) {
             const auto e = document.applyAtomic([&](EditDocument& next) -> std::string {
                 if (!next.validObject(a.id) || !textComponentType(objectType(next.doc.arr[a.id])))
@@ -1409,21 +1747,8 @@ bool Inspector::flush(EditDocument& document) {
                 else ++it;
             }
         }
-        else if (!a.resize && document.validObject(a.id) && objectType(document.doc.arr[a.id]) == "cc.Sprite" &&
-                 (a.path == "/_spriteFrame" || a.path == "/_sizeMode")) {
-            const auto& sprite = document.doc.arr[a.id];
-            const auto frame = sprite.value("_spriteFrame", ordered_json());
-            const int mode = sprite.value("_sizeMode", 1), owner = nodeOfComponent(document.doc.arr, a.id);
-            if (mode != 0 && document.validObject(owner) && frame.is_object() && frame.contains("__uuid__") && frame["__uuid__"].is_string()) {
-                const auto index = pr::AssetIndex::forPrefab(prefabPath_);
-                if (const auto* meta = index->resolveSpriteFrame(frame["__uuid__"].get<std::string>())) {
-                    auto size = document.doc.arr[owner].value("_contentSize", ordered_json{{"__type__", "cc.Size"}});
-                    size["width"] = mode == 2 && meta->rawWidth > 0 ? meta->rawWidth : meta->width;
-                    size["height"] = mode == 2 && meta->rawHeight > 0 ? meta->rawHeight : meta->height;
-                    const auto sizeError = document.set(owner, "/_contentSize", size);
-                    if (!sizeError.empty()) { error = sizeError; ok = false; }
-                }
-            }
+        else if (auto message = syncSpriteSize(document, a); !message.empty()) {
+            error = message; ok = false;
         }
     }
     actions_.clear();
@@ -1440,6 +1765,8 @@ bool Inspector::commitAll(EditDocument& document) {
 }
 void Inspector::externalReloaded() {
     finishTextEdit(); actions_.clear();
+    richTextWidthRequest_ = 0;
+    fontSchemeQuery_ = {};
     if(picker_.open || picker_.requested) closePicker(false);
     pssPicker_.close();
     std::string retained;
@@ -1462,7 +1789,7 @@ ordered_json Inspector::searchAssets(const std::string& prefabPath, const ordere
     const int limit = std::clamp(query.value("limit", 30), 1, 100);
     std::lock_guard<std::mutex> guard(catalog_->mutex);
     if (!catalog_->error.empty()) result["error"] = catalog_->error;
-    for (const auto& item : catalog_->choices) {
+    for (const auto& item : catalog_->items()) {
         if (!type.empty() && !isAssignable(item.type, type)) continue;
         if (!text.empty() && item.searchText.find(text) == std::string::npos) continue;
         result["items"].push_back({{"uuid", item.uuid}, {"name", item.name}, {"path", item.path}, {"type", item.type}});
@@ -1480,9 +1807,16 @@ void Inspector::ensureCatalog() {
     catalogProject_ = paths.projectRoot;
     catalog_ = std::make_shared<AssetCatalog>();
     const auto catalog = catalog_;
-    catalogWorker_ = std::thread([catalog, paths] {
+    const auto prefab = prefabPath_;
+    catalogWorker_ = std::thread([catalog, paths, prefab] {
         std::vector<AssetChoice> choices;
         try {
+        if (paths.isHd) {
+            auto index = pr::AssetIndex::forPrefab(prefab);
+            { std::lock_guard<std::mutex> lock(catalog->mutex); catalog->dxIndex = std::move(index); catalog->ready = true; }
+            catalog->loaded.notify_all();
+            return;
+        }
         std::set<std::string> uuids, roots;
         roots.insert((u8path(paths.projectRoot) / "assets").u8string());
         if (!paths.atlasRoot.empty()) {
@@ -1494,7 +1828,7 @@ void Inspector::ensureCatalog() {
                            const std::string& display, bool sub) -> void {
             if (!meta.is_object() || catalog->canceled) return;
             const auto uuid = meta.contains("uuid") && meta["uuid"].is_string() ? meta["uuid"].get<std::string>() : "";
-            auto type = assetType(meta, resource);
+            auto type = pr::creatorAssetType(meta, resource);
             if (sub && type == "cc.Texture2D") type = "cc.SpriteFrame";
             if (!uuid.empty() && uuids.insert(uuid).second)
                 choices.push_back({uuid, display, resource.u8string(), type});
@@ -1534,15 +1868,19 @@ void Inspector::ensureCatalog() {
     });
 }
 void Inspector::ensureFontNames() {
-    if (fontNameWorker_.joinable()) return;
+    if (fontNameWorker_.joinable()) {
+        if (fontNameCatalog_.lock() == catalog_) return;
+        fontNameWorker_.join();
+    }
     const auto catalog = catalog_;
+    fontNameCatalog_ = catalog;
     fontNameWorker_ = std::thread([catalog] {
         {
             std::unique_lock<std::mutex> lock(catalog->mutex);
             catalog->loaded.wait(lock, [&] { return catalog->ready || catalog->canceled; });
         }
         if (catalog->canceled) return;
-        for (const auto& c : catalog->choices) {
+        for (const auto& c : catalog->items()) {
             if (catalog->canceled) return;
             if (c.type != "cc.TTFFont") continue;
             try {
@@ -1571,7 +1909,7 @@ std::string Inspector::referenceName(const ordered_json& v) const {
         if (const char* name = builtinMaterialName(uuid)) return name;
         if (catalog_ && catalog_->ready) {
             std::lock_guard<std::mutex> lock(catalog_->mutex);
-            for (const auto& c : catalog_->choices) if (c.uuid == uuid) return displayPath(c.name);
+            for (const auto& c : catalog_->items()) if (c.uuid == uuid) return displayPath(c.name);
         }
         auto index = displayIndex_.lock();
         if (!index) index = pr::AssetIndex::forPrefab(prefabPath_);
@@ -1585,6 +1923,7 @@ std::string Inspector::referenceName(const ordered_json& v) const {
 void Inspector::drawReferenceProperties(const std::string& identity, const ordered_json& values, float scale,
     const std::function<std::string(const std::string&, double)>& apply) {
     scale_ = scale;
+    richTextWidthRequest_ = 0;
     controlRects.clear(); propertyLabels.clear();
     if (referenceIdentity_ != identity) {
         referenceIdentity_ = identity; referenceDrafts_.clear(); referenceOpacityFocused_ = false; error.clear();
@@ -1706,10 +2045,12 @@ void Inspector::drawScalar(int id, const std::string& path, const Property& p, c
     const bool labelString = isLabelString(type, p);
     const std::string key = controlKey.empty() ? fieldId(id, labelString ? "/_string" : path) : controlKey;
     ImGui::PushID(key.c_str());
-    const bool fontPresets = v.is_number() && p.name == "fontSize" && textComponentType(type);
+    const bool fontPresets = !p.readOnly && v.is_number() && p.name == "fontSize" && textComponentType(type);
+    const bool prefabNote = isDx_ && !p.readOnly && type == dxcomponent::loadPrefab && p.name == "prefabPath";
     const float presetButtonWidth = ImGui::GetFrameHeight();
-    ImGui::SetNextItemWidth(fontPresets
-        ? std::max(1.0f, ImGui::GetContentRegionAvail().x - presetButtonWidth - ImGui::GetStyle().ItemSpacing.x)
+    const float buttonWidth = prefabNote ? ImGui::CalcTextSize("浏览").x + 2 * ImGui::GetStyle().FramePadding.x : presetButtonWidth;
+    ImGui::SetNextItemWidth(fontPresets || prefabNote
+        ? std::max(1.0f, ImGui::GetContentRegionAvail().x - buttonWidth - ImGui::GetStyle().ItemSpacing.x)
         : -1);
     std::string clippedCaption;
     if (v.is_boolean()) {
@@ -1775,6 +2116,25 @@ void Inspector::drawScalar(int id, const std::string& path, const Property& p, c
         record("draft-restore:" + key);
         if (labelString) record("draft-restore:" + fieldId(id, "/_N$string"));
         ImGui::EndPopup();
+    }
+    if (prefabNote) {
+        ImGui::SameLine();
+        if (ImGui::Button("浏览##prefab-note")) {
+            const COMDLG_FILTERSPEC filter{L"预制文件 (*.prefab)", L"*.prefab"};
+            const auto assets = u8path(groupProject_) / "assets";
+            const auto owner = static_cast<HWND>(ImGui::GetMainViewport()->PlatformHandleRaw);
+            const auto selected = editor::pickOpenFileDialog(owner, L"选择预制", assets / "Prefab", &filter, 1);
+            if (!selected.empty()) {
+                const auto relative = relativePrefabNotePath(selected, assets);
+                if (lower(selected.extension().u8string()) != ".prefab") error = "请选择 .prefab 文件";
+                else if (relative.empty()) error = "无法保存相对于 DX 工程 assets 的预制路径";
+                else {
+                    drafts_.erase(key);
+                    queue(id, path, relative.generic_u8string());
+                }
+            }
+        }
+        record(key + ":browse");
     }
     if (fontPresets) {
         ImGui::SameLine();
@@ -1864,22 +2224,37 @@ std::vector<int> Inspector::nodeReferenceCandidates(int id, const Property& p, i
         reason = "节点或引用字段已失效"; return {};
     }
     if (p.type.empty() || p.type == "Object" || p.type == "cc.Node") {
+        if (isDx_ && objectType(document_->doc.arr[id]) == "cc.Widget" && p.name == pr::dxwidget::target) {
+            reason = widgetSizeTargetError(document_->doc.arr, id, node);
+            if (!reason.empty()) return {};
+        }
         if (objectType(document_->doc.arr[id]) == "cc.Widget" && p.name == "target") {
-            std::set<int> visited;
-            for (int parent = parentNodeId(document_->doc.arr, nodeOfComponent(document_->doc.arr, id));
-                 document_->validObject(parent) && visited.insert(parent).second;
-                 parent = parentNodeId(document_->doc.arr, parent)) if (parent == node) return {node};
-            reason = "Widget Target 必须是当前节点的祖先"; return {};
+            reason = widgetPositionTargetError(document_->doc.arr, id, node, isDx_);
+            if (!reason.empty()) return {};
+        }
+        if (isDx_) {
+            const auto& objects = document_->doc.arr;
+            const auto type = objectType(objects[id]);
+            if (type == "cc.Button") reason = dxbutton::referenceError(objects, id, p.name, node);
+            else if (type == "cc.Toggle" || (type == "cc.ButtonExt" &&
+                dxbutton::component(objects, nodeOfComponent(objects, id), "cc.Toggle") >= 0))
+                reason = dxtoggle::referenceError(objects, id, p.name, node);
+            if (!reason.empty()) return {};
         }
         return {node};
     }
     std::vector<int> candidates;
     for (int component : compIds(document_->doc.arr, node)) {
         if (!document_->validObject(component) || !isComponent(document_->doc.arr[component])) continue;
-        if (p.type == "cc.Component" || isAssignable(objectType(document_->doc.arr[component]), p.type))
+        if (p.type == "cc.Component" || isAssignable(objectType(document_->doc.arr[component]), p.type)) {
+            if (isDx_) {
+                const auto error = dxScrollbarReferenceError(document_->doc.arr, id, p.name, component);
+                if (!error.empty()) { reason = error; continue; }
+            }
             candidates.push_back(component);
+        }
     }
-    if (candidates.empty()) reason = "该节点没有匹配的组件：" + p.type;
+    if (candidates.empty() && reason.empty()) reason = "该节点没有匹配的组件：" + p.type;
     return candidates;
 }
 void Inspector::drawNodeReference(int id, const std::string& path, const Property& p,
@@ -1891,9 +2266,25 @@ void Inspector::drawNodeReference(int id, const std::string& path, const Propert
     ImGui::SetNextItemWidth(std::max(1.0f, width - buttonWidth - ImGui::GetStyle().ItemSpacing.x));
     std::string text = display;
     const int referenced = refId(value);
-    // display 保留完整路径及非法引用诊断；仅正常的直接节点引用缩短名称。
-    if (validReference && document_->validObject(referenced) && isNode(document_->doc.arr[referenced]))
-        text = document_->doc.arr[referenced].value("_name", "");
+    bool editBoxComponent = false;
+    int targetNode = -1;
+    const auto& objects = document_->doc.arr;
+    if (validReference && document_->validObject(referenced)) {
+        const auto& target = objects[referenced];
+        if (isNode(target)) {
+            targetNode = referenced;
+            text = target.value("_name", "");
+        } else if (isComponent(target)) {
+            targetNode = nodeOfComponent(objects, referenced);
+            if (isDx_ && (p.name == "background" || p.name == "textLabel" || p.name == "placeholderLabel") &&
+                objectType(objects[id]) == "cc.EditBox" && document_->validObject(targetNode) && isNode(objects[targetNode])) {
+                auto type = objectType(target);
+                if (type.rfind("cc.", 0) == 0) type.erase(0, 3);
+                text = objects[targetNode].value("_name", "") + "<" + type + ">";
+                editBoxComponent = true;
+            }
+        }
+    }
     propertyLabels[key + ":value"] = text;
     text.push_back('\0');
     pushEditableTextColor(p.readOnly);
@@ -1904,12 +2295,10 @@ void Inspector::drawNodeReference(int id, const std::string& path, const Propert
     ImGui::InputText("##node-reference-value", text.data(), text.size(), ImGuiInputTextFlags_ReadOnly);
     ImGui::PopStyleColor();
     record(key);
-    int targetNode = -1;
-    if (validReference && document_->validObject(referenced)) {
-        if (isNode(document_->doc.arr[referenced])) targetNode = referenced;
-        else if (isComponent(document_->doc.arr[referenced])) targetNode = nodeOfComponent(document_->doc.arr, referenced);
-    }
-    const bool canReveal = revealNodeReference && document_->validObject(targetNode) && isNode(document_->doc.arr[targetNode]);
+    if (editBoxComponent && ImGui::CalcTextSize(text.c_str()).x >
+        ImGui::GetItemRectSize().x - 2 * ImGui::GetStyle().FramePadding.x)
+        itemTooltip(text.c_str(), scale_);
+    const bool canReveal = revealNodeReference && document_->validObject(targetNode) && isNode(objects[targetNode]);
     const auto& io = ImGui::GetIO();
     const ImGuiID referenceItem = ImGui::GetItemID();
     if (ImGui::IsItemClicked()) {
@@ -2244,9 +2633,9 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
     const bool isArray = v.is_array() || (p.array && v.is_null());
     const bool expandable = inlineReference || isArray ||
         (v.is_object() && !vector && !color && !reference);
-    const bool animationComponent = ownerType == "cc.Animation" || ownerType == "cc.SkeletonAnimation";
+    const bool animationComponent = ownerType == "cc.Animation" || (!isDx_ && ownerType == "cc.SkeletonAnimation");
     const bool animationClipRow = animationComponent && animation_.clips != nullptr &&
-        path.rfind("/_clips/", 0) == 0 && reference;
+        (path.rfind("/_clips/", 0) == 0 || (isDx_ && path == "/_defaultClip")) && reference;
     bool open = false;
     if (expandable) {
         if (isArray) ImGui::SetNextItemOpen(true, ImGuiCond_Once);
@@ -2272,10 +2661,18 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
     ImGui::TableSetColumnIndex(1);
     const bool spriteFrameReference = reference && p.type == "cc.SpriteFrame";
     ImGui::BeginDisabled(p.readOnly && !nodeReference && !spriteFrameReference);
-    if (spriteFrameReference) {
+    if (isDx_ && dxFontSchemeProperty(document_->doc.arr, id, p.name)) {
+        drawDxFontSchemeInput(id, path, p, v);
+    } else if (isDx_ && ownerType == "cc.LabelExt" && p.name == "fontSchemeColorName") {
+        drawDxNamedColorInput(id, path, v);
+    } else if (isDx_ && ownerType == dxcomponent::loadPrefab && p.name == "prefabPath") {
+        drawScalar(id, path, p, v.is_string() ? v : ordered_json(""), "##value", controlKey);
+    } else if (spriteFrameReference) {
         drawSpriteFrameReference(id, path, p, v);
     } else if (nodeReference) {
-        drawNodeReference(id, path, p, v, displayPath(referenceName(v)));
+        const auto display = isDx_ && ownerType == dxcomponent::buttonDrag && p.name == "dragTarget" && v.is_null()
+            ? "默认拖动界面根" : displayPath(referenceName(v));
+        drawNodeReference(id, path, p, v, display);
     } else if (reference) {
         const std::string animationRef = v.is_object() ? v.value("__uuid__", "") : std::string();
         const AnimationClipRow* animationRow = nullptr;
@@ -2378,7 +2775,7 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
             if (sfx_.pickerOpened) sfx_.pickerOpened();
             auto current = document_->value(id,path);
             pssPicker_.open(sfx_.clientRoot,current.is_string()?current.get<std::string>():"",
-                sfx_.workspace,pssNode_,sfx_.service);
+                sfx_.workspace,pssNode_,sfx_.service,isDx_);
         }
         record(fieldId(id,path)+":choose");
     } else drawScalar(id, path, p, v, "##value", controlKey);
@@ -2553,6 +2950,127 @@ void Inspector::drawAnimation(int id) {
     }
 }
 
+namespace {
+void widgetGuide(ImVec2 a, ImVec2 b, float scale) {
+    auto* draw = ImGui::GetWindowDrawList();
+    const float length = std::max(std::fabs(b.x - a.x), std::fabs(b.y - a.y));
+    for (float distance = 0; distance < length; distance += 6 * scale) {
+        const float start = distance / length, end = std::min(distance + 3 * scale, length) / length;
+        draw->AddLine(ImVec2(a.x + (b.x - a.x) * start, a.y + (b.y - a.y) * start),
+                      ImVec2(a.x + (b.x - a.x) * end, a.y + (b.y - a.y) * end), IM_COL32(160, 160, 160, 255));
+    }
+}
+
+void drawWidgetSizeDiagram(bool followWidth, bool followHeight, float scale) {
+    const float width = std::min(146 * scale, ImGui::GetContentRegionAvail().x);
+    const auto start = ImGui::GetCursorScreenPos();
+    const float x = start.x + (ImGui::GetContentRegionAvail().x - width) * 0.5f;
+    const float font = ImGui::GetTextLineHeight();
+    const ImVec2 a(x + 3 * scale, start.y + font + 9 * scale);
+    const ImVec2 b(x + width - font - 15 * scale, a.y + 42 * scale);
+    ImGui::Dummy(ImVec2(width, b.y - start.y + 6 * scale));
+    if (b.x - a.x < 24 * scale || !ImGui::IsItemVisible()) return;
+
+    auto* draw = ImGui::GetWindowDrawList();
+    const ImU32 neutral = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+    const ImU32 on = IM_COL32(246, 163, 77, 255);
+    const ImU32 horizontal = followWidth ? on : neutral, vertical = followHeight ? on : neutral;
+    widgetGuide(a, ImVec2(b.x, a.y), scale); widgetGuide(ImVec2(b.x, a.y), b, scale);
+    widgetGuide(b, ImVec2(a.x, b.y), scale); widgetGuide(ImVec2(a.x, b.y), a, scale);
+    const ImVec2 inner(a.x + 8 * scale, a.y + 6 * scale), end(b.x - 8 * scale, b.y - 6 * scale);
+    draw->AddRectFilled(inner, end, ImGui::GetColorU32(ImGuiCol_FrameBg));
+    draw->AddRect(inner, end, neutral);
+    const float lineY = a.y - 6 * scale, lineX = b.x + 7 * scale;
+    draw->AddLine(ImVec2(a.x, lineY), ImVec2(b.x, lineY), horizontal);
+    draw->AddLine(ImVec2(lineX, a.y), ImVec2(lineX, b.y), vertical);
+    const ImVec2 head(3 * scale, 3 * scale);
+    ImGui::RenderArrowPointingAt(draw, ImVec2(a.x, lineY), head, ImGuiDir_Left, horizontal);
+    ImGui::RenderArrowPointingAt(draw, ImVec2(b.x, lineY), head, ImGuiDir_Right, horizontal);
+    ImGui::RenderArrowPointingAt(draw, ImVec2(lineX, a.y), head, ImGuiDir_Up, vertical);
+    ImGui::RenderArrowPointingAt(draw, ImVec2(lineX, b.y), head, ImGuiDir_Down, vertical);
+    draw->AddText(ImVec2((a.x + b.x - ImGui::CalcTextSize("宽").x) * 0.5f, start.y), horizontal, "宽");
+    draw->AddText(ImVec2(lineX + 5 * scale, (a.y + b.y - font) * 0.5f), vertical, "高");
+}
+} // namespace
+
+void Inspector::drawWidgetTargetType(int id, const char* key) {
+    const auto prop = document_->describeProperty(id, key);
+    ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+    ImGui::TextWrapped("%s", prop.label.c_str());
+    ImGui::TableSetColumnIndex(1);
+    drawScalar(id, "/" + prop.key, prop, propertyValue(document_->doc.arr[id], prop));
+}
+
+void Inspector::drawWidgetSizeFollow(int id) {
+    namespace dx = pr::dxwidget;
+    const auto& widget = document_->doc.arr[id];
+    const auto target = pr::member(widget, dx::target);
+    const bool followWidth = dx::enabled(widget, dx::width);
+    const bool followHeight = dx::enabled(widget, dx::height);
+    const bool fullscreen = dx::fullscreen(widget, dx::sizeType);
+    ImGui::SetNextItemOpen(fullscreen || !target.is_null() || followWidth || followHeight, ImGuiCond_Once);
+    const bool open = ImGui::CollapsingHeader("尺寸跟随");
+    record(std::to_string(id) + ":widget-size-follow");
+    if (!open) return;
+    drawWidgetSizeDiagram(followWidth, followHeight, scale_);
+
+    auto label = [&](const Property& prop) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextWrapped("%s", prop.label.c_str());
+        const auto key = fieldId(id, "/" + prop.key) + ":label";
+        record(key); propertyLabels[key] = prop.label;
+    };
+    const auto targetError = target.is_null() ? std::string() :
+        widgetSizeTargetError(document_->doc.arr, id, refId(target));
+    if (ImGui::BeginTable("##size-target", 2, ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("尺寸目标").x);
+        ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
+        drawWidgetTargetType(id, dx::sizeType);
+        if (!fullscreen) {
+            ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+            const auto prop = document_->describeProperty(id, dx::target);
+            label(prop);
+            ImGui::TableSetColumnIndex(1);
+            const auto path = "/" + prop.key;
+            ImGui::PushID(prop.key.c_str());
+            const auto display = target.is_null() ? inspectorEnumLabel("Reference", "None", language_) :
+                targetError.empty() ? displayPath(referenceName(target)) : "无法解析的引用";
+            const float width = ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() - ImGui::GetStyle().ItemSpacing.x;
+            drawNodeReference(id, path, prop, target, display, targetError.empty(), std::max(1.0f, width));
+            ImGui::SameLine();
+            ImGui::BeginDisabled(target.is_null());
+            if (deleteIconButton("##clear", "清除尺寸目标")) queue(id, path, nullptr);
+            record(fieldId(id, path) + ":clear");
+            ImGui::EndDisabled();
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    const bool twoAxes = ImGui::GetContentRegionAvail().x > 240 * scale_;
+    if (ImGui::BeginTable("##size-axes", twoAxes ? 4 : 2, ImGuiTableFlags_SizingStretchSame)) {
+        auto field = [&](const char* name, int column) {
+            const auto prop = document_->describeProperty(id, name);
+            ImGui::TableSetColumnIndex(column);
+            label(prop);
+            ImGui::TableSetColumnIndex(column + 1);
+            drawScalar(id, "/" + prop.key, prop, propertyValue(widget, prop));
+        };
+        ImGui::TableNextRow(); field(dx::width, 0);
+        if (!twoAxes) ImGui::TableNextRow();
+        field(dx::height, twoAxes ? 2 : 0);
+        if (followWidth) { ImGui::TableNextRow(); field(dx::widthOffset, 0); }
+        if (followHeight) {
+            if (!twoAxes || !followWidth) ImGui::TableNextRow();
+            field(dx::heightOffset, twoAxes ? 2 : 0);
+        }
+        ImGui::EndTable();
+    }
+    if (!fullscreen && (!targetError.empty() || (target.is_null() && (followWidth || followHeight)))) {
+        ImGui::TextWrapped("%s", targetError.empty() ? "请选择尺寸目标节点。" : targetError.c_str());
+        record(fieldId(id, "/sizeAnchorTarget") + ":warning");
+    }
+}
+
 void Inspector::drawWidget(int id) {
     const auto& o = document_->doc.arr[id];
     const int flags = o.value("_alignFlags", 0);
@@ -2595,7 +3113,10 @@ void Inspector::drawWidget(int id) {
             drawWidgetOffset(id, offset, offsetWidth);
         }
     };
-    const float square = std::min(128.0f * scale_, std::max(36.0f * scale_, width - 2 * 88.0f * scale_ - 2 * gap));
+    // 用出现滚动条时的宽度给示意图定尺寸，避免滚动条显隐反过来改变内容高度。
+    const float widthWithScrollbar = width + ImGui::GetCurrentWindowRead()->ScrollbarSizes.x - ImGui::GetStyle().ScrollbarSize;
+    const float minSideWidth = 56.0f * scale_;
+    const float square = std::clamp(widthWithScrollbar - 2 * (minSideWidth + gap), 36.0f * scale_, 88.0f * scale_);
     const float sideWidth = std::max(1.0f, (width - square - 2 * gap) * 0.5f);
     const bool compact = sideWidth < std::max(checkboxWidth(left.c_str()), checkboxWidth(right.c_str()));
     const auto sideHeight = [&](bool enabled) { return frame + (compact ? ImGui::GetTextLineHeight() + vgap : 0) + (enabled ? frame + vgap : 0); };
@@ -2626,14 +3147,7 @@ void Inspector::drawWidget(int id) {
         draw->AddTriangleFilled(b, ImVec2(b.x - ux * head - uy * head, b.y - uy * head + ux * head),
                                 ImVec2(b.x - ux * head + uy * head, b.y - uy * head - ux * head), color);
     };
-    auto guide = [&](ImVec2 a, ImVec2 b) {
-        const float length = std::max(std::fabs(b.x - a.x), std::fabs(b.y - a.y));
-        for (float distance = 0; distance < length; distance += 6 * scale_) {
-            const float start = distance / length, end = std::min(distance + 3 * scale_, length) / length;
-            draw->AddLine(ImVec2(a.x + (b.x - a.x) * start, a.y + (b.y - a.y) * start),
-                          ImVec2(a.x + (b.x - a.x) * end, a.y + (b.y - a.y) * end), IM_COL32(160, 160, 160, 255));
-        }
-    };
+    auto guide = [&](ImVec2 a, ImVec2 b) { widgetGuide(a, b, scale_); };
     const float cx = (outer.x + outerEnd.x) * 0.5f, cy = (outer.y + outerEnd.y) * 0.5f;
     if (flags & 1) arrow(ImVec2(cx, outer.y), ImVec2(cx, inner.y));
     if (flags & 4) arrow(ImVec2(cx, innerEnd.y), ImVec2(cx, outerEnd.y));
@@ -2687,32 +3201,33 @@ void Inspector::drawWidget(int id) {
     if (ImGui::BeginTable("##widget-options", 2, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthStretch, 0.36f);
         ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 0.64f);
-        ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
-        const auto targetLabel = inspectorLabel("Target", language_);
-        ImGui::TextWrapped("%s", targetLabel.c_str());
-        const auto targetLabelKey = fieldId(id, "/" + token(storageKey(o, propertyFor(o, "target")))) + ":label";
-        record(targetLabelKey); propertyLabels[targetLabelKey] = targetLabel;
-        itemTooltip(propertyFor(o, "target").tooltip, scale_);
-        ImGui::TableSetColumnIndex(1);
-        const auto targetProperty = propertyFor(o, "target");
-        const auto target = propertyValue(o, targetProperty);
-        const auto targetPath = "/" + token(storageKey(o, targetProperty)), targetKey = fieldId(id, targetPath);
-        std::vector<int> ancestors;
-        std::set<int> visited;
-        for (int n = parentNodeId(document_->doc.arr, nodeOfComponent(document_->doc.arr, id));
-             document_->validObject(n) && isNode(document_->doc.arr[n]) && visited.insert(n).second;
-             n = parentNodeId(document_->doc.arr, n)) ancestors.push_back(n);
-        const bool validTarget = target.is_null() || std::find(ancestors.begin(), ancestors.end(), refId(target)) != ancestors.end();
-        const auto noneCaption = inspectorEnumLabel("Reference", "None", language_);
-        const auto display = target.is_null() ? noneCaption : validTarget ? referenceName(target) : "无法解析的引用：" + target.dump();
-        propertyLabels[targetKey + ":value"] = display;
-        ImGui::PushID(targetKey.c_str());
-        drawNodeReference(id, targetPath, targetProperty, target, displayPath(display), validTarget);
-        ImGui::PopID();
-        if (!validTarget) {
-            ImGui::TableNextRow(); ImGui::TableSetColumnIndex(1);
-            ImGui::TextWrapped("Target 不在当前节点的祖先链中，原引用已保留");
-            record(targetKey + ":warning");
+        if (isDx_) drawWidgetTargetType(id, pr::dxwidget::positionType);
+        if (!isDx_ || !pr::dxwidget::fullscreen(o, pr::dxwidget::positionType)) {
+            ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+            auto targetProperty = propertyFor(o, "target");
+            if (isDx_) targetProperty.tooltip = "对齐同一预制内的其他节点；留空时使用直接父节点";
+            const auto targetLabel = inspectorLabel("Target", language_);
+            ImGui::TextWrapped("%s", targetLabel.c_str());
+            const auto targetLabelKey = fieldId(id, "/" + token(storageKey(o, targetProperty))) + ":label";
+            record(targetLabelKey); propertyLabels[targetLabelKey] = targetLabel;
+            itemTooltip(targetProperty.tooltip, scale_);
+            ImGui::TableSetColumnIndex(1);
+            const auto target = propertyValue(o, targetProperty);
+            const auto targetPath = "/" + token(storageKey(o, targetProperty)), targetKey = fieldId(id, targetPath);
+            const auto targetError = target.is_null() ? std::string{} :
+                widgetPositionTargetError(document_->doc.arr, id, refId(target), isDx_);
+            const bool validTarget = targetError.empty();
+            const auto noneCaption = inspectorEnumLabel("Reference", "None", language_);
+            const auto display = target.is_null() ? noneCaption : validTarget ? referenceName(target) : "无法解析的引用：" + target.dump();
+            propertyLabels[targetKey + ":value"] = display;
+            ImGui::PushID(targetKey.c_str());
+            drawNodeReference(id, targetPath, targetProperty, target, displayPath(display), validTarget);
+            ImGui::PopID();
+            if (!validTarget) {
+                ImGui::TableNextRow(); ImGui::TableSetColumnIndex(1);
+                ImGui::TextWrapped("%s，原引用已保留", targetError.c_str());
+                record(targetKey + ":warning");
+            }
         }
         ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
         const auto modeLabel = inspectorLabel("Align Mode", language_);
@@ -2726,6 +3241,11 @@ void Inspector::drawWidget(int id) {
         ImGui::EndTable();
     }
     controlRects[std::to_string(id) + ":widget-panel"] = ImVec4(origin.x, origin.y, origin.x + width, ImGui::GetCursorScreenPos().y);
+    if (isDx_) {
+        ImGui::PushID(static_cast<int>(document_->objectToken(id)));
+        drawWidgetSizeFollow(id);
+        ImGui::PopID();
+    }
 }
 
 void Inspector::drawSkew(int id, int depth) {
@@ -2777,13 +3297,14 @@ bool Inspector::labelUsesBitmapFont(const ordered_json& label, const std::vector
         if (!index) index = pr::AssetIndex::peekReadyForPrefab(prefabPath_);
         if (index) {
             const auto path = index->resolvePath(uuid);
-            if (!path.empty()) return assetType(nullptr, u8path(path)) == "cc.BitmapFont";
+            if (!path.empty()) return pr::creatorAssetType(nullptr, u8path(path)) == "cc.BitmapFont";
         }
         // LabelAtlas may be a subasset, so its importer in the catalog identifies it.
         if (!catalog_) ensureCatalog();
         if (catalog_->ready) {
-            const auto found = catalog_->bitmapFontByUuid.find(uuid);
-            if (found != catalog_->bitmapFontByUuid.end()) return found->second;
+            const auto& fonts = catalog_->dxIndex ? catalog_->dxIndex->dxFonts() : catalog_->bitmapFontByUuid;
+            const auto found = fonts.find(uuid);
+            if (found != fonts.end()) return found->second;
         }
     }
     return pr::numOr(pr::member(label, "_bmFontOriginalSize"), 0) > 0;
@@ -2826,15 +3347,654 @@ void Inspector::drawLabelExtWritingProperties(int id, int depth) {
     overflow.label = "竖排尺寸模式";
     overflow.tooltip = "RESIZE_WIDTH：固定高度、自动扩宽；CLAMP：宽高均可手动调整。换列使用 Label 的 Enable Wrap Text";
     overflow.enums.erase("RESIZE_HEIGHT");
+    if (isDx_ && labelAutoEllipsisEnabled(label)) {
+        overflow.readOnly = true;
+        overflow.tooltip = "自动省略号开启时，Overflow 固定为 CLAMP";
+        propertyLabels[fieldId(id, "/verticalOverflow") + ":locked"] = "true";
+    }
     draw(overflow, "verticalOverflow");
+}
+
+void Inspector::drawDxLabelOverflowOptions(int id, int depth) {
+    const auto& objects = document_->doc.arr;
+    const int target = dxbutton::component(objects, nodeOfComponent(objects, id), "cc.Label");
+    if (target < 0) return;
+    const auto& label = objects[target];
+    for (const auto* option : {"autoEtc", "autoTip"}) {
+        const auto field = propertyFor(label, option, true);
+        const auto value = propertyValue(label, field) == true;
+        drawValue(target, "/" + field.key, field, value, depth, -1, "", fieldId(id, std::string("/") + option));
+    }
+}
+
+void Inspector::drawDxRichTextSizeMode(int id, const std::string& widthPath, double width) {
+    const auto object = document_->objectToken(id);
+    if (width > 0 && richTextWidthRequest_ == object) richTextWidthRequest_ = 0;
+    const bool fixed = width > 0 || richTextWidthRequest_ == object;
+    const auto key = fieldId(id, "/richTextSizeMode");
+    const bool chinese = language_ == InspectorLanguage::Chinese;
+    const char* label = chinese ? "尺寸模式" : "Size Mode";
+    const char* natural = chinese ? "自然尺寸" : "Natural Size";
+    const char* fixedWidth = chinese ? "固定宽度、自动高度" : "Fixed Width, Auto Height";
+
+    ImGui::PushID(key.c_str());
+    ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+    ImGui::TextWrapped("%s", label);
+    record(key + ":label"); propertyLabels[key + ":label"] = label;
+    ImGui::TableSetColumnIndex(1);
+    ImGui::SetNextItemWidth(-1);
+    fitPropertyComboOptions(ImGui::CalcTextSize(fixedWidth).x);
+    const bool open = ImGui::BeginCombo("##value", fixed ? fixedWidth : natural);
+    if (open) {
+        if (ImGui::Selectable(natural, !fixed)) {
+            richTextWidthRequest_ = 0;
+            drafts_.erase(fieldId(id, widthPath));
+            if (width != 0) queue(id, widthPath, 0);
+        }
+        record(key + ":option:natural");
+        if (ImGui::Selectable(fixedWidth, fixed) && width <= 0) richTextWidthRequest_ = object;
+        record(key + ":option:fixed");
+        ImGui::EndCombo();
+    }
+    record(key); propertyLabels[key + ":value"] = fixed ? fixedWidth : natural;
+    if (richTextWidthRequest_ == object) {
+        const char* hint = chinese ? "请在最大宽度中填写大于 0 的数值。" : "Enter a Max Width greater than 0.";
+        ImGui::TextWrapped("%s", hint);
+        record(key + ":hint");
+        propertyLabels[key + ":hint"] = hint;
+    }
+    ImGui::PopID();
+}
+
+bool Inspector::dxButtonGroup(int id, const Property& p) {
+    const auto path = "/" + token(storageKey(document_->doc.arr[id], p)), key = fieldId(id, path);
+    ImGui::PushID(key.c_str());
+    ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+    ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+    const bool open = ImGui::TreeNodeEx(p.label.c_str(), ImGuiTreeNodeFlags_NoTreePushOnOpen);
+    record(key + ":expand"); propertyLabels[key + ":label"] = p.label;
+    ImGui::TableSetColumnIndex(1);
+    const auto value = propertyValue(document_->doc.arr[id], p);
+    if (p.type == "cc.Node") drawNodeReference(id, path, p, value, displayPath(referenceName(value)));
+    else drawScalar(id, path, p, value);
+    ImGui::PopID();
+    return open;
+}
+
+#include "inspector_button_polygon.inl"
+
+void Inspector::drawDxStringPreview(const std::string& control, const std::string& table, const std::string& key) {
+    if (table.empty() || key.empty()) return;
+    std::string readError;
+    const auto resolved = pr::resolveDxString(dxResources_, table, key, {}, readError);
+    const auto content = resolved.value_or(readError.empty() ? "未找到词条" : readError);
+    ImGui::TextDisabled("%s", table.c_str());
+    ImGui::TextWrapped("%s", content.c_str());
+    propertyLabels[control + ":content"] = content;
+}
+
+void Inspector::drawDxLocalizationBinding(int id) {
+    const auto& objects = document_->doc.arr;
+    const auto storedTable = document_->value(id, "/tablePath");
+    const auto storedKey = document_->value(id, "/key");
+    const auto table = pr::strOr(storedTable, "");
+    const auto key = pr::strOr(storedKey, "");
+    const auto control = fieldId(id, "/key");
+    const int node = nodeOfComponent(objects, id);
+    const bool canBind = dxbutton::hasTextComponent(objects, node) &&
+        dxbutton::component(objects, node, "cc.ClearFlag") < 0;
+    auto& draft = drafts_[control];
+    if (draft.id != id || (!draft.touched && (draft.storedOriginal != storedKey ||
+        !draft.dxStringTable || *draft.dxStringTable != storedTable))) {
+        draft = {};
+        draft.id = id;
+        draft.path = "/key";
+        draft.original = key;
+        draft.storedOriginal = storedKey;
+        draft.dxStringTable = storedTable;
+        draft.buffer = key;
+        draft.buffer.resize(key.size() + 128, '\0');
+    }
+
+    ImGui::PushID(control.c_str());
+    ImGui::TableNextRow();
+    ImGui::TableSetColumnIndex(0);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextWrapped("字符串ID");
+    record(control + ":label");
+    propertyLabels[control + ":label"] = "字符串ID";
+    ImGui::TableSetColumnIndex(1);
+    const auto& style = ImGui::GetStyle();
+    const float buttonsWidth = ImGui::CalcTextSize("选择").x + ImGui::CalcTextSize("清除").x +
+        4 * style.FramePadding.x + 2 * style.ItemSpacing.x;
+    ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - buttonsWidth));
+    if (canBind) drawScalarInput(draft, Property{}, "##id", false);
+    else ImGui::InputText("##id", draft.buffer.data(), draft.buffer.size(), ImGuiInputTextFlags_ReadOnly);
+    record(control);
+    if (draft.conflicted && ImGui::BeginPopupContextItem("##string-id-conflict")) {
+        if (ImGui::MenuItem("恢复当前值")) {
+            draft = {};
+            error.clear();
+        }
+        record("draft-restore:" + control);
+        ImGui::EndPopup();
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!canBind || !openDxStringPicker);
+    const bool choose = ImGui::Button("选择");
+    record(control + ":choose");
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(table.empty() && key.empty() && !draft.touched);
+    const bool clear = ImGui::Button("清除");
+    record(control + ":clear");
+    ImGui::EndDisabled();
+    if (choose || clear) {
+        drafts_.erase(control);
+        error.clear();
+        if (choose) openDxStringPicker(id);
+        else queue(id, "@dxStringBinding", ordered_json::array({"", ""}));
+    } else if (!draft.error.empty()) {
+        ImGui::TextWrapped("%s", draft.error.c_str());
+    }
+    if (!canBind) ImGui::TextWrapped("需要同节点的 Label 或 RichText，且未添加 ClearFlag。");
+    drawDxStringPreview(control, table, key);
+    ImGui::PopID();
+}
+
+namespace {
+bool closePopupHeader(const ImVec2& start, float width) {
+    const ImVec2 close(start.x + width - ImGui::GetFontSize(), start.y + ImGui::GetStyle().FramePadding.y);
+    return ImGui::CloseButton(ImGui::GetID("##popup-close"), close);
+}
+} // namespace
+
+void Inspector::drawDxStringBinding(int id) {
+    const auto& objects = document_->doc.arr;
+    const auto& component = objects[id];
+    const auto table = pr::strOr(pr::member(component, "buttonTipsTable"), "");
+    const auto key = pr::strOr(pr::member(component, "buttonTipsKey"), "");
+    const auto control = fieldId(id, "/buttonTipsKey");
+    const auto update = [&](const std::string& selectedTable, const std::string& selectedKey) {
+        queue(id, "@dxStringBinding", ordered_json::array({selectedTable, selectedKey}));
+    };
+
+    ImGui::PushID(control.c_str());
+    ImGui::TableNextRow();
+    ImGui::TableSetColumnIndex(0);
+    ImGui::TextUnformatted("多语言");
+    record(control + ":label");
+    ImGui::TableSetColumnIndex(1);
+    const auto caption = key.empty() ? std::string("选择词条") : key;
+    const float clearWidth = (table.empty() && key.empty()) ? 0.0f :
+        ImGui::CalcTextSize("清除").x + ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetStyle().ItemSpacing.x;
+    const auto buttonLabel = fitCaption(caption, ImGui::GetContentRegionAvail().x -
+        ImGui::GetStyle().FramePadding.x * 2 - clearWidth) + "###choose";
+    const bool choose = ImGui::Button(buttonLabel.c_str());
+    record(control + ":choose");
+    if (choose) {
+        stringPickerSearch_[0] = 0;
+        stringPickerTables_ = pr::dxStringTables(dxResources_, stringPickerError_);
+        pendingStringTable_ = table.empty() && !stringPickerTables_.empty() ? stringPickerTables_.front() : table;
+        ImGui::OpenPopup("词条选择");
+    }
+    if (!table.empty() || !key.empty()) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton("清除")) update("", "");
+        record(control + ":clear");
+    }
+    drawDxStringPreview(control, table, key);
+    ImGui::SetNextWindowSize(ImVec2(530 * scale_, 390 * scale_), ImGuiCond_Appearing);
+    if (ImGui::BeginPopup("词条选择")) {
+        const auto titlePosition = ImGui::GetCursorScreenPos();
+        const float headerWidth = ImGui::GetContentRegionAvail().x;
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("词条选择");
+        const bool closeTitle = closePopupHeader(titlePosition, headerWidth);
+        record(control + ":close-x");
+        if (!stringPickerError_.empty()) ImGui::TextWrapped("%s", stringPickerError_.c_str());
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::BeginCombo("##table", pendingStringTable_.c_str())) {
+            for (const auto& name : stringPickerTables_) {
+                if (ImGui::Selectable(name.c_str(), name == pendingStringTable_)) pendingStringTable_ = name;
+                record(control + ":table:" + name);
+            }
+            ImGui::EndCombo();
+        }
+        record(control + ":tables");
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##search", "搜索 Key 或文案", stringPickerSearch_, sizeof(stringPickerSearch_));
+        record(control + ":search");
+        ImGui::BeginChild("词条", ImVec2(0, -ImGui::GetFrameHeightWithSpacing()));
+        if (pendingStringTable_.empty()) {
+            if (stringPickerError_.empty()) ImGui::TextDisabled("未找到字符串表");
+        } else {
+            std::string readError;
+            const auto strings = pr::dxStringTableFor(dxResources_, pendingStringTable_, {}, readError);
+            if (!strings) {
+                ImGui::TextWrapped("%s", readError.empty() ? "未找到字符串表" : readError.c_str());
+            } else {
+                std::vector<const decltype(pr::DxStringTable::entries)::value_type*> matches;
+                for (const auto& row : strings->entries) {
+                    if (!stringPickerSearch_[0] || row.first.find(stringPickerSearch_) != std::string::npos ||
+                        row.second.find(stringPickerSearch_) != std::string::npos) matches.push_back(&row);
+                }
+                ImGuiListClipper clipper;
+                clipper.Begin(static_cast<int>(matches.size()));
+                while (clipper.Step()) for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+                    const auto& [entry, content] = *matches[i];
+                    ImGui::PushID(entry.c_str());
+                    if (ImGui::Selectable("##entry", entry == key && pendingStringTable_ == table)) {
+                        update(pendingStringTable_, entry);
+                        ImGui::CloseCurrentPopup();
+                    }
+                    if (ImGui::IsItemVisible()) {
+                        record(control + ":entry:" + entry);
+                        const auto pos = ImGui::GetItemRectMin();
+                        ImGui::GetWindowDrawList()->AddText(pos, ImGui::GetColorU32(ImGuiCol_Text),
+                            (entry + "    " + content.substr(0, content.find('\n'))).c_str());
+                    }
+                    ImGui::PopID();
+                }
+            }
+        }
+        ImGui::EndChild();
+        const auto closeKey = control + ":close";
+        const ui::DialogButton buttons[] = {{"关闭", closeKey.c_str()}};
+        if (ui::dialogButtons([&](const char* key) { record(key); }, buttons,
+                             {-1, ui::DialogEnterPolicy::Disabled}) == 0 || closeTitle)
+            ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    ImGui::PopID();
+}
+
+void Inspector::refreshDxLabelSchemes() {
+    std::string error;
+    auto catalog = pr::dxTextCatalogFor(dxResources_, error);
+    if (catalog == labelSchemeCatalog_ && error == labelSchemeError_ && labelFontChoices_.is_object()) return;
+    labelFontChoices_ = {{"None", -1}};
+    validLabelSchemes_.clear();
+    labelSchemeError_ = std::move(error);
+    labelSchemeCatalog_ = std::move(catalog);
+    if (!labelSchemeCatalog_) return;
+    for (const auto& [id, scheme] : labelSchemeCatalog_->schemes) {
+        std::string error;
+        if (!labelSchemeCatalog_->resolveScheme(id, {}, error)) continue;
+        validLabelSchemes_.insert(id);
+        const auto caption = std::to_string(id) + (scheme.name.empty() ? "" : " " + scheme.name);
+        labelFontChoices_[caption] = id;
+    }
+}
+
+bool Inspector::dxLabelFontLocked(int labelId) {
+    const auto& objects = document_->doc.arr;
+    const int extensionId = dxbutton::component(objects, nodeOfComponent(objects, labelId), "cc.LabelExt");
+    if (extensionId < 0) return false;
+    const auto& extension = objects[extensionId];
+    const auto& scheme = pr::member(extension, "fontSchemeId");
+    if (!scheme.is_number_integer() || scheme < 0 || scheme > INT32_MAX || pr::member(extension, "_enabled") == false)
+        return false;
+    refreshDxLabelSchemes();
+    return validLabelSchemes_.count(scheme.get<int>()) != 0;
+}
+
+bool Inspector::dxLabelManualFontLocked(int id, const std::string& path) {
+    if (!isDx_ || path.empty() || path.front() != '/' || !document_->validObject(id)) return false;
+    const auto& object = document_->doc.arr[id];
+    return objectType(object) == "cc.Label" &&
+        isLabelManualFontProperty(propertyFor(object, path.substr(1)).name) && dxLabelFontLocked(id);
+}
+
+bool Inspector::guardDxSchemeInputIme(ImGuiID inputId) const {
+    const bool blocked = dxSchemeInputImeBlocked && dxSchemeInputImeBlocked();
+    if (blocked && ImGui::GetActiveID() == inputId) {
+        const auto guard = ImGui::GetID("##scheme-ime");
+        ImGui::SetKeyOwner(ImGuiKey_Enter, guard, ImGuiInputFlags_LockThisFrame);
+        ImGui::SetKeyOwner(ImGuiKey_KeypadEnter, guard, ImGuiInputFlags_LockThisFrame);
+        ImGui::SetKeyOwner(ImGuiKey_Escape, guard, ImGuiInputFlags_LockThisFrame);
+    }
+    return blocked;
+}
+
+void Inspector::drawDxFontSchemeInput(int id, const std::string& path, const Property& field, const ordered_json& value) {
+    const bool chinese = language_ == InspectorLanguage::Chinese;
+    const char* unavailable = chinese ? "（方案不可用）" : " (Unavailable)";
+    const bool unset = value.is_null() || value == -1;
+    const int current = value.is_number_integer() && value >= 0 && value <= INT32_MAX ? value.get<int>() : -1;
+    std::string caption;
+    if (current >= 0) {
+        const auto choice = std::find(field.enums.begin(), field.enums.end(), value);
+        const auto number = std::to_string(current);
+        if (choice == field.enums.end()) caption = number + unavailable;
+        else {
+            const auto name = trimSearchTerm(choice.key().substr(number.size()));
+            caption = name.empty() ? number : number + ' ' + name;
+        }
+    } else if (!unset) caption = value.dump() + unavailable;
+
+    const auto key = fieldId(id, path);
+    const auto inputId = ImGui::GetID("##font-scheme");
+    auto& query = fontSchemeQuery_;
+    const bool owned = query.input == inputId;
+    auto buffer = owned ? query.text : caption;
+    const auto& style = ImGui::GetStyle();
+    const char* chooseLabel = chinese ? "选择" : "Select";
+    const float buttonSpace = ImGui::CalcTextSize(chooseLabel).x + 2 * style.FramePadding.x + style.ItemSpacing.x;
+    ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - buttonSpace));
+    if (owned && std::exchange(query.refocus, false)) ImGui::SetKeyboardFocusHere();
+    const bool imeBlocked = guardDxSchemeInputIme(inputId);
+    struct Input {
+        std::string& text;
+        bool canNavigate;
+        int move = 0;
+    } input{buffer, !imeBlocked};
+    const auto flags = ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackResize |
+        ImGuiInputTextFlags_CallbackHistory | (field.readOnly ? ImGuiInputTextFlags_ReadOnly : 0);
+    pushEditableTextColor(field.readOnly);
+    const bool entered = ImGui::InputTextWithHint("##font-scheme", chinese ? "未设置" : "Not set",
+        buffer.data(), buffer.capacity() + 1, flags, [](ImGuiInputTextCallbackData* data) {
+            auto& input = *static_cast<Input*>(data->UserData);
+            if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
+                input.text.resize(size_t(data->BufTextLen));
+                data->Buf = input.text.data();
+            } else if (input.canNavigate) {
+                input.move = data->EventKey == ImGuiKey_DownArrow ? 1 : -1;
+            }
+            return 0;
+        }, &input);
+    ImGui::PopStyleColor();
+    const bool inputActive = ImGui::IsItemActive();
+    const bool deactivated = ImGui::IsItemDeactivatedAfterEdit();
+    const ImVec2 anchor = ImGui::GetItemRectMin(), end = ImGui::GetItemRectMax();
+    record(key);
+    propertyLabels[key + ":value"] = caption;
+    propertyLabels[key + ":query"] = buffer;
+    if (!inputActive && ImGui::IsItemHovered() && ImGui::CalcTextSize(caption.c_str()).x + 2 * style.FramePadding.x > end.x - anchor.x)
+        ImGui::SetTooltip("%s", caption.c_str());
+
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!openDxFontSchemePicker);
+    const bool choose = ImGui::Button(chooseLabel);
+    record(key + ":choose");
+    ImGui::EndDisabled();
+    if (choose) {
+        if (owned) query = {};
+        openDxFontSchemePicker(id, path, current);
+        return;
+    }
+    if (!field.readOnly && !imeBlocked && !unset && buffer.empty() && (entered || deactivated)) {
+        queueDxFontScheme(id, path, -1);
+        query = {};
+        return;
+    }
+
+    const auto popup = "##dx-font-suggestions-" + std::to_string(inputId);
+    auto& gui = *ImGui::GetCurrentContext();
+    const auto* previous = ImGui::FindWindowByName(popup.c_str());
+    const bool mouseOnResults = owned && previous && ((gui.HoveredWindow == previous && ImGui::IsMouseDown(ImGuiMouseButton_Left)) ||
+        (gui.ActiveIdWindow == previous && gui.ActiveId != 0));
+    if (gui.IO.AppFocusLost || field.readOnly || (!inputActive && !entered && !mouseOnResults) ||
+        ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
+        if (owned) query = {};
+        return;
+    }
+    const bool changed = !owned || query.text != buffer;
+    if (!owned) query = {inputId, id, caption};
+    query.text = std::move(buffer);
+    if (query.text == caption || trimSearchTerm(query.text).empty()) return;
+
+    struct Candidate {
+        int id, score;
+        std::string caption, original;
+    };
+    const DxFontSchemeFilter filter(query.text);
+    std::vector<Candidate> choices;
+    for (auto it = field.enums.begin(); it != field.enums.end(); ++it) {
+        const int scheme = pr::intOr(*it, -1);
+        if (scheme < 0) continue;
+        const auto number = std::to_string(scheme);
+        const auto name = trimSearchTerm(it.key().substr(number.size()));
+        const int score = filter.score(scheme, name);
+        if (score >= 0) choices.push_back({scheme, score, name.empty() ? number : number + ' ' + name, it.key()});
+    }
+    std::sort(choices.begin(), choices.end(), [](const Candidate& left, const Candidate& right) {
+        return left.score == right.score ? left.id < right.id : left.score < right.score;
+    });
+    if (changed) query.highlighted = 0;
+    query.highlighted = std::clamp(query.highlighted + input.move, 0, std::max(0, int(choices.size()) - 1));
+    if (entered && !imeBlocked) {
+        if (!choices.empty()) {
+            queueDxFontScheme(id, path, choices[query.highlighted].id);
+            query = {};
+            return;
+        }
+        query.refocus = true;
+    }
+
+    const auto* viewport = ImGui::GetWindowViewport();
+    constexpr int visibleRows = 7;
+    const float width = std::min(viewport->WorkSize.x, std::max(end.x - anchor.x, 280 * scale_));
+    const float idealHeight = ImGui::GetTextLineHeightWithSpacing() * std::clamp(int(choices.size()), 1, visibleRows) +
+        2 * style.WindowPadding.y;
+    const float below = viewport->WorkPos.y + viewport->WorkSize.y - end.y;
+    const float above = anchor.y - viewport->WorkPos.y;
+    const bool showBelow = below >= idealHeight || below >= above;
+    const float height = std::max(1.0f, std::min(idealHeight, showBelow ? below : above));
+    const float x = std::clamp(anchor.x, viewport->WorkPos.x, viewport->WorkPos.x + viewport->WorkSize.x - width);
+    ImGui::SetNextWindowViewport(viewport->ID);
+    ImGui::SetNextWindowPos(ImVec2(x, showBelow ? end.y : anchor.y - height));
+    ImGui::SetNextWindowSize(ImVec2(width, height));
+    if (changed) ImGui::SetNextWindowScroll(ImVec2(0, 0));
+    if (ImGui::Begin(popup.c_str(), nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove |
+        ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking |
+        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav)) {
+        ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
+        if (choices.empty()) ImGui::TextDisabled("%s", chinese ? "未找到匹配的字体方案" : "No matching font schemes");
+        ImGuiListClipper clipper;
+        clipper.Begin(int(choices.size()));
+        if (input.move && !choices.empty()) clipper.IncludeItemByIndex(query.highlighted);
+        while (clipper.Step()) for (int index = clipper.DisplayStart; index < clipper.DisplayEnd; ++index) {
+            const auto& row = choices[index];
+            ImGui::PushID(row.id);
+            const auto position = ImGui::GetCursorScreenPos();
+            const bool clicked = ImGui::Selectable("##choice", index == query.highlighted,
+                ImGuiSelectableFlags_SelectOnClick, ImVec2(0, ImGui::GetTextLineHeight()));
+            ImGui::GetWindowDrawList()->AddText(position, ImGui::GetColorU32(ImGuiCol_Text), row.caption.c_str());
+            record(key + ":choice:" + std::to_string(row.id));
+            record(key + ":option:" + row.original);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", row.caption.c_str());
+            if (index == query.highlighted && input.move) ImGui::SetScrollHereY();
+            ImGui::PopID();
+            if (clicked) {
+                queueDxFontScheme(id, path, row.id);
+                query = {};
+            }
+        }
+    }
+    ImGui::End();
+    if (query.input == inputId && !inputActive && mouseOnResults && !ImGui::IsMouseDown(ImGuiMouseButton_Left))
+        query.refocus = true;
+}
+
+void Inspector::drawDxNamedColorInput(int id, const std::string& path, const ordered_json& value) {
+    const bool chinese = language_ == InspectorLanguage::Chinese;
+    const char* chooseLabel = chinese ? "选择" : "Select";
+    const auto current = pr::strOr(value, "");
+    const bool unset = value.is_null() || value == "";
+    const auto* color = labelSchemeCatalog_ ? labelSchemeCatalog_->findColor(current) : nullptr;
+    const auto name = unset ? std::string{} : color ? color->name : scalarText(value);
+    const auto key = fieldId(id, path);
+    propertyLabels[key + ":value"] = name;
+
+    const ImVec4 swatch = color ? ImVec4(color->rgb[0] / 255.0f, color->rgb[1] / 255.0f, color->rgb[2] / 255.0f, 1.0f)
+                                : ImVec4(0, 0, 0, 0);
+    ImGui::BeginDisabled(!openDxNamedColorPicker);
+    const bool openCurrent = ImGui::ColorButton("##current-color", swatch,
+        ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop);
+    record(key + ":current");
+    ImGui::EndDisabled();
+
+    ImGui::SameLine();
+    const auto& style = ImGui::GetStyle();
+    const float buttonSpace = ImGui::CalcTextSize(chooseLabel).x + 2 * style.FramePadding.x + style.ItemSpacing.x;
+    const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x - buttonSpace);
+    auto buffer = name;
+    buffer.resize(buffer.size() + 1);
+    const bool imeBlocked = guardDxSchemeInputIme(ImGui::GetID("##color-scheme"));
+    ImGui::SetNextItemWidth(width);
+    ImGui::PushItemFlag(ImGuiItemFlags_LiveEditOnInputText, false);
+    pushEditableTextColor(false);
+    const bool changed = ImGui::InputTextWithHint("##color-scheme", chinese ? "未设置" : "Not set",
+        buffer.data(), buffer.size(), ImGuiInputTextFlags_CallbackResize, resizeBuffer, &buffer);
+    ImGui::PopStyleColor();
+    ImGui::PopItemFlag();
+    record(key);
+    if (!ImGui::IsItemActive() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        if (!unset && !color) ImGui::SetTooltip("%s%s", name.c_str(), chinese ? "（颜色不可用）" : " (Unavailable)");
+        else if (ImGui::CalcTextSize(name.c_str()).x + 2 * style.FramePadding.x > width)
+            ImGui::SetTooltip("%s", name.c_str());
+    }
+
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!openDxNamedColorPicker);
+    const bool choose = ImGui::Button(chooseLabel);
+    record(key + ":choose");
+    ImGui::EndDisabled();
+    if (openCurrent || choose) {
+        openDxNamedColorPicker(id, path, current);
+    } else if (changed && !imeBlocked) {
+        const auto typed = trimSearchTerm(buffer.c_str());
+        const auto* selected = labelSchemeCatalog_ ? labelSchemeCatalog_->findColor(typed) : nullptr;
+        if (!typed.empty() && !selected) {
+            error = chinese ? "未找到颜色方案：" + typed : "Unknown color scheme: " + typed;
+            return;
+        }
+        queue(id, path, selected ? selected->name : "");
+        error.clear();
+    }
+}
+
+void Inspector::drawDxLabelScheme(int id, int depth, Property field) {
+    const auto& objects = document_->doc.arr;
+    if (dxbutton::component(objects, nodeOfComponent(objects, id), "cc.Label") < 0) return;
+    refreshDxLabelSchemes();
+    const auto& object = objects[id];
+    if (field.name == "fontSchemeId") field.enums = labelFontChoices_;
+    if (!labelSchemeError_.empty()) field.tooltip += "\n" + labelSchemeError_;
+    drawValue(id, "/" + token(storageKey(object, field)), field, propertyValue(object, field), depth);
+}
+
+void Inspector::drawDxTargetLabel(int id, int depth, const Property& p, bool toggle) {
+    if (!dxButtonGroup(id, p)) return;
+    const auto& owner = document_->doc.arr[id];
+    const int target = refId(propertyValue(owner, p));
+    if (!document_->validObject(target)) return;
+    const auto file = dxResources_ / "Scheme/Elem/Font.ini";
+    if (file != schemeFile_ || ImGui::GetTime() >= nextSchemeCheck_) {
+        std::error_code ec;
+        const auto revision = fs::last_write_time(file, ec);
+        if (file != schemeFile_ || revision != schemeRevision_ || !schemeChoices_.is_object()) {
+            schemeError_.clear();
+            schemeChoices_ = dxbutton::fontChoices(file, schemeError_);
+            schemeFile_ = file; schemeRevision_ = revision;
+        }
+        nextSchemeCheck_ = ImGui::GetTime() + 1;
+    }
+    if (!schemeError_.empty()) { ImGui::TableNextRow(); ImGui::TableSetColumnIndex(1); ImGui::TextWrapped("%s", schemeError_.c_str()); }
+    const auto drawScheme = [&](const char* key, const char* name) {
+        auto scheme = document_->describeProperty(id, key);
+        scheme.label = name;
+        scheme.enums = schemeChoices_;
+        drawValue(id, "/" + token(storageKey(owner, scheme)), scheme, propertyValue(owner, scheme), depth + 1);
+    };
+    if (toggle) for (const auto& state : dxtoggle::fonts) drawScheme(state.key, state.name);
+    else for (const auto& state : dxbutton::states) drawScheme(state.scheme, state.name);
+}
+
+void Inspector::drawDxHoverAnimation(int id, int depth, const std::vector<Property>& fields) {
+    const auto& component = document_->doc.arr[id];
+    const auto& atlas = pr::member(component, dxbutton::hoverAnimationAtlas);
+    const auto uuid = pr::strOr(pr::member(atlas, "__uuid__"), "");
+    const auto index = displayIndex_.lock();
+    if (hoverAnimationAtlas_ != uuid || hoverAnimationIndex_.lock() != index) {
+        hoverAnimationIndex_ = index;
+        hoverAnimationAtlas_ = uuid;
+        hoverAnimationGroups_ = index ? index->atlasAnimationGroups(uuid) : std::vector<pr::AtlasAnimationGroup>{};
+    }
+
+    for (auto field : fields) {
+        if (!dxbutton::hoverAnimationField(field.name) || field.name == dxbutton::hoverAnimationEnabled) continue;
+        const auto value = propertyValue(component, field);
+        if (field.name == dxbutton::hoverAnimationGroup) {
+            field.enums = {{"未配置", ""}};
+            for (const auto& group : hoverAnimationGroups_) {
+                if (!group.duplicateIndices)
+                    field.enums[group.name + " (" + std::to_string(group.frames.size()) + " 帧)"] = group.name;
+            }
+            if (value.is_string() && value != "" &&
+                std::none_of(field.enums.begin(), field.enums.end(), [&](const auto& choice) { return choice == value; })) {
+                field.enums["无效动画组：" + value.get<std::string>()] = value;
+            }
+            if (!uuid.empty() && field.enums.size() == 1) field.tooltip = "图集中没有可用的动画组";
+        }
+        drawValue(id, "/" + field.key, field, value, depth + 1);
+    }
+}
+
+void Inspector::drawDxTogglePreview(int id) {
+    if (!dxTogglePreviewOption || !setDxTogglePreviewOption) return;
+    struct Choice { const char* key; const char* chinese; const char* english; };
+    static constexpr Choice modes[] = {
+        {"automatic", "当前配置", "Current Settings"},
+        {"unchecked-normal", "未选中 · 常态", "Unchecked · Normal"},
+        {"unchecked-hover", "未选中 · 悬停", "Unchecked · Hover"},
+        {"unchecked-pressed", "未选中 · 按下", "Unchecked · Pressed"},
+        {"unchecked-disabled", "未选中 · 禁用", "Unchecked · Disabled"},
+        {"checked-normal", "选中 · 常态", "Checked · Normal"},
+        {"checked-hover", "选中 · 悬停", "Checked · Hover"},
+        {"checked-pressed", "选中 · 按下", "Checked · Pressed"},
+        {"checked-disabled", "选中 · 禁用", "Checked · Disabled"},
+    };
+    const bool chinese = language_ == InspectorLanguage::Chinese;
+    const auto caption = [&](const Choice& choice) { return chinese ? choice.chinese : choice.english; };
+    const int selected = std::clamp(dxTogglePreviewOption(id) + 1, 0, int(std::size(modes)) - 1);
+    const auto key = std::to_string(id) + ":toggle-preview-state";
+    ImGui::PushID(key.c_str());
+    ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+    ImGui::TextWrapped("%s", chinese ? "状态预览" : "State Preview");
+    itemTooltip("只切换画布中的显示状态", scale_);
+    ImGui::TableSetColumnIndex(1);
+    ImGui::SetNextItemWidth(-1);
+    fitPropertyComboOptions(ImGui::CalcTextSize(caption(modes[4])).x);
+    if (ImGui::BeginCombo("##value", caption(modes[selected]), ImGuiComboFlags_HeightLarge)) {
+        for (int i = 0; i < int(std::size(modes)); ++i) {
+            if (ImGui::Selectable(caption(modes[i]), i == selected) && i != selected)
+                setDxTogglePreviewOption(id, i - 1);
+            record(key + ":option:" + modes[i].key);
+        }
+        ImGui::EndCombo();
+    }
+    record(key); propertyLabels[key + ":value"] = caption(modes[selected]);
+    ImGui::PopID();
 }
 
 void Inspector::drawProperties(int id, int depth) {
     if (!document_->validObject(id)) return;
     const auto& o = document_->doc.arr[id];
     const auto type = objectType(o);
-    auto fields = properties(o, PropertyList::Inspector);
-    const bool bitmapFont = type == "cc.Label" && labelUsesBitmapFont(o, fields);
+    if (type == dxbutton::localizationType) {
+        if (isDx_) drawDxLocalizationBinding(id);
+        return;
+    }
+    const bool dxToggle = isDx_ && type == "cc.Toggle";
+    const bool dxButton = isDx_ && type == "cc.Button";
+    const bool toggleExtension = isDx_ && type == "cc.ButtonExt" &&
+        dxbutton::component(document_->doc.arr, nodeOfComponent(document_->doc.arr, id), "cc.Toggle") >= 0;
+    if (dxToggle) drawDxTogglePreview(id);
+    auto fields = properties(o, PropertyList::Inspector, isDx_);
+    const bool labelFontLocked = isDx_ && type == "cc.Label" && dxLabelFontLocked(id);
+    const bool bitmapFont = type == "cc.Label" && !labelFontLocked && labelUsesBitmapFont(o, fields);
     filterInspectorFields(fields, o, document_->doc.arr, type, bitmapFont);
     const bool isButton = isAssignable(type, "cc.Button");
     ordered_json transition;
@@ -2852,15 +4012,95 @@ void Inspector::drawProperties(int id, int depth) {
     }
     if (type == "cc.LabelExt") drawLabelExtWritingProperties(id, depth);
     bool layoutPaddingHeader = false;
+    const bool marginsOverrideSpacing = isDx_ && type == "cc.Layout" && cellMarginsOverrideSpacing(document_->doc.arr, id);
     for (auto& p : fields) {
         if (type == "cc.LabelExt" && isLabelExtWritingProperty(p.name)) continue;
-        if (!layoutPropertyVisible(o, p)) continue;
+        if (isDx_ && type == "cc.LabelExt" && (p.name == "fontSchemeId" || p.name == "fontSchemeColorName")) {
+            drawDxLabelScheme(id, depth, p);
+            if (p.name == "fontSchemeColorName") drawDxLabelOverflowOptions(id, depth);
+            continue;
+        }
+        if (toggleExtension && dxtoggle::ownsField(p.name)) continue;
+        if (dxButton || dxToggle) {
+            if (p.name == "labelTransTarget") {
+                const int owner = dxToggle ? dxtoggle::labelOwner(document_->doc.arr, id) : id;
+                drawDxTargetLabel(owner, depth, document_->describeProperty(owner, p.name), dxToggle);
+                continue;
+            }
+            if (dxToggle && p.name == dxtoggle::checkedImagesEnabled) {
+                if (transition == 2 && dxButtonGroup(id, p) && propertyValue(o, p) == true) {
+                    for (const auto& state : dxtoggle::images) {
+                        const auto property = document_->describeProperty(id, state.key);
+                        drawValue(id, "/" + token(storageKey(o, property)), property, propertyValue(o, property), depth + 1);
+                    }
+                }
+                continue;
+            }
+            if (p.name == (dxToggle ? dxtoggle::effectsEnabled : "buttonSFXEnabled")) {
+                const int owner = dxToggle ? dxtoggle::effectOwner(document_->doc.arr, id) : id;
+                const auto& object = document_->doc.arr[owner];
+                const auto enabled = document_->describeProperty(owner, p.name);
+                if (dxButtonGroup(owner, enabled) && propertyValue(object, enabled) == true) {
+                    const auto drawSlot = [&](const char* key) {
+                        const auto slot = document_->describeProperty(owner, key);
+                        drawValue(owner, "/" + token(storageKey(object, slot)), slot, propertyValue(object, slot), depth + 1);
+                    };
+                    if (dxToggle) for (const auto& state : dxtoggle::effects) drawSlot(state.key);
+                    else for (const auto& state : dxbutton::states) drawSlot(state.effect);
+                }
+                continue;
+            }
+            if (dxButton && p.name == "buttonHitPolygonEnabled") { drawPolygonField(id,p); continue; }
+            if (p.name == "buttonTipsEnabled") {
+                if (dxButtonGroup(id,p) && propertyValue(o,p) == true) {
+                    drawDxStringBinding(id);
+                    for (const auto& child : fields) {
+                        if (child.name.rfind("buttonTips",0) != 0 || child.name == p.name ||
+                            child.name == "buttonTipsTable" || child.name == "buttonTipsKey") continue;
+                        if (child.name == "buttonTipsText" && !o.value("buttonTipsTable","").empty() && !o.value("buttonTipsKey","").empty()) continue;
+                        if ((child.name=="buttonTipsAlignment" || child.name.rfind("buttonTipsOffset",0)==0) &&
+                            o.value("buttonTipsPosition",1)!=0) continue;
+                        drawValue(id,"/"+child.key,child,propertyValue(o,child),depth+1);
+                    }
+                }
+                continue;
+            }
+            if (dxToggle ? dxtoggle::ownsField(p.name) : dxbutton::ownsField(p.name)) continue;
+        }
+        if (isDx_ && dxbutton::hasHoverAnimation(type) && dxbutton::hoverAnimationField(p.name)) {
+            if (p.name == dxbutton::hoverAnimationEnabled && dxButtonGroup(id, p) && propertyValue(o, p) == true)
+                drawDxHoverAnimation(id, depth, fields);
+            continue;
+        }
+        if (!layoutPropertyVisible(o, p, isDx_)) continue;
         if (type == "cc.Node") {
             if (p.name == "skewX") { drawSkew(id, depth); continue; }
             if (p.name == "skewY" || p.name == "is3DNode") continue;
         }
         if (type == "cc.Node" && p.name == "groupIndex" && groups_.is_object()) p.enums = groups_;
         const auto key = storageKey(o, p);
+        if (isDx_ && type == "cc.EditBox" && p.name == "placeholder") {
+            const auto row = fieldId(id, "/placeholder");
+            const int target = document_->editBoxPlaceholderLabel(id);
+            const auto legacy = o.find("_N$placeholder");
+            // Legacy placeholder style fields make Creator create a label during upgrade.
+            if (legacy != o.end() && legacy->is_string() &&
+                (target >= 0 || o.contains("_N$placeholderFontColor") || o.contains("_N$placeholderFontSize"))) {
+                drawValue(id, "/_N$placeholder", p, *legacy, depth, -1, "", row);
+                continue;
+            }
+            if (target >= 0) {
+                const auto& label = document_->doc.arr[target];
+                const auto text = propertyFor(label, "string");
+                const auto value = propertyValue(label, text);
+                drawValue(target, "/" + token(storageKey(label, text)), p, value.is_string() ? value : ordered_json(""),
+                          depth, -1, "", row);
+            } else {
+                p.readOnly = true;
+                drawValue(id, "/placeholder", p, "", depth);
+            }
+            continue;
+        }
         if (isButton) {
             if (p.name == "enableAutoGrayEffect" && !showAutoGrayEffect) continue;
             if ((p.name == "normalMaterial" || p.name == "grayMaterial") && !showGrayMaterials) continue;
@@ -2870,6 +4110,19 @@ void Inspector::drawProperties(int id, int depth) {
             if (p.name == "duration" && transition != 1 && transition != 3) continue;
         }
         if (p.readOnly && propertyValue(o, p).is_null()) continue;
+        if (isDx_ && type == "cc.Layout" && pr::dxlayout::layoutType(o) != pr::dxlayout::wrap &&
+            (p.name == "spacingX" || p.name == "spacingY")) {
+            const auto mode = p.name == "spacingX" ? pr::dxlayout::spacingModeX : pr::dxlayout::spacingModeY;
+            if (!marginsOverrideSpacing && layoutPropertyInt(o, mode, pr::dxlayout::fixed, true) == pr::dxlayout::spaceAround) {
+                p.readOnly = true;
+                propertyLabels[fieldId(id, "/" + token(key)) + ":locked"] = "true";
+            }
+        }
+        if (marginsOverrideSpacing && pr::dxlayout::isSpacingModeField(key)) {
+            p.readOnly = true;
+            p.tooltip = "子节点设置了外边距，当前按固定间距排列。外边距全部归零或禁用后可继续选择平均分布。";
+            propertyLabels[fieldId(id, "/" + token(key)) + ":locked"] = "true";
+        }
         if (type == "cc.Layout" && p.name.rfind("padding", 0) == 0 &&
             (p.name == "paddingLeft" || p.name == "paddingRight" ||
              p.name == "paddingTop" || p.name == "paddingBottom")) {
@@ -2897,10 +4150,35 @@ void Inspector::drawProperties(int id, int depth) {
             ImGui::TablePopBackgroundChannel();
             ImGui::Dummy(ImVec2(0, 8 * scale_ + thickness));
         }
+        if (labelFontLocked && isLabelManualFontProperty(p.name)) {
+            p.readOnly = true;
+            p.tooltip = "当前字体方案控制此属性。清除方案后可继续编辑原设置。";
+            propertyLabels[fieldId(id, "/" + token(key)) + ":locked"] = "true";
+        }
         auto displayed = propertyValue(o, p);
-        if (type == "cc.Label" && p.name == "overflow") displayed = labelOverflowForWritingMode(o, displayed);
+        if (isDx_ && type == "cc.RichText" && p.name == "maxWidth")
+            drawDxRichTextSizeMode(id, "/" + token(key), pr::numOr(displayed, 0));
+        if (type == "cc.Label" && p.name == "overflow") {
+            displayed = labelOverflowForWritingMode(o, displayed);
+            if (isDx_ && labelAutoEllipsisEnabled(o)) {
+                p.readOnly = true;
+                p.tooltip = "自动省略号开启时，Overflow 固定为 CLAMP";
+                propertyLabels[fieldId(id, "/" + token(key)) + ":locked"] = "true";
+            }
+        }
         if (type == "cc.ParticleSystem" && p.name == "custom") displayed = particleCustomEnabled(displayed);
         drawValue(id, "/" + token(key), p, displayed, depth);
+        if (dxToggle && p.name == "target") {
+            const int target = refId(displayed);
+            const auto size = effectiveContentSize && target >= 0 ? effectiveContentSize(target) : ordered_json{};
+            ImGui::TableNextRow(); ImGui::TableSetColumnIndex(1);
+            ImGui::BeginDisabled(!size.is_object());
+            if (ImGui::Button("匹配目标尺寸"))
+                queue(nodeOfComponent(document_->doc.arr, id), "/_contentSize", size);
+            record(fieldId(id, "/target") + ":resize");
+            ImGui::EndDisabled();
+            itemTooltip("将目标节点当前的内容宽高应用到勾选框。", scale_);
+        }
     }
 }
 void Inspector::referencePicker() {
@@ -2921,7 +4199,7 @@ void Inspector::pickerLabels() {
     if (catalog_ && catalog_->ready) {
         const auto currentUuid = picker_.value.is_object() ? picker_.value.value("__uuid__", "") : "";
         const auto pendingUuid = picker_.pending.is_object() ? picker_.pending.value("__uuid__", "") : "";
-        for (const auto& c : catalog_->choices) {
+        for (const auto& c : catalog_->items()) {
             if (c.uuid == currentUuid) {
                 picker_.currentLabel = displayPath(c.name);
                 std::snprintf(picker_.currentText, sizeof(picker_.currentText), "%s", picker_.currentLabel.c_str());
@@ -3093,19 +4371,38 @@ void Inspector::pickerDetails() {
     copyButton("##reference-copy", "复制路径和 UUID", picker_.logText.c_str());
     record("reference-copy");
 }
-void Inspector::pickerFooter(bool confirm, bool cancel) {
-    ImGui::Separator();
-    if (ImGui::Button("清除引用")) { selectPending(nullptr, "None"); setReferenceLog("None"); }
-    record("reference-clear");
-    ImGui::SameLine();
+namespace {
+enum class ReferenceAction { None = -1, Clear, Confirm, Cancel };
+
+template <class Record, class Clear>
+ReferenceAction referenceActions(bool dx, Record recordButton, Clear clearReference,
+                                 ui::DialogEnterPolicy enter = ui::DialogEnterPolicy::RespectInput) {
     const ui::DialogButton buttons[] = {
+        {"清除引用", "reference-clear"},
         {"确定", "reference-confirm", ui::kPrimaryButton},
         {"取消", "reference-close"},
     };
-    const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons,
-        {0, picker_.nineSliceInputConsumed ? ui::DialogEnterPolicy::Disabled : ui::DialogEnterPolicy::RespectInput, 1});
-    confirm = confirm || clicked == 0;
-    cancel = cancel || clicked == 1;
+    const int first = dx ? 0 : 1;
+    if (!dx) {
+        if (ImGui::Button(buttons[0].label)) clearReference();
+        recordButton(buttons[0].key);
+        ImGui::SameLine();
+    }
+    const int clicked = ui::dialogButtons(recordButton, buttons + first, 3 - first, {1 - first, enter, 2 - first});
+    if (clicked < 0) return ReferenceAction::None;
+    const auto action = static_cast<ReferenceAction>(clicked + first);
+    if (action == ReferenceAction::Clear) clearReference();
+    return action;
+}
+} // namespace
+
+void Inspector::pickerFooter(bool confirm, bool cancel) {
+    ImGui::Separator();
+    const auto action = referenceActions(isDx_, [&](const char* key) { record(key); },
+        [&] { selectPending(nullptr, "None"); setReferenceLog("None"); },
+        picker_.nineSliceInputConsumed ? ui::DialogEnterPolicy::Disabled : ui::DialogEnterPolicy::RespectInput);
+    confirm = confirm || action == ReferenceAction::Confirm;
+    cancel = cancel || action == ReferenceAction::Cancel;
     if (cancel || confirm) { closePicker(confirm && !cancel); ImGui::CloseCurrentPopup(); }
 }
 void Inspector::fontPicker() {
@@ -3148,7 +4445,7 @@ void Inspector::fontPicker() {
         }
         if (catalog_->ready) {
             const auto query = lower(displayPath(picker_.search));
-            for (const auto& c : catalog_->choices) {
+            for (const auto& c : catalog_->items()) {
                 if (!fontType(c.type) || !assetMatches(picker_.property.type, c.type)) continue;
                 if (picker_.fontFilter == 1 && c.type != "cc.TTFFont") continue;
                 if (picker_.fontFilter == 2 && c.type != "cc.BitmapFont") continue;
@@ -3352,27 +4649,21 @@ void Inspector::legacyReferencePicker() {
         (picker_.value.is_object() && picker_.value.contains("__uuid__"));
     if (asset) ensureCatalog();
 
-    // 节点/组件引用使用层级树浏览。所有节点都保留在树中，只有符合属性类型及
-    // Widget Target 祖先限制的对象可选择；禁用节点仍可展开，避免把层级关系隐藏掉。
+    // 所有节点都保留在层级树中。禁用节点仍可展开，保留层级关系。
     if (!asset) {
         const bool searchActive = pickerSearch("搜索节点名称、路径或类型");
         const auto query = lower(displayPath(picker_.search));
         const auto expected = picker_.property.type == "Object" ? "" : picker_.property.type;
-        const bool widgetTarget = objectType(document_->doc.arr[picker_.id]) == "cc.Widget" &&
-            picker_.property.name == "target";
-        std::set<int> allowedTargets;
-        if (widgetTarget) {
-            for (int n = parentNodeId(document_->doc.arr, nodeOfComponent(document_->doc.arr, picker_.id));
-                 document_->validObject(n) && isNode(document_->doc.arr[n]);
-                 n = parentNodeId(document_->doc.arr, n)) allowedTargets.insert(n);
-        }
         auto canSelectNode = [&](int id) {
+            std::string reason;
             return (expected.empty() || expected == "cc.Node") &&
-                (!widgetTarget || allowedTargets.count(id) != 0);
+                !nodeReferenceCandidates(picker_.id, picker_.property, id, reason).empty();
         };
         auto canSelectComponent = [&](int id) {
             if (!document_->validObject(id) || !isComponent(document_->doc.arr[id])) return false;
             const auto type = objectType(document_->doc.arr[id]);
+            if (isDx_ && !dxScrollbarReferenceError(document_->doc.arr, picker_.id, picker_.property.name, id).empty())
+                return false;
             if (expected.empty() || expected == "cc.Component") return true;
             return isAssignable(type, expected);
         };
@@ -3582,16 +4873,10 @@ void Inspector::legacyReferencePicker() {
             ImGui::EndTable();
         }
         ImGui::Separator();
-        if (ImGui::Button("清除引用")) { selectPending(nullptr, "None"); setReferenceLog("None"); }
-        record("reference-clear");
-        ImGui::SameLine();
-        const ui::DialogButton buttons[] = {
-            {"确定", "reference-confirm", ui::kPrimaryButton},
-            {"取消", "reference-close"},
-        };
-        const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons, {0, ui::DialogEnterPolicy::RespectInput, 1});
-        confirm = confirm || clicked == 0;
-        cancel = cancel || clicked == 1;
+        const auto action = referenceActions(isDx_, [&](const char* key) { record(key); },
+            [&] { selectPending(nullptr, "None"); setReferenceLog("None"); });
+        confirm = confirm || action == ReferenceAction::Confirm;
+        cancel = cancel || action == ReferenceAction::Cancel;
         // 搜索框里按回车只刷新结果；只有搜索框没在编辑时，回车才落到「确定」上。
         if (searchActive && ui::consumeModalInputEnter()) {
             picker_.scrollTop = true; picker_.scrollSelection = false;
@@ -3635,8 +4920,10 @@ void Inspector::legacyReferencePicker() {
                 std::lock_guard<std::mutex> lock(catalog_->mutex);
                 if (!catalog_->error.empty()) ImGui::TextWrapped("%s", catalog_->error.c_str());
                 int matched = 0;
-                for (const auto& c : catalog_->choices) {
+                for (const auto& c : catalog_->items()) {
                     if (!assetMatches(picker_.property.type, c.type)) continue;
+                    if (picker_.property.name == dxbutton::hoverAnimationAtlas &&
+                        lower(u8path(c.path).extension().u8string()) != ".plist") continue;
                     if (!query.empty() && lower(displayPath(c.name + " " + c.path + " " + c.uuid)).find(query) == std::string::npos) continue;
                     ++matched; ImGui::PushID(c.uuid.c_str());
                     const bool selected = picker_.pending.is_object() && picker_.pending.value("__uuid__", "") == c.uuid;
@@ -3685,20 +4972,14 @@ void Inspector::legacyReferencePicker() {
         ImVec2(ImGui::GetContentRegionAvail().x, logHeight),
         ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap);
     record("reference-log");
-    if (ImGui::Button("清除引用")) { selectPending(nullptr, "None"); setReferenceLog("None"); }
-    record("reference-clear");
-    ImGui::SameLine();
-    const ui::DialogButton buttons[] = {
-        {"确定", "reference-confirm", ui::kPrimaryButton},
-        {"取消", "reference-close"},
-    };
-    const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons, {0, ui::DialogEnterPolicy::RespectInput, 1});
+    const auto action = referenceActions(isDx_, [&](const char* key) { record(key); },
+        [&] { selectPending(nullptr, "None"); setReferenceLog("None"); });
     // 搜索框里按回车只刷新结果，不选中也不关闭弹窗。
     if (searchActive && ui::consumeModalInputEnter()) {
         picker_.scrollTop = true; picker_.scrollSelection = false;
     }
-    if (clicked == 1) { closePicker(false); ImGui::CloseCurrentPopup(); }
-    else if (clicked == 0) { closePicker(true); ImGui::CloseCurrentPopup(); }
+    if (action == ReferenceAction::Cancel) { closePicker(false); ImGui::CloseCurrentPopup(); }
+    else if (action == ReferenceAction::Confirm) { closePicker(true); ImGui::CloseCurrentPopup(); }
     ImGui::EndPopup();
 }
 void Inspector::drawAtlasTree(const AtlasTreeNode& node) {
@@ -3786,7 +5067,7 @@ void Inspector::spritePicker() {
         std::string currentAtlas;
         // 图集身份用已规范化的相对来源路径（= 树的节点 ID），跨盘符/分隔符都稳定。
         std::set<std::string> atlasSources, atlasDirs;
-        for (const auto& c : catalog_->choices) {
+        for (const auto& c : catalog_->items()) {
             if (c.type != "cc.SpriteFrame") continue;
             ++totalFrames;
             if (c.uuid == currentUuid) currentAtlas = c.source;
@@ -3795,7 +5076,7 @@ void Inspector::spritePicker() {
             for (size_t pos = c.source.find('\\'); pos != std::string::npos; pos = c.source.find('\\', pos + 1))
                 atlasDirs.insert(c.source.substr(0, pos));
         }
-        for (const auto& c : catalog_->choices) if (c.uuid == currentUuid) {
+        for (const auto& c : catalog_->items()) if (c.uuid == currentUuid) {
             picker_.currentLabel = displayPath(c.name);
             std::snprintf(picker_.currentText, sizeof(picker_.currentText), "%s", picker_.currentLabel.c_str());
             break;
@@ -3814,7 +5095,7 @@ void Inspector::spritePicker() {
         if (!picker_.atlasFilter.empty() && !atlasSources.count(picker_.atlasFilter) &&
             !atlasDirs.count(picker_.atlasFilter)) picker_.atlasFilter.clear();
         const auto query = lower(displayPath(picker_.search));
-        for (const auto& c : catalog_->choices) {
+        for (const auto& c : catalog_->items()) {
             if (c.type != "cc.SpriteFrame") continue;
             if (!query.empty() && c.searchText.find(query) == std::string::npos) continue;
             if (query.empty() && !atlasFilterMatches(picker_.atlasFilter, c.source)) { ++hiddenByAtlas; continue; }
@@ -3914,7 +5195,8 @@ void Inspector::spritePicker() {
                         ImGui::PopItemFlag();
                         record("asset-choice:" + c.uuid);
                         if (ImGui::BeginPopupContextItem("##asset-context")) {
-                            if (ImGui::MenuItem("打开切图所在目录")) revealInExplorer(sourceSpriteFile(catalogProject_, c));
+                            const auto target = sourceSpriteFile(catalogProject_, c);
+                            if (ImGui::MenuItem("打开切图所在目录", nullptr, false, !target.empty())) revealInExplorer(target);
                             record("asset-open-dir:" + c.uuid);
                             ImGui::EndPopup();
                         }
@@ -3954,7 +5236,7 @@ void Inspector::spritePicker() {
                             picker_.grid ? imageEnd.y + padding : pos.y + padding);
                         const float textWidth = cellWidth - (textPos.x - pos.x) - padding;
                         const std::string frameName = u8path(c.name).filename().u8string();
-                        const auto sourceSprite = sourceSpriteRelativePath(c);
+                        const auto sourceSprite = sourceSpriteRelativePath(catalogProject_, c);
                         const std::string sliceName = sourceSprite.empty() ? frameName : sourceSprite.filename().u8string();
                         propertyLabels["asset-slice-name:" + c.uuid] = sliceName;
                         propertyLabels["asset-frame-name:" + c.uuid] = frameName;
@@ -4099,7 +5381,7 @@ void Inspector::drawAddComponent(int nodeId) {
     if (ImGui::BeginChild("##component-list", ImVec2(0, height))) {
         std::string category;
         bool expanded = false, any = false;
-        for (const auto& choice : componentCatalog()) {
+        for (const auto& choice : componentCatalog(isDx_)) {
             // 仅精简添加菜单，其他入口继续使用完整组件目录。
             if (choice.category == "碰撞组件" || choice.category == "其他组件" ||
                 choice.category == "物理组件" || choice.category == "物理组件/Collider" ||
@@ -4144,13 +5426,22 @@ void Inspector::drawPasteComponents(int nodeId) {
     if (pasteDocument_ != document_ || pasteNode_ != nodeId || pasteNodeToken_ != document_->objectToken(nodeId)) {
         ImGui::CloseCurrentPopup(); ImGui::EndPopup(); return;
     }
+    const auto titlePosition = ImGui::GetCursorScreenPos();
+    const float headerWidth = ImGui::GetContentRegionAvail().x;
+    const float closeSpace = isDx_ ? ImGui::GetFontSize() + ImGui::GetStyle().ItemSpacing.x : 0.0f;
+    if (isDx_) ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("已复制组件");
-    ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x -
+    ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - closeSpace -
         ImGui::CalcTextSize("清空").x - ImGui::GetStyle().FramePadding.x * 2);
     ImGui::BeginDisabled(componentClipboard_->entries().empty());
     const bool clear = ImGui::Button("清空"); record("component-clipboard-clear");
     ImGui::EndDisabled();
     if (clear) { componentClipboard_->clear(); pasteSelection_.clear(); }
+    if (isDx_) {
+        const bool close = closePopupHeader(titlePosition, headerWidth);
+        record("component-paste-close-x");
+        if (close) { ImGui::CloseCurrentPopup(); ImGui::EndPopup(); return; }
+    }
     ImGui::Separator();
     std::vector<ComponentSnapshot> selected;
     if (pastePreviewRevision_ != document_->revision || pasteClipboardRevision_ != componentClipboard_->revision() ||
@@ -4249,7 +5540,9 @@ void Inspector::drawRemoveComponent(int nodeId) {
     const auto viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowSize(ImVec2(std::min(420 * scale_, viewport->WorkSize.x - 24 * scale_), 0), ImGuiCond_Appearing);
     ui::centerNextModal("删除组件确认");
-    if (!ImGui::BeginPopupModal("删除组件确认", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
+    bool open = true;
+    if (!ImGui::BeginPopupModal("删除组件确认", isDx_ ? &open : nullptr,
+                               ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
     ui::updateModalCenterState("删除组件确认");
     const auto removal = document_->inspectRemoveComponent(nodeId, removalComponent_);
     if (removalDocument_ != document_ || removalNode_ != nodeId || removalToken_ != document_->objectToken(removalComponent_) || !removal.error.empty()) {
@@ -4279,10 +5572,17 @@ void Inspector::drawRemoveComponent(int nodeId) {
     if (cancel) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
+#include "inspector_multi.inl"
+
 void Inspector::draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale,
-                     ComponentClipboard& clipboard, const std::shared_ptr<const pr::AssetIndex>& displayIndex) {
+                     ComponentClipboard& clipboard, const std::shared_ptr<const pr::AssetIndex>& displayIndex,
+                     const std::vector<int>& selection) {
     displayIndex_ = displayIndex;
-    if (document_ != &document || drawnNode_ != nodeId) finishTextEdit();
+    if (document_ != &document || drawnNode_ != nodeId) {
+        finishTextEdit();
+        richTextWidthRequest_ = 0;
+        fontSchemeQuery_ = {};
+    }
     if (!referenceIdentity_.empty()) {
         referenceDrafts_.clear(); referenceIdentity_.clear(); referenceOpacityFocused_ = false; error.clear();
     }
@@ -4297,7 +5597,16 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
         pssPicker_.draw(scale,controlRects);
         ImGui::TextDisabled("未选择节点"); return;
     }
-    const auto project = pr::detectProjectPaths(prefabPath).projectRoot;
+    const auto detectedPaths = displayIndex ? pr::ProjectPaths{} : pr::detectProjectPaths(prefabPath);
+    const auto& paths = displayIndex ? displayIndex->paths() : detectedPaths;
+    isDx_ = paths.isHd;
+    dxResources_ = u8path(paths.productUiRoot);
+    if (selection.size() > 1) {
+        drawMulti(document, selection);
+        return;
+    }
+    multi_ = {};
+    const auto& project = paths.projectRoot;
     if (catalog_ && catalogProject_ != project) invalidateAssets();
     if (project != groupProject_) {
         groupProject_ = project; groups_ = ordered_json::object();
@@ -4336,7 +5645,9 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
         record(std::to_string(id) + ":section");
         const auto headerMin = ImGui::GetItemRectMin(), headerMax = ImGui::GetItemRectMax();
         if (id == newComponent_) { ImGui::SetScrollHereY(0.1f); newComponent_ = -1; }
-        const auto headerTip = component ? propertyFor(ordered_json{{"__type__", "cc.Component"}}, "@header").tooltip : "";
+        const auto headerTip = objectType(document.doc.arr[id]) == pr::dxlayout::cellMarginType
+            ? "挂在 Layout 的直接子节点上，为四边预留空间。禁用组件可暂时取消外边距。"
+            : component ? propertyFor(ordered_json{{"__type__", "cc.Component"}}, "@header").tooltip : "";
         itemTooltip(headerTip.empty() ? title : headerTip, scale_);
         if (component) {
             const auto pos = ImGui::GetCursorScreenPos();
@@ -4350,14 +5661,17 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
             }
             record(std::to_string(id) + ":component-delete");
             ImGui::SameLine();
-            const Property enabled = propertyFor(document.doc.arr[id], "_enabled");
+            const Property enabled = document.describeProperty(id, "_enabled");
             drawScalar(id, "/_enabled", enabled, document.doc.arr[id].value("_enabled", true), "##enabled");
             itemTooltip(enabled.tooltip, scale_);
             ImGui::SetCursorScreenPos(pos);
         }
-        if (open && objectType(document.doc.arr[id]) == "cc.SFX") drawSfx(id);
+        if (open && paths.isHd && objectType(document.doc.arr[id]) == dxcomponent::followAlpha) {
+            ImGui::TextWrapped("启用后，当前节点的透明度会在运行时跟随全局界面透明度变化。子节点沿用原有的透明度级联设置。");
+            itemTooltip("同步嵌套 Prefab 的跟随设置请在源 Prefab 中修改。", scale_);
+        } else if (open && objectType(document.doc.arr[id]) == "cc.SFX") drawSfx(id);
         else if (open && (objectType(document.doc.arr[id]) == "cc.Animation" ||
-                          objectType(document.doc.arr[id]) == "cc.SkeletonAnimation")) drawAnimation(id);
+                          (!paths.isHd && objectType(document.doc.arr[id]) == "cc.SkeletonAnimation"))) drawAnimation(id);
         else if (open && objectType(document.doc.arr[id]) == "cc.Widget") drawWidget(id);
         else if (open && ImGui::BeginTable("##fields", 2, ImGuiTableFlags_SizingStretchProp)) {
             const float propertyWidth = objectType(document.doc.arr[id]) == "cc.LuaBind" ? 0.5f : 0.43f;
@@ -4369,12 +5683,29 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
         ImGui::Spacing(); ImGui::PopID();
     };
     section(nodeId, "Node", false);
+    std::vector<int> components;
     const auto refs = document.doc.arr[nodeId].value("_components", ordered_json::array());
     if (refs.is_array()) for (const auto& ref : refs) {
         const int id = refId(ref);
-        if (!document.validObject(id)) continue;
+        if (document.validObject(id)) components.push_back(id);
+    }
+    const auto findComponent = [&](const char* type) {
+        return std::find_if(components.begin(), components.end(), [&](int id) {
+            return objectType(document.doc.arr[id]) == type;
+        });
+    };
+    const auto sprite = findComponent("cc.Sprite");
+    const auto spriteExt = findComponent("cc.SpriteExt");
+    if (sprite != components.end() && spriteExt != components.end()) {
+        if (spriteExt < sprite) std::rotate(spriteExt, spriteExt + 1, sprite + 1);
+        else std::rotate(sprite + 1, spriteExt, spriteExt + 1);
+    }
+    for (int id : components) {
         auto type = objectType(document.doc.arr[id]);
-        if (type.rfind("cc.", 0) == 0) type.erase(0, 3);
+        if (const auto title = dxcomponent::displayName(type)) {
+            if (!isDx_) continue;
+            type = title;
+        } else if (type.rfind("cc.", 0) == 0) type.erase(0, 3);
         section(id, type.empty() ? "Component" : type, true);
     }
     if (copyComponent >= 0 && commitAll(document)) {
@@ -4391,6 +5722,7 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
     drawRemoveComponent(nodeId);
     drawAddComponent(nodeId);
     referencePicker();
+    polygonEditor();
     drawReferenceDropChoice();
     pssPicker_.draw(scale_,controlRects);
     std::string pssChoice;

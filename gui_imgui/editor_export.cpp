@@ -81,6 +81,7 @@ bool savePreviewPng(Application& app, WorkspaceState& st, const std::string& pat
     } else if (st.preview.gpuFrame) {
         if (!st.preview.gpuPreview->readback(exportImage, err, true)) return false;
     } else exportImage=st.preview.lastImage;
+    if (!st.preview.gpuFrame && st.preview.hasBackgroundBlur) pr::toStraightAlpha(exportImage);
     return pr::writePngRgba(path, exportImage, err);
 }
 
@@ -311,12 +312,13 @@ void performNodeSaveDrop(Application& app, WorkspaceState& st) {
     saveNodePrefab(app, st, source.node, directory);
 }
 
-bool saveAndGenerateCcreator(Application& app, WorkspaceState& st) {
+static bool savePrefabAndMaybeGenerate(Application& app, WorkspaceState& st, bool generateForHd) {
     if (ccreatorExportBusy(app)) {
         reportSaveFailure(st, "保存并生成 ccreator 失败：已有生成任务正在进行");
         return false;
     }
     if (!saveEditedPrefab(app, st)) return false;
+    if (!generateForHd && !pr::hdProjectRoot(st.currentAbs).empty()) return true;
     auto& job = ccreatorExportState(app);
     job.ownerId = st.workspaceId; job.prefab = st.currentAbs; job.lastResult = ordered_json(); ++job.starts;
     const auto prefab = job.prefab, sourceHash = pr::sha256Hex(st.editDocument->sourceBytes);
@@ -324,5 +326,13 @@ bool saveAndGenerateCcreator(Application& app, WorkspaceState& st) {
     logLine(st, st.logging.status);
     job.pending = std::async(std::launch::async, [prefab, sourceHash] { return ccreator::generate(prefab, sourceHash); });
     return true;
+}
+
+bool saveWorkspacePrefab(Application& app, WorkspaceState& st) {
+    return savePrefabAndMaybeGenerate(app, st, false);
+}
+
+bool saveAndGenerateCcreator(Application& app, WorkspaceState& st) {
+    return savePrefabAndMaybeGenerate(app, st, true);
 }
 }

@@ -11,8 +11,59 @@
 #include "editor_test_driver.h"
 #include "editor_update.h"
 #include "app_version.h"
+#include "editor_localization.h"
+#include "editor_resource_audit.h"
 
 namespace editor {
+
+static void drawDxScanFilter(Application& app, WorkspaceState& st, bool requested) {
+    constexpr char title[] = "DX 资源扫描过滤";
+    auto& panel = app.resourceScan;
+    if (requested) {
+        const auto context = documentContextPath(st);
+        panel.paths = pr::detectProjectPaths(context.empty() ? st.prefabRoot : context);
+        panel.status = pr::dxResourceScanStatus(panel.paths);
+        panel.message.clear();
+        ImGui::OpenPopup(title);
+    }
+    ImGui::SetNextWindowSize(ImVec2(550 * app.theme.scale, 0), ImGuiCond_Appearing);
+    if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
+    const bool titleClose = ui::modalCloseButton();
+    recordUiControl(st, "dx-scan-filter-title-close");
+    if (titleClose) {
+        ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+        return;
+    }
+    if (!panel.paths.projectRoot.empty()) ImGui::TextWrapped("%s", panel.paths.projectRoot.c_str());
+    ImGui::TextUnformatted(panel.status.active ? "本次启动已应用扫描过滤" : "本次启动使用完整扫描");
+    bool enabled = panel.status.configured;
+    ImGui::BeginDisabled(!panel.paths.isHd);
+    if (ImGui::Checkbox("使用 Cocos 资源忽略规则（下次启动生效）", &enabled)) {
+        if (pr::setDxResourceScanPreference(panel.paths, enabled, panel.message)) {
+            panel.status = pr::dxResourceScanStatus(panel.paths);
+            panel.message = "设置已保存";
+        }
+    }
+    recordUiControl(st, "dx-scan-filter-enabled");
+    ImGui::EndDisabled();
+    if (!panel.status.error.empty()) ImGui::TextWrapped("%s", panel.status.error.c_str());
+    if (!panel.message.empty()) ImGui::TextWrapped("%s", panel.message.c_str());
+    std::error_code error;
+    const ui::DialogButton buttons[] = {
+        {"打开规则文件", "dx-scan-filter-open-rules", nullptr, fs::is_regular_file(panel.status.ruleFile, error)},
+        {"关闭", "dx-scan-filter-close"},
+    };
+    const int clicked = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons,
+        {-1, ui::DialogEnterPolicy::Disabled, -1});
+    if (clicked == 0) {
+        const auto result = ShellExecuteW(app.platform.window, L"open", panel.status.ruleFile.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        if (reinterpret_cast<INT_PTR>(result) <= 32) panel.message = "无法打开规则文件：" + panel.status.ruleFile.u8string();
+    }
+    if (clicked == 1) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
 static void drawUpdateHistoryPopup(Application& app, WorkspaceState& st, bool requested) {
     const char* title = "更新历史###update-history-dialog";
     auto& updater = app.updater;
@@ -95,6 +146,8 @@ static void drawAboutPopup(Application& app, WorkspaceState& st, bool requested)
     ImGui::SameLine();
     const bool historyRequested = ImGui::Button("更新历史###about-history");
     recordUiControl(st, "about-history");
+    ImGui::Text("窗口进程 ID：%lu", static_cast<unsigned long>(GetCurrentProcessId()));
+    recordUiControl(st, "about-window-pid");
     ImGui::Spacing();
     ImGui::Separator();
     recordUiControl(st, "about-separator");
@@ -136,19 +189,45 @@ static void drawAboutPopup(Application& app, WorkspaceState& st, bool requested)
     ImGui::EndPopup();
 }
 
+static void drawDirectoryOpenError(Application& app, WorkspaceState& st) {
+    auto& error = app.session.directoryOpenError;
+    if (error.empty()) return;
+    if (!ImGui::IsPopupOpen("无法打开目录")) ImGui::OpenPopup("无法打开目录");
+    ImGui::SetNextWindowSize(ImVec2(500.0f * app.theme.scale, 0.0f), ImGuiCond_Appearing);
+    ui::centerNextModal("无法打开目录");
+    if (!ImGui::BeginPopupModal("无法打开目录", nullptr,
+                               ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
+    ui::updateModalCenterState("无法打开目录");
+    const bool titleClose = st.hdProject && ui::modalCloseButton();
+    if (st.hdProject) recordUiControl(st, "directory-open-error-title-close");
+    ImGui::TextWrapped("%s", error.c_str());
+    ImGui::Separator();
+    const ui::DialogButton buttons[] = {{"确定", "directory-open-error-ok", ui::kPrimaryButton}};
+    const int clicked = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons,
+        {0, ui::DialogEnterPolicy::RespectInput, 0});
+    if (titleClose || clicked == 0) {
+        error.clear();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
 void drawMainMenu(Application& app, WorkspaceState& st) {
-    bool openDirectoryRequested = false;
+    bool pickDirectoryRequested = false;
+    std::string recentDirectory;
     bool openAboutRequested = false;
+    bool scanFilterRequested = false;
     if (ImGui::BeginMenuBar()) {
         const bool fileMenuOpen = ImGui::BeginMenu("文件");
         recordUiControl(st, "menu-file");
         if (fileMenuOpen) {
-            openDirectoryRequested = ImGui::MenuItem("打开目录");
-            recordUiControl(st, "menu-open-directory");
+            pickDirectoryRequested = drawOpenDirectoryMenu(app, st, recentDirectory);
             ImGui::Separator();
             if (ImGui::MenuItem("新建预制文件", "Ctrl+N")) requestWorkspace(app, "new-prefab", st.workspaceId);
             recordUiControl(st, "menu-new-prefab");
-            if (ImGui::MenuItem("保存", "Ctrl+S", false, st.editDocument->hasDocument() && !aiDocumentBusy(app, st) && !ccreatorExportBusy(app))) st.editing.saveRequested = true;
+            if (ImGui::MenuItem("保存", "Ctrl+S", false, st.editDocument->hasDocument() &&
+                !aiDocumentBusy(app, st) && !ccreatorExportBusy(app)))
+                st.editing.saveRequested = true;
             recordUiControl(st, "menu-save-prefab");
             ImGui::Separator();
             drawRecentModifiedMenu(app, st);
@@ -167,7 +246,7 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
         const bool viewMenuOpen = ImGui::BeginMenu("查看");
         recordUiControl(st, "menu-view");
         if (viewMenuOpen) {
-            if (ImGui::MenuItem("移动变换工具", "W", st.canvas.moveToolEnabled)) toggleMoveTool(app, st);
+            if (ImGui::MenuItem("移动变换工具", "W", st.canvas.moveToolEnabled, st.loading.previewPath.empty())) toggleMoveTool(app, st);
             recordUiControl(st, "menu-move-tool");
             if (ImGui::MenuItem("标尺", nullptr, &st.canvas.showRuler)) saveGuiState(app, st);
             recordUiControl(st, "menu-show-ruler");
@@ -204,16 +283,24 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
             if (ImGui::MenuItem("Update", nullptr, false, canRequestDirectorySvn(app))) requestSvnUpdate(app, st);
             recordUiControl(st, "menu-svn-update");
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                ImGui::SetTooltip("与 CocosCreator 的 Update 功能一致，更新以下目录：\n"
+                ImGui::SetTooltip("%s", st.hdProject ? "更新 DX 工程 project_hd、共用 engine 和 JX3Native/ui" :
+                                  "与 CocosCreator 的 Update 功能一致，更新以下目录：\n"
                                   "/tools/CocosCreator/project\n"
                                   "/tools/CocosCreator/engine\n"
                                   "/client/mui\n"
                                   "/client/ui/Scheme\n"
                                   "/client/ui/Script/common");
+            if (st.hdProject) {
+                if (ImGui::MenuItem("Update All", nullptr, false, canRequestDirectorySvn(app))) requestSvnUpdate(app, st, true);
+                recordUiControl(st, "menu-svn-update-all");
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("更新整个 DX 客户端工作目录 JX3Client");
+            }
             if (ImGui::MenuItem("Commit", nullptr, false, canRequestDirectorySvn(app))) requestSvnCommit(app, st);
             recordUiControl(st, "menu-svn-commit");
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                const char* tip = "与 CocosCreator 的 Commit 功能一致，提交以下目录及文件：\n"
+                const char* tip = st.hdProject ?
+                    "提交 DX 工程 assets、已存在的 UIAtlas / UIAtlas2、packages、Tools、引擎 cocos2d、editor、modules.json 和 JX3Native/ui" :
+                    "与 CocosCreator 的 Commit 功能一致，提交以下目录及文件：\n"
                                   "/tools/CocosCreator/project/assets\n"
                                   "/tools/CocosCreator/project/UIAtlas\n"
                                   "/tools/CocosCreator/project/UIAtlas2\n"
@@ -242,11 +329,32 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("保存并生成预制，收集关联文件后打开 SVN 提交窗口。");
             ImGui::EndMenu();
         }
+        {
+            const bool toolsOpen = ImGui::BeginMenu("工具");
+            recordUiControl(st, "menu-tools");
+            if (toolsOpen) {
+                if (ImGui::MenuItem("按 Lua 或组件反查预制")) requestPrefabUsage(app, st);
+                recordUiControl(st, "menu-prefab-usage");
+            }
+            if (toolsOpen && st.hdProject) {
+                if (ImGui::MenuItem("多语言字符串表")) requestDxLocalization(st);
+                recordUiControl(st, "dx-string-tables");
+                if (ImGui::MenuItem("UI 资源审计")) requestDxResourceAudit(app, st);
+                recordUiControl(st, "dx-ui-resource-audit");
+                scanFilterRequested = ImGui::MenuItem("资源扫描过滤");
+                recordUiControl(st, "dx-resource-scan-filter");
+                if (ImGui::MenuItem("字体方案")) requestDxFontCatalog(app, st, false);
+                recordUiControl(st, "dx-font-schemes");
+                if (ImGui::MenuItem("公共颜色库")) requestDxFontCatalog(app, st, true);
+                recordUiControl(st, "dx-font-colors");
+            }
+            if (toolsOpen) ImGui::EndMenu();
+        }
         atlas::menu([&](const char* name) { recordUiControl(st, name); }, atlasProjectRoot(st));
         const bool runMenuOpen = ImGui::BeginMenu("运行");
         recordUiControl(st, "menu-run");
         if (runMenuOpen) {
-            if (ImGui::MenuItem("运行游戏", "F5")) runGame(st);
+            if (ImGui::MenuItem("运行游戏", "F5", false, !st.hdProject)) runGame(st);
             recordUiControl(st, "menu-run-game");
             ImGui::EndMenu();
         }
@@ -261,7 +369,10 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
         ImGui::EndMenuBar();
     }
     drawAboutPopup(app, st, openAboutRequested);
-    if (openDirectoryRequested) openDirPicked(app, st);
+    drawDxScanFilter(app, st, scanFilterRequested);
+    if (pickDirectoryRequested) openDirPicked(app, st);
+    else if (!recentDirectory.empty()) openRecentDirectory(app, st, recentDirectory);
+    drawDirectoryOpenError(app, st);
 }
 
 }

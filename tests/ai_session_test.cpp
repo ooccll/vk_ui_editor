@@ -391,7 +391,11 @@ int main(int argc,char** argv) {
                 if(std::string(argv[i])=="--tools") toolsDisabled=std::string(argv[i+1]).empty();
             }
             require((bypass || plan) && !toolsDisabled && !hasArg("--strict-mcp-config") && !hasArg("--allowedTools"),"kscc native tools restricted");
-            for(int i=1;i+1<argc;++i) if(std::string(argv[i])=="--append-system-prompt") require(std::string(argv[i+1]).find("ToggleObject")!=std::string::npos,"kscc built-in rules missing");
+            require(hasArg("--append-system-prompt"), "kscc system prompt missing");
+            for(int i=1;i+1<argc;++i) if(std::string(argv[i])=="--append-system-prompt") {
+                const std::string rules = argv[i+1];
+                require(rules.find("ToggleObject")!=std::string::npos && rules.find("prefab_locate_ui_query")!=std::string::npos,"kscc built-in rules missing");
+            }
             return fixture(Provider::Kscc,resumed,plan);
         }
         if(hasArg("app-server")) {
@@ -421,6 +425,7 @@ int main(int argc,char** argv) {
             std::cout<<"PASS 125 second approval watchdog pause and cancellation"<<std::endl;return 0;
         }
         if(argc>1 && std::string(argv[1])!="--mode-tests") return 2;
+        require(std::string(kPrefabAiRules).find("prefab_locate_ui_query")!=std::string::npos,"UI query workflow missing in embedded rules");
         int checks=0;
         for(auto provider:{Provider::Kscc,Provider::Codex,Provider::Grok}) {
             std::cout<<"CHECK persistent mode "<<providerName(provider)<<std::endl;
@@ -573,6 +578,30 @@ int main(int argc,char** argv) {
             c.cwd=std::filesystem::u8path(self).parent_path().u8string();
             require(session.start(c,"edit",error),error);e=collect(session);require(successful(e)&&response(e)=="HELLO","session leaked across cwd");c.cwd=cwd;
             require(session.start(c,"continue",error),error);e=collect(session);require(successful(e)&&response(e)=="RESUMED","original cwd did not resume");checks+=2;
+            {
+                auto blank = c;
+                blank.documentId.clear();
+                blank.conversationId = "blank-chat";
+                require(!session.start(blank, "", error), "empty prompt accepted");
+                blank.pipeName.clear();
+                require(!session.start(blank, "edit", error), "missing bridge accepted");
+                blank.pipeName = c.pipeName;
+                require(session.start(blank, "edit", error), error);
+                e = collect(session);
+                require(successful(e) && response(e) == "HELLO", "blank tab failed to start a fresh chat");
+                blank.documentId = "new-prefab";
+                require(session.disconnect(), "cannot disconnect blank chat");
+                collect(session);
+                require(session.start(blank, "continue", error), error);
+                e = collect(session);
+                require(successful(e) && response(e) == "RESUMED", "new prefab lost blank chat");
+                blank.documentId.clear();
+                blank.conversationId = "other-blank-chat";
+                require(session.start(blank, "edit", error), error);
+                e = collect(session);
+                require(successful(e) && response(e) == "HELLO", "conversation leaked across blank tabs");
+                checks += 5;
+            }
             if(provider==Provider::Codex) {
                 for(bool stop:{false,true}) {
                     c.turnId=stop?"question-cancel":"question-answer";

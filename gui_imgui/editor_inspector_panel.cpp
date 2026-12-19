@@ -1,5 +1,6 @@
 #include "editor_context.h"
 #include "editor_workspace.h"
+#include "editor_selection.h"
 #include "editor_preview.h"
 #include "editor_playback.h"
 #include "editor_reference.h"
@@ -11,11 +12,64 @@
 #include "editor_test_driver.h"
 #include "editor_layout.h"
 #include "editor_ai_controller.h"
+#include "editor_platform.h"
+#include "dx_widget.h"
+#include "layout_world.h"
+#include <cmath>
 
 namespace editor {
 
 static void uploadInspectorPreview(Application& app, WorkspaceState& st, const pr::Image& image);
 static void syncInspectorPreview(Application& app, WorkspaceState& st);
+
+static std::string retargetDxWidget(WorkspaceState& st, inspector::EditDocument& document, int id,
+                                   const std::string& path, const ordered_json& value) {
+    const auto* tree = st.preview.previewTree.get();
+    if (document.identity() != st.editDocument->identity() || !tree || st.preview.renderedRevision != st.editDocument->revision ||
+        value.is_null() || document.value(id, path) == value) return document.set(id, path, value);
+    const auto source = tree->byIdx.find(nodeOfComponent(document.doc.arr, id));
+    const auto target = tree->byIdx.find(refId(value));
+    if (source == tree->byIdx.end() || target == tree->byIdx.end()) return document.set(id, path, value);
+    const auto& node = *source->second;
+    for (const auto* ancestor = node.parent; ancestor; ancestor = ancestor->parent)
+        if (ancestor == target->second) return document.set(id, path, value);
+
+    const auto apply = [&](inspector::EditDocument& staged) -> std::string {
+        if (auto error = staged.set(id, path, value); !error.empty()) return error;
+        auto& widget = staged.doc.arr[id];
+        if (widget.contains("_descendantBaseline")) {
+            widget["_descendantBaseline"] = {{"x", node.posX}, {"y", node.posY},
+                {"width", node.width}, {"height", node.height}};
+        }
+        pr::Bounds bounds;
+        if (!pr::dxWidgetProjectedTargetBounds(node, *target->second, widget, bounds)) return {};
+        const int flags = pr::widgetPositionAlignFlags(widget, true);
+        const auto margin = [&](int bit, const char* field, const char* unit, double pixels, double span) {
+            if (!(flags & bit)) return std::string{};
+            const auto& absolute = pr::member(widget, unit);
+            if (absolute.is_null() || pr::truthy(absolute)) return staged.set(id, std::string("/") + field, pixels);
+            return span > 0 ? staged.set(id, std::string("/") + field, pixels / span) : std::string{};
+        };
+        const double width = node.width * std::fabs(node.scaleX);
+        const double height = node.height * std::fabs(node.scaleY);
+        const double left = node.posX - width * (node.scaleX < 0 ? 1 - node.anchorX : node.anchorX);
+        const double bottom = node.posY - height * (node.scaleY < 0 ? 1 - node.anchorY : node.anchorY);
+        for (const auto& error : {
+            margin(8, "_left", "_isAbsLeft", left - bounds.left, bounds.width),
+            margin(32, "_right", "_isAbsRight", bounds.left + bounds.width - left - width, bounds.width),
+            margin(16, "_horizontalCenter", "_isAbsHorizontalCenter",
+                   (left + width / 2) - (bounds.left + bounds.width / 2), bounds.width),
+            margin(4, "_bottom", "_isAbsBottom", bottom - bounds.bottom, bounds.height),
+            margin(1, "_top", "_isAbsTop", bounds.bottom + bounds.height - bottom - height, bounds.height),
+            margin(2, "_verticalCenter", "_isAbsVerticalCenter",
+                   (bottom + height / 2) - (bounds.bottom + bounds.height / 2), bounds.height)}) {
+            if (!error.empty()) return error;
+        }
+        return {};
+    };
+    // A multi-selection already owns an isolated staging document.
+    return &document == st.editDocument.get() ? document.applyAtomic(apply) : apply(document);
+}
 
 void releaseInspectorPreview(WorkspaceState& st) {
     if (st.preview.inspectorPreviewSrv) { st.preview.inspectorPreviewSrv->Release(); st.preview.inspectorPreviewSrv = nullptr; }
@@ -87,7 +141,49 @@ static void syncInspectorPreview(Application& app, WorkspaceState& st) {
     }
 }
 
+// Capture the selected subtree in its laid-out world rectangle, then sample it in
+// Button-local coordinates so rotation, mirrored scale and skew agree with hit testing.
+static std::shared_ptr<void> captureButtonImage(Application& app, WorkspaceState& st, int id, ImVec2& size, std::string& error) {
+    auto& preview = st.preview;
+    if (!preview.previewTree || !preview.visualProbeIndex || !preview.visualProbeAtlas) { error="按钮预览尚未就绪"; return {}; }
+    const auto found = preview.previewTree->byIdx.find(id);
+    if (found == preview.previewTree->byIdx.end()) { error="找不到按钮节点"; return {}; }
+    auto& n = *found->second;
+    size = ImVec2(float(n.width),float(n.height));
+    if (!(n.width>0 && n.height>0 && n.absWidth>0 && n.absHeight>0)) { error="按钮的显示尺寸为零"; return {}; }
+    const double density=std::min(2.,1024./std::max(n.absWidth,n.absHeight));
+    pr::Viewport view{density, -n.absLeft*density, -n.absBottom*density,
+                      int(std::ceil(n.absWidth*density)), int(std::ceil(n.absHeight*density))};
+    auto options=preview.previewRenderOptions;
+    options.showBackground=false; options.dynamicOverlay=false; options.clip={};
+    pr::RenderStats stats; pr::Image world;
+    if (!pr::renderPreview(&n,*preview.visualProbeIndex,*preview.visualProbeAtlas,options,world,stats,error,&view)) return {};
+    const double scale=std::min(2.,1024./std::max(n.width,n.height));
+    pr::Image local(std::max(1,int(std::ceil(n.width*scale))),std::max(1,int(std::ceil(n.height*scale))));
+    for (int y=0;y<local.height;++y) for (int x=0;x<local.width;++x) {
+        const double lx=((x+0.5)/local.width-n.anchorX)*n.width, ly=(1-(y+0.5)/local.height-n.anchorY)*n.height;
+        const double wx=n.worldAnchorX + n.linA*lx + n.linC*ly, wy=n.worldAnchorY + n.linB*lx + n.linD*ly;
+        const int sx=int(std::floor(wx*density+view.offsetX)), sy=int(std::floor(view.imgH-wy*density-view.offsetY));
+        if (sx>=0 && sx<world.width && sy>=0 && sy<world.height) std::copy_n(world.at(sx,sy),4,local.at(x,y));
+    }
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width=local.width; desc.Height=local.height; desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.ArraySize=1; desc.MipLevels=1; desc.SampleDesc.Count=1; desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA data{}; data.pSysMem=local.pixels.data(); data.SysMemPitch=local.width*4;
+    ID3D11Texture2D* texture=nullptr; ID3D11ShaderResourceView* srv=nullptr;
+    if (SUCCEEDED(app.platform.device->CreateTexture2D(&desc,&data,&texture))) {
+        app.platform.device->CreateShaderResourceView(texture,nullptr,&srv); texture->Release();
+    }
+    if (!srv) { error="无法建立按钮底图"; return {}; }
+    return std::shared_ptr<void>(srv,[](void* v){static_cast<ID3D11ShaderResourceView*>(v)->Release();});
+}
+
 void drawInspectorContents(Application& app, WorkspaceState& st) {
+    if (st.hdProject && (!st.loading.previewPath.empty() ||
+        (st.editDocument->hasDocument() && !st.preview.visualProbeIndex))) {
+        ImGui::TextDisabled("预览就绪后显示节点属性");
+        return;
+    }
     syncInspectorPreview(app, st);
     if (st.panels.restoreInspectorScroll) {
         ImGui::SetNextWindowScroll(ImVec2(0, st.panels.inspectorScrollY));
@@ -132,9 +228,12 @@ void drawInspectorContents(Application& app, WorkspaceState& st) {
     }
     // SFX 预览面板状态注入：仅在选中带 cc.SFX 的节点时提供播放/时间控件
     inspector::SfxPanelState sfxState;
-    sfxState.clientRoot = st.playback.sfxRoot.empty() ? resolveSfxRoot(app, st) : normalizeSfxRoot(st.playback.sfxRoot);
+    const auto selectedNode = selectedPreviewNode(st);
+    if (selectedNode && selectedNode->getComponent("cc.SFX")) {
+        sfxState.clientRoot = st.playback.sfxRoot.empty() ? resolveSfxRoot(app, st) : normalizeSfxRoot(st.playback.sfxRoot);
+        if (app.session.sfxBackgroundStarted) sfxState.service = sessionSfxEngine(app, sfxState.clientRoot);
+    }
     sfxState.workspace = st.workspaceId;
-    if(app.session.sfxBackgroundStarted) sfxState.service = sessionSfxEngine(app, sfxState.clientRoot);
     sfxState.pickerOpened = [&st] {
         st.playback.sfxPlaying = false;
         // Closing the picker without changing the path must resume an interrupted prepare.
@@ -182,11 +281,45 @@ void drawInspectorContents(Application& app, WorkspaceState& st) {
     animationState.playClip = [&st](const std::string& ref) { playAnimationClip(st, ref); };
     animationState.stopClip = [&st](const std::string& ref) { stopAnimationClip(st, ref); };
     st.panels.inspectorUi.setAnimationState(animationState);
+    st.panels.inspectorUi.effectiveContentSize = [&st](int node) -> ordered_json {
+        const auto& preview = st.preview;
+        if (!preview.previewTree || preview.previewInvalidated || preview.renderedRevision != st.editDocument->revision)
+            return nullptr;
+        const auto found = preview.previewTree->byIdx.find(node);
+        if (found == preview.previewTree->byIdx.end()) return nullptr;
+        const auto& target = *found->second;
+        if (!std::isfinite(target.width) || !std::isfinite(target.height)) return nullptr;
+        return {{"__type__", "cc.Size"}, {"width", target.width}, {"height", target.height}};
+    };
+    st.panels.inspectorUi.captureButtonImage = [&app,&st](int id, ImVec2& size, std::string& error) {
+        return captureButtonImage(app,st,id,size,error);
+    };
+    st.panels.inspectorUi.pickButtonMask = [&app](const std::string& initial) {
+        return pickImageFile(app.platform.window,initial,true);
+    };
     st.panels.inspectorUi.assetApplied = [&app, &st] {
         invalidateResourcePreviews(app, st, true);
     };
     st.panels.inspectorUi.nodeDragValid = [&app, &st](const NodeDragPayload& source) {
         return !isTempReference(st, source.node) && !aiDocumentBusy(app, st) && !st.canvas.moveDrag && validNodeDrag(st, source);
+    };
+    st.panels.inspectorUi.retargetDxWidget = [&st](inspector::EditDocument& document, int id,
+                                                const std::string& path, const ordered_json& value) {
+        return retargetDxWidget(st, document, id, path, value);
+    };
+    st.panels.inspectorUi.dxTogglePreviewOption = [&st](int id) {
+        const auto& preview = st.preview;
+        return preview.togglePreviewDocument.lock() == st.editDocument && preview.togglePreviewComponent == id &&
+            preview.togglePreviewToken == st.editDocument->objectToken(id) ? preview.togglePreviewOption : -1;
+    };
+    st.panels.inspectorUi.setDxTogglePreviewOption = [&st](int id, int option) {
+        auto& preview = st.preview;
+        preview.togglePreviewDocument = st.editDocument;
+        preview.togglePreviewComponent = id;
+        preview.togglePreviewToken = st.editDocument->objectToken(id);
+        preview.togglePreviewOption = option;
+        preview.hoverFrames = {};
+        preview.previewInvalidated = true;
     };
     st.panels.inspectorUi.revealNodeReference = [&st](inspector::EditDocument& document, int node, uint64_t token) {
         if (&document != st.editDocument.get() || !token || document.objectToken(node) != token) return;
@@ -195,9 +328,19 @@ void drawInspectorContents(Application& app, WorkspaceState& st) {
         reveal.document = st.editDocument;
         reveal.node = node; reveal.token = token; reveal.requested = true;
     };
+    st.panels.inspectorUi.openDxStringPicker = [&st](int component) {
+        requestDxLocalization(st, component);
+    };
+    st.panels.inspectorUi.openDxFontSchemePicker = [&app, &st](int component, const std::string& path, int current) {
+        requestDxFontSchemePicker(app, st, component, path, current);
+    };
+    st.panels.inspectorUi.openDxNamedColorPicker = [&app, &st](int component, const std::string& path, const std::string& current) {
+        requestDxNamedColorPicker(app, st, component, path, current);
+    };
+    st.panels.inspectorUi.dxSchemeInputImeBlocked = [&app] { return aiImeEnterBlocked(app); };
     ImGui::BeginDisabled(bool(st.canvas.moveDrag) || aiDocumentBusy(app, st));
     st.panels.inspectorUi.draw(*st.editDocument, st.selection.selectedNodeId, documentContextPath(st), app.theme.scale,
-        app.session.componentClipboard, st.preview.visualProbeIndex);
+        app.session.componentClipboard, st.preview.visualProbeIndex, selectedNodeIds(st, st.selection.selectedNodeId));
     ImGui::EndDisabled();
     st.panels.inspectorScrollY = ImGui::GetScrollY();
     ImGui::EndChild();

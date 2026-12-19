@@ -1,9 +1,11 @@
 #pragma once
 #include "prefab_edit.h"
+#include "dx_button_polygon.h"
 #include "node_drag.h"
 #include "inspector_labels.h"
 #include "imgui.h"
 #include "raster_image.h"
+#include "asset_index.h"
 #include "font_preview.h"
 #include "pss_picker.h"
 #include <functional>
@@ -12,9 +14,10 @@
 #include <deque>
 #include <limits>
 #include <mutex>
+#include <string_view>
 #include <thread>
 
-namespace pr { class AssetIndex; }
+namespace pr { class AssetIndex; struct DxTextCatalog; }
 
 namespace inspector {
 
@@ -59,7 +62,7 @@ struct AnimationPanelState {
     std::function<void(const std::string&)> stopClip;
 };
 
-struct AssetChoice { std::string uuid, name, path, type, source, searchText; };
+using AssetChoice = pr::AssetChoiceInfo;
 // 左侧图集浏览器目录树：id 为规范化的资源相对路径（反斜杠），同时用作展开状态与筛选键。
 struct AtlasTreeNode {
     std::string id;      // 目录不含尾分隔符；叶子为完整来源相对路径
@@ -73,10 +76,22 @@ struct AssetCatalog {
     std::condition_variable loaded;
     std::atomic<bool> ready{false};
     std::atomic<bool> canceled{false};
+    std::shared_ptr<const pr::AssetIndex> dxIndex;
+    const std::vector<AssetChoice>& items() const { return dxIndex ? dxIndex->dxChoices() : choices; }
     std::vector<AssetChoice> choices;
     std::map<std::string, bool> bitmapFontByUuid;
     std::map<std::string, std::string> fontFamilies;
     std::string error;
+};
+
+class DxFontSchemeFilter {
+public:
+    explicit DxFontSchemeFilter(std::string_view query);
+    int score(int id, std::string_view name) const;
+
+private:
+    std::u32string query_;
+    std::vector<std::u32string> words_;
 };
 
 class Inspector {
@@ -102,21 +117,39 @@ public:
     std::function<void()> assetApplied;
     // 主窗口校验工作区、文档、对象身份与拖动批次。
     std::function<bool(const NodeDragPayload&)> nodeDragValid;
+    std::function<std::string(EditDocument&, int, const std::string&, const ordered_json&)> retargetDxWidget;
+    std::function<ordered_json(int)> effectiveContentSize;
+    std::function<int(int)> dxTogglePreviewOption;
+    std::function<void(int, int)> setDxTogglePreviewOption;
+    std::function<void(int)> openDxStringPicker;
+    std::function<void(int, const std::string&, int)> openDxFontSchemePicker;
+    std::function<void(int, const std::string&, const std::string&)> openDxNamedColorPicker;
+    std::function<bool()> dxSchemeInputImeBlocked;
     // 仅请求宿主定位，不改变 Inspector 当前节点或引用值。
     std::function<void(EditDocument&, int, uint64_t)> revealNodeReference;
     void restoreNodeReferenceFocus() { restoreReferenceFocus_ = !referenceFocusKey_.empty(); }
+    std::function<std::shared_ptr<void>(int,ImVec2&,std::string&)> captureButtonImage;
+    std::function<std::string(const std::string&)> pickButtonMask;
     PssPicker& pssPicker() { return pssPicker_; }
     void draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale,
-              ComponentClipboard& clipboard, const std::shared_ptr<const pr::AssetIndex>& displayIndex = {});
+              ComponentClipboard& clipboard, const std::shared_ptr<const pr::AssetIndex>& displayIndex = {},
+              const std::vector<int>& selection = {});
     // Temporary values use the same input/wheel controls without an EditDocument write.
     void drawReferenceProperties(const std::string& identity, const ordered_json& values, float scale,
         const std::function<std::string(const std::string&, double)>& apply);
     // Call before ImGui::NewFrame(), which processes default window scrolling.
     void prepareWheel(bool enabled);
     bool commitAll(EditDocument& document);
+    std::string validateDxFontScheme(EditDocument& document, int component, const std::string& path, int schemeId);
+    bool applyDxFontScheme(EditDocument& document, int component, const std::string& path, int schemeId);
+    bool applyDxNamedColor(EditDocument& document, int component, const std::string& path, const std::string& name);
+    void invalidateDxFontSchemeChoices() { nextSchemeCheck_ = 0; schemeChoices_.clear(); }
     void externalReloaded();
     bool flush(EditDocument& document);
     void reset();
+    void refreshDxAssets(const std::set<std::string>& files, const std::shared_ptr<const pr::AssetIndex>& previous,
+                         const std::shared_ptr<const pr::AssetIndex>& next);
+    void invalidateTextures(const std::set<std::string>& paths, const std::shared_ptr<const pr::AssetIndex>& index);
     void invalidateAssets(bool resumePicker = false);
     PreviewInfo previewInfo() const;
     bool takePreviewImage(uint64_t& serial, pr::Image& image);
@@ -141,6 +174,23 @@ public:
     std::map<std::string, std::string> propertyLabels;
 private:
     std::weak_ptr<const pr::AssetIndex> displayIndex_;
+    struct CommonField {
+        std::string section, label, path;
+        std::vector<int> owners;
+        ordered_json value, choices;
+        bool mixed = false, richSize = false;
+    };
+    struct MultiEdit {
+        EditDocument* document = nullptr;
+        uint64_t revision = 0;
+        std::vector<int> nodes;
+        std::vector<CommonField> fields;
+        int current = 0;
+        std::string input;
+        bool touched = false;
+        char filter[160] = {};
+    } multi_;
+    void drawMulti(EditDocument& document, const std::vector<int>& selection);
     struct ReferenceClick {
         ImGuiID item = 0;
         EditDocument* document = nullptr;
@@ -171,6 +221,7 @@ private:
         std::string buffer;
         ordered_json original;
         ordered_json storedOriginal;
+        std::optional<ordered_json> dxStringTable;
         bool conflicted = false;
         bool externalConflict = false;
         int id = -1;
@@ -191,7 +242,10 @@ private:
         std::string elementType;
         bool textFontPreset = false;
         bool luaArrayMember = false;
+        bool dxFontScheme = false;
     };
+    std::string validateStateFont(EditDocument&, const Action&);
+    std::string syncSpriteSize(EditDocument&, const Action&);
     struct Picker {
         bool requested = false;
         bool open = false;
@@ -261,6 +315,7 @@ private:
     std::shared_ptr<AssetCatalog> catalog_;
     std::thread catalogWorker_;
     std::thread fontNameWorker_;
+    std::weak_ptr<AssetCatalog> fontNameCatalog_;
     struct ThumbnailInfo {
         bool loading = true;
         std::string error;
@@ -270,6 +325,8 @@ private:
     struct Thumbnail : ThumbnailInfo { pr::Image image; uint64_t touched = 0; };
     std::thread imageWorker_;
     std::condition_variable imageWake_;
+    uint64_t imageEpoch_ = 0;
+    bool discardThumbnail_ = false;
     bool imageStopped_ = false;
     bool previewRequested_ = false;
     bool previewIsFont_ = false;
@@ -285,6 +342,57 @@ private:
     std::string catalogProject_;
     std::string prefabPath_;
     std::string groupProject_;
+    bool isDx_ = false;
+    fs::path dxResources_, schemeFile_;
+    fs::file_time_type schemeRevision_{};
+    ordered_json schemeChoices_;
+    std::string schemeError_;
+    double nextSchemeCheck_ = 0;
+    std::shared_ptr<const pr::DxTextCatalog> labelSchemeCatalog_;
+    ordered_json labelFontChoices_;
+    std::set<int> validLabelSchemes_;
+    std::string labelSchemeError_;
+    struct FontSchemeQuery {
+        ImGuiID input = 0;
+        int component = -1;
+        std::string text;
+        int highlighted = 0;
+        bool refocus = false;
+    } fontSchemeQuery_;
+    void refreshDxLabelSchemes();
+    bool dxLabelFontLocked(int labelId);
+    bool dxLabelManualFontLocked(int id, const std::string& path);
+    bool guardDxSchemeInputIme(ImGuiID inputId) const;
+    void drawDxLabelScheme(int id, int depth, Property field);
+    void drawDxFontSchemeInput(int id, const std::string& path, const Property& field, const ordered_json& value);
+    void drawDxNamedColorInput(int id, const std::string& path, const ordered_json& value);
+    void queueDxFontScheme(int id, const std::string& path, int schemeId);
+    bool dxButtonGroup(int id, const Property& property);
+    void drawDxHoverAnimation(int id, int depth, const std::vector<Property>& fields);
+    void drawDxTogglePreview(int id);
+    std::weak_ptr<const pr::AssetIndex> hoverAnimationIndex_;
+    std::string hoverAnimationAtlas_;
+    std::vector<pr::AtlasAnimationGroup> hoverAnimationGroups_;
+    std::vector<std::string> stringPickerTables_;
+    std::string pendingStringTable_, stringPickerError_;
+    char stringPickerSearch_[160]{};
+    struct PolygonEditor {
+        EditDocument* document = nullptr;
+        uint64_t token = 0;
+        int id = -1, drag = -1;
+        bool requested = false, edited = false;
+        polygon::Outline points;
+        std::string original, error, imageError;
+        std::shared_ptr<void> image;
+        ImVec2 size{};
+        char maskPath[4096]{};
+    } polygon_;
+    void drawPolygonField(int id, const Property& property);
+    void polygonEditor();
+    void drawDxLocalizationBinding(int id);
+    void drawDxStringBinding(int id);
+    void drawDxStringPreview(const std::string& control, const std::string& table, const std::string& key);
+    void drawDxTargetLabel(int id, int depth, const Property& property, bool toggle);
     ordered_json groups_;
     int drawnNode_ = -1;
     float scale_ = 1;
@@ -296,6 +404,7 @@ private:
     bool wheelInPicker_ = false;
     bool wheelSlider_ = false, referenceOpacityFocused_ = false;
     EditDocument* document_ = nullptr;
+    uint64_t richTextWidthRequest_ = 0;
     SfxPanelState sfx_;
     AnimationPanelState animation_;
     std::string copyTipText_;
@@ -325,9 +434,13 @@ private:
     void drawRemoveComponent(int nodeId);
     void drawProperties(int id, int depth = 0);
     void drawLabelExtWritingProperties(int id, int depth);
+    void drawDxLabelOverflowOptions(int id, int depth);
+    void drawDxRichTextSizeMode(int id, const std::string& widthPath, double width);
     bool labelUsesBitmapFont(const ordered_json& label, const std::vector<Property>& fields);
     void drawSkew(int id, int depth);
     void drawWidget(int id);
+    void drawWidgetTargetType(int id, const char* key);
+    void drawWidgetSizeFollow(int id);
     void drawSfx(int id);
     void drawAnimation(int id);
     void drawWidgetOffset(int id, const std::string& name, float width);
@@ -346,6 +459,7 @@ private:
                     const ordered_json& value, const char* label = "##value", const std::string& controlKey = "");
     void drawScalarInput(Draft& draft, const Property& property, const char* label, bool showError, bool liveText = false);
     bool commitDraft(Draft& draft);
+    std::string setDxLocalizationId(int id, const std::string& previousTable, const std::string& key);
     void adjustWithWheel(Draft& draft, const Property& property);
     double numericWheelTicks(bool inPicker = false, bool slider = false);
     void queue(int id, const std::string& path, const ordered_json& value, bool luaArrayMember = false);

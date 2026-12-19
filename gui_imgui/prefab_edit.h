@@ -3,6 +3,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <string_view>
 
 namespace inspector {
 
@@ -21,18 +22,22 @@ struct Property {
 
 std::string objectType(const ordered_json& object);
 enum class PropertyList { All, Inspector };
-std::vector<Property> properties(const ordered_json& object, PropertyList list = PropertyList::All);
+std::vector<Property> properties(const ordered_json& object, PropertyList list = PropertyList::All, bool dxProject = false);
 std::string storageKey(const ordered_json& object, const Property& property);
 ordered_json propertyValue(const ordered_json& object, const Property& property);
-Property propertyFor(const ordered_json& object, const std::string& key);
+Property propertyFor(const ordered_json& object, const std::string& key, bool dxProject = false);
+std::string widgetSizeTargetError(const ordered_json& objects, int widget, int target);
+std::string widgetPositionTargetError(const ordered_json& objects, int widget, int target, bool dxProject);
+std::string dxScrollbarReferenceError(const ordered_json& objects, int owner, std::string_view field, int target);
 ordered_json labelOverflowForWritingMode(const ordered_json& label, const ordered_json& overflow);
+bool labelAutoEllipsisEnabled(const ordered_json& label);
 bool isInternalField(const std::string& key);
 bool isValueObjectType(const std::string& type);
 bool isAssetType(const std::string& type);
 bool isAssignable(const std::string& actual, const std::string& expected);
 
 struct ComponentChoice { std::string type, name, category; ordered_json defaults; };
-const std::vector<ComponentChoice>& componentCatalog();
+const std::vector<ComponentChoice>& componentCatalog(bool dxProject = false);
 
 struct NodeSnapshot {
     std::string entryId, sourcePath, sourceNodePath, nodeName, copiedAt;
@@ -118,7 +123,9 @@ public:
     void createEmpty(const fs::path& prefabDirectory = {});
     bool hasDocument() const { return validObject(rootId(doc.arr)) && isNode(doc.arr[rootId(doc.arr)]); }
     bool isUntitled() const { return untitled_; }
-    void setUntitledPrefabDirectory(const fs::path& dir) { untitledPrefabDirectory_ = dir; }
+    const fs::path& projectContextPath() const { return isUntitled() ? untitledPrefabDirectory_ : doc.path; }
+    bool isDxProject() const;
+    void setUntitledPrefabDirectory(const fs::path& dir);
     const std::string& identity() const { return identity_; }
     std::string save();
     std::string saveAs(const fs::path& path, bool overwrite = false);
@@ -144,12 +151,16 @@ public:
         EditDocument& document_;
     };
     bool validObject(int id) const;
+    std::vector<Property> listProperties(int id, PropertyList list = PropertyList::All) const;
+    Property describeProperty(int id, const std::string& key) const;
+    int editBoxPlaceholderLabel(int id) const;
     ordered_json value(int id, const std::string& pointer) const;
     std::string set(int id, const std::string& pointer, const ordered_json& value);
     // 文本编辑会话：每次写入立即通知预览，相邻同组写入合为一步撤销。
     // session 初始为 0；失焦/提交后调用方置 0，下一次输入开启新组。
     std::string setTextDuringEdit(int id, const std::string& pointer, const std::string& value, uint64_t& session);
     std::string setProperty(int id, const Property& property, const ordered_json& value);
+    std::string setDxStringBinding(int id, const std::string& table, const std::string& key);
     // 移动工具按快照更新变换及 Widget 边距；全部校验通过后才修改，null 边距恢复缺省字段。
     std::string setPositionMove(int nodeId, const ordered_json& trs, int widgetId,
                                 const ordered_json& margins);
@@ -163,6 +174,7 @@ public:
     // 将节点及完整子树另存为一个独立的 Cocos Creator prefab；不改变当前文档。
     std::string saveNodeAsPrefab(int nodeId, const fs::path& path, bool overwrite = false) const;
     NodeCreateResult createNode(int parentId);
+    NodeCreateResult createDxDragArea(int parentId);
     NodePasteResult pasteNodes(int parentId, const std::vector<NodeSnapshot>& snapshots);
     std::string canDuplicateNode(int nodeId) const;
     NodePasteResult duplicateNode(int nodeId);
@@ -202,6 +214,8 @@ private:
     NodeMoveResult commitNodeBatch(ordered_json next, const std::set<int>& removed = {}, bool reparented = false);
     std::string identity_;
     fs::path untitledPrefabDirectory_;
+    mutable fs::path projectContextPath_;
+    mutable bool isDxProject_ = false;
     bool untitled_ = false;
     NodePasteResult pasteNodeSnapshotsAt(int parentId, const std::vector<NodeSnapshot>& snapshots, int afterNodeId);
     struct HistoryState {
@@ -225,6 +239,7 @@ private:
     int primaryCanvas_ = -1;
     void claimPrimaryCanvas(const std::vector<int>& candidates, bool fitNode);
     void refreshObjectTokens(bool reset = false, bool instantiate = false);
+    void completeSavedHoverTipAlignments();
     void updateDirty(bool hierarchyActivated = false);
     // 把「被修改对象 id」折算成拥有它的节点 id 记入 dirtyNodeIds；无法定位则置 dirtyAll。
     void markDirtyId(int id);

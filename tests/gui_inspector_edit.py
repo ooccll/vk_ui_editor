@@ -892,7 +892,77 @@ def run_panel_tests(args):
     print("All node panel scenarios passed; screenshots and reports:", OUT)
 
 
+def check_widget_scrollbar_layout(exe):
+    def diagram_size(controls):
+        left, top, right, bottom = controls["3:widget-diagram"]
+        return right - left, bottom - top
+
+    def content_width(controls):
+        left, _, right, _ = controls["3:widget-panel"]
+        return right - left
+
+    data = widget_fixture(9)
+    data[8]["_components"] = [ref(3)]
+    data[3]["_target"] = ref(6)
+    width = 1400
+    setup = [{"frame": 2, "op": "viewport-size", "width": width, "height": 1000}]
+    setup += click(6, "inspector-toggle") + [
+        {"frame": 10, "op": "inspector-panel", "width": 280},
+        {"frame": 10, "op": "inspect", "id": 8},
+    ]
+    name = "widget_scrollbar_baseline"
+    widths = setup + [
+        {"frame": 16, "op": "reference-checkpoint", "label": "normal"},
+        {"frame": 18, "op": "inspector-panel", "width": 314},
+        {"frame": 24, "op": "reference-checkpoint", "label": "wide"},
+        {"frame": 26, "op": "viewport-size", "width": 880, "height": 1000},
+        {"frame": 32, "op": "reference-checkpoint", "label": "narrow"},
+        {"frame": 34, "op": "viewport-size", "width": 880, "height": 760},
+        {"frame": 40, "op": "reference-checkpoint", "label": "narrow-overflow"},
+        {"frame": 42, "op": "viewport-size", "width": width, "height": 1000},
+        {"frame": 46, "op": "inspector-panel", "width": 280},
+        {"frame": 50, "op": "scroll", "y": 100},
+    ]
+    baseline, _, _ = run(exe, name, widths, inspect=None, data=data, frames=56)
+    assert baseline["inspectorDocked"] and baseline["selected"] == 8
+    assert baseline["inspectorScroll"] == 0
+    width_samples = {event["label"]: event["controls"] for event in baseline["events"]
+                     if event["op"] == "reference-checkpoint"}
+    narrow, normal, wide = (width_samples[label] for label in ("narrow", "normal", "wide"))
+    assert content_width(narrow) < content_width(normal) < content_width(wide)
+    assert diagram_size(normal) == diagram_size(wide), (diagram_size(normal), diagram_size(wide))
+    assert 0 < diagram_size(narrow)[0] < diagram_size(normal)[0]
+    narrow_overflow = width_samples["narrow-overflow"]
+    assert content_width(narrow_overflow) < content_width(narrow)
+    assert diagram_size(narrow_overflow) == diagram_size(narrow)
+
+    controls = baseline["controls"]
+    bottom = controls["component-add"][3]
+    viewport_bottom = controls["inspector-content"][3]
+    assert bottom < viewport_bottom
+    with Image.open(OUT / (name + ".png")) as shot:
+        fitting_height = round(shot.height - viewport_bottom + bottom)
+
+    # Leave a short overflow. The old layout shrank the Widget diagram by the
+    # scrollbar width on alternating frames, fitting it again and hiding the bar.
+    actions = setup + [
+        {"frame": 20, "op": "viewport-size", "width": width, "height": fitting_height - 6},
+        *[{"frame": frame, "op": "reference-checkpoint"} for frame in range(25, 31)],
+        {"frame": 32, "op": "scroll", "y": 100},
+    ]
+    result, before, after = run(exe, "widget_scrollbar_layout_stable", actions, inspect=None, data=data, frames=38)
+    samples = [event["controls"] for event in result["events"] if event["op"] == "reference-checkpoint"]
+    assert len(samples) == 6
+    for key in ("3:widget-diagram", "3:widget-panel", "component-add"):
+        assert all(sample[key] == samples[0][key] for sample in samples), (key, [sample[key] for sample in samples])
+    assert diagram_size(samples[0]) == diagram_size(controls)
+    assert content_width(samples[0]) < content_width(controls)
+    assert result["inspectorScroll"] > 0
+    assert before == after and not result["dirty"]
+
+
 def run_widget_tests(args):
+    check_widget_scrollbar_layout(args.exe)
     widget_scroll = [{"frame": 2, "op": "scroll", "y": 500}]
     idle, before, after = run(args.exe, "widget_idle", widget_scroll, inspect=8, data=widget_fixture())
     assert not idle["dirty"] and before == after

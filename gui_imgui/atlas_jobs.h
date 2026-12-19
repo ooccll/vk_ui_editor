@@ -5,6 +5,11 @@
 #include <memory>
 
 namespace atlas {
+inline constexpr const char* kHdAtlasUnsupported = "HD 工程暂不支持此图集操作";
+inline bool isHdAtlasDestination(const fs::path& path) {
+    return !path.empty() && !pr::hdProjectRoot(path.u8string()).empty();
+}
+
 struct Request {
     bool pack = true, recursive = false, overwrite = false, rightClick = false;
     std::vector<std::string> inputs;
@@ -73,6 +78,6 @@ MetaSyncBatch syncCreatorMetas(const std::vector<std::string>& atlasRoots, MetaS
 // Synchronize Creator META, publish JSON + META, then run the project's original
 // sprite-name indexer. index_status is succeeded/failed/skipped; counts are atlases only.
 // Partial atlas failures preserve old JSON and still regenerate the game index.
-ordered_json refreshAll(const std::string& projectRoot, const std::atomic<bool>& cancel, Progress progress);
+ordered_json refreshAll(const std::string& projectRoot, const std::atomic<bool>& cancel, Progress progress, bool indexOnly = false);
 ordered_json configuration(bool pack = true, const std::string& preferred = {}, const std::string& projectRoot = {});
 }

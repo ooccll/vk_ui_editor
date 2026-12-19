@@ -8,6 +8,7 @@ void aiHandleImeMessage(Application& app, UINT message, WPARAM key = 0);
 bool initD3D(Application& app, HWND hwnd);
 void cleanupRenderTarget(Application& app);
 std::string exeDir();
+std::wstring quoteWindowsArg(const std::wstring& arg);
 // 当前运行 exe 的最后修改时间，按本地时间格式化到分钟；读取失败返回空字符串。
 std::string exeModifiedTime();
 bool openDirNative(const std::string& dir);

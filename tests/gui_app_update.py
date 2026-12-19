@@ -154,11 +154,13 @@ def about_layout_tests():
             ('feedback','version','separator','footer','close'))
         check=c['about-check-update']
         history=c['about-history']
+        pid=c['about-window-pid']
         assert check[2] < history[0] and history[2] <= footer[2]
         assert abs(check[1]-history[1]) <= 1 and abs(check[3]-history[3]) <= 1
         assert feedback[3] <= version[1] and version[2] < check[0]
         assert abs((version[1]+version[3])-(check[1]+check[3])) <= 2
-        assert max(version[3],check[3]) <= separator[1] <= close[1]
+        assert max(version[3],check[3],history[3]) <= pid[1] < pid[3] <= separator[1] <= close[1]
+        assert abs(pid[0]-version[0]) <= 1 and pid[2] <= footer[2]
         assert abs(close[2]-footer[2]) <= 2 and close[3] <= footer[3]
         first_button=close
         if 'about-install-update' in c:

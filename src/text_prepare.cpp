@@ -1,8 +1,10 @@
 // text_prepare.cpp — 文本自有尺寸刷新（对应 renderer.prepare_text_layout / refresh_auto_label_sizes）
 #include "text_prepare.h"
 #include "bmfont.h"
+#include "dx_text_catalog.h"
 #include "font_resolve.h"
 #include "json_util.h"
+#include "layout_component.h"
 #include "layout_trace.h"
 #include "text_label.h"
 #include "text_rich.h"
@@ -26,17 +28,12 @@ bool endsWith(const std::string& s, const std::string& suffix) {
         && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
-// renderer._first_non_none(data, "_N$string", "_string", default="") or ""
-std::string stringOf(const ordered_json& data) {
-    const ordered_json& v = firstNonNull(data, "_N$string", "_string");
-    return v.is_null() ? std::string() : strOr(v, "");
-}
-
 // renderer.prepare_text_layout 的字体缺失提示：只看本节点自己的组件（树遍历由调用方递归提供）
 void reportMissingFonts(Node* node, const AssetIndex& index, TextRefresh& refresh) {
     Comp* comps[2] = {node->label(), node->richText()};
     for (Comp* comp : comps) {
-        if (comp == nullptr || textUsesSystemFont(comp->json())) continue;
+        if (comp == nullptr || textUsesSystemFont(comp->json())
+            || (comp->type == "cc.Label" && node->labelFontScheme)) continue;
         const ordered_json& ref = firstNonNull(comp->json(), "_N$file", "_font", "_N$font");
         const std::string uuid = ref.is_object() ? strOr(member(ref, "__uuid__"), "") : "";
         if (uuid.empty()) continue;
@@ -53,6 +50,58 @@ void reportMissingFonts(Node* node, const AssetIndex& index, TextRefresh& refres
     }
 }
 
+void refreshLabelEllipsis(Node& node, Comp& label, const AssetIndex& index, TextRefresh& refresh) {
+    if (node.labelEllipsis) {
+        node.labelEllipsis.reset();
+        node.labelLayout.reset();
+        node.hasLabelLayout = false;
+    }
+    if (node.width <= 0 || node.height <= 0) return;
+
+    const auto& data = label.json();
+    const bool autoEtc = firstNonNull(data, "_autoEtc", "_N$autoEtc", "autoEtc") == true;
+    const bool autoTip = firstNonNull(data, "_autoTip", "_N$autoTip", "autoTip") == true;
+    if ((!autoEtc && !autoTip) || verticalLabelEnabled(data) || effectiveLabelOverflow(data) != 1 ||
+        firstNonNull(data, "_enableWrapText", "_N$enableWrapText", "enableWrapText") != false) return;
+
+    auto text = node.effectiveText(label);
+    if (text.empty() || text.find_first_of("\r\n") != std::string::npos) return;
+    const auto fontPath = resolveLabelFontRefPath(node, data, index);
+    if (fontPath.empty()) return;
+    const auto extension = toLower(u8path(fontPath).extension().u8string());
+    static const auto ellipsis = codepointsToUtf8({0x2026});
+    constexpr char dots[] = "...";
+
+    std::optional<std::string> display;
+    if (extension == ".fnt") {
+        const auto font = loadBmFont(fontPath, refresh.atlas);
+        if (!font || font->chars.empty() || font->pages.empty()) return;
+        const auto marker = font->chars.find(0x2026);
+        const bool hasEllipsis = marker != font->chars.end() && marker->second.width > 0 && marker->second.height > 0 &&
+            font->pages.count(marker->second.page) != 0;
+        const double size = numOr(firstNonNull(data, "_fontSize", "_N$fontSize"), 26.0);
+        const double spacing = numOr(firstNonNull(data, "_spacingX", "_N$spacingX"), 0.0);
+        display = ellipsizeLabel(text, node.width, hasEllipsis ? ellipsis : dots,
+            [&](const std::string& line) { return bmFontLineAdvance(*font, line, size, spacing); });
+    } else if (extension == ".ttf" || node.labelFontScheme) {
+        const auto& displayedFont = node.previewFontFile.empty() ? fontPath : node.previewFontFile;
+        const auto* tables = loadFontTables(displayedFont);
+        if (!tables) return;
+        const double size = node.labelFontScheme ? node.labelFontScheme->fontSize
+            : std::max(1.0, numOr(firstNonNull(data, "_N$fontSize", "_fontSize"), 26.0));
+        display = ellipsizeLabel(text, node.width, fontCoversText(*tables, ellipsis) ? ellipsis : dots,
+                                 FontMeasure{tables, size});
+    }
+    if (!display) return;
+
+    auto result = std::make_shared<DxLabelEllipsis>();
+    result->displayText = std::move(*display);
+    if (autoTip) result->tip = std::move(text);
+    node.labelEllipsis = std::move(result);
+    node.labelLayout.reset();
+    node.hasLabelLayout = false;
+}
+
 // renderer._label_layout_for_node 的度量部分
 bool measureLabelSize(Node* node, const AssetIndex& index, TextRefresh& refresh, LabelLayout& out,
                       std::string* fontFileOut = nullptr) {
@@ -65,11 +114,12 @@ bool measureLabelSize(Node* node, const AssetIndex& index, TextRefresh& refresh,
     if (shadow != nullptr && !cacheMode.is_null() && static_cast<int>(numOr(cacheMode, 0.0)) == 2) {
         shadow = nullptr;
     }
-    // 命中缓存：组件数据对象、外描边/投影对象、盒子尺寸都不变 → 度量结果必然相同（成功路径无诊断）。
+    // 组件数据、方案和盒子尺寸共同决定本次布局期间的测量结果。
     const auto key = std::make_tuple(static_cast<const void*>(label->data),
                                      static_cast<const void*>(outline != nullptr ? outline->data : nullptr),
                                      static_cast<const void*>(shadow != nullptr ? shadow->data : nullptr),
-                                     node->width, node->height);
+                                     static_cast<const void*>(node->labelFontScheme.get()),
+                                     node->labelDisplayOverride(*label), node->width, node->height);
     auto cached = refresh.labelMeasureCache.find(key);
     if (cached != refresh.labelMeasureCache.end()) {
         out = cached->second.first;
@@ -77,7 +127,8 @@ bool measureLabelSize(Node* node, const AssetIndex& index, TextRefresh& refresh,
         return out.measured;
     }
     const std::string fontFile = node->previewFontFile.empty()
-        ? textComponentFontFile(label->json(), index, /*labelMode=*/true) : node->previewFontFile;
+        ? textComponentFontFile(label->json(), index, true, node->localizedTextFor(*label))
+        : node->previewFontFile;
     const FontHandle& handle = acquireFont(fontFile);
     if (handle.tables == nullptr) {
         Diagnostic d("warning", "font-unavailable", "text-measure",
@@ -92,7 +143,8 @@ bool measureLabelSize(Node* node, const AssetIndex& index, TextRefresh& refresh,
     if (fontFileOut != nullptr) *fontFileOut = handle.file;
     out = measureLabel(label->json(), outline != nullptr ? outline->json() : ordered_json(),
                        outline != nullptr, shadow != nullptr ? shadow->json() : ordered_json(),
-                       shadow != nullptr, node->width, node->height, handle.tables);
+                       shadow != nullptr, node->width, node->height, handle.tables,
+                       node->labelFontScheme.get(), node->labelDisplayOverride(*label));
     if (out.measured) {
         refresh.labelMeasureCache.emplace(key, std::make_pair(out, handle.file));
     }
@@ -105,8 +157,8 @@ bool measureRichTextLayout(Node* node, const AssetIndex& index, TextRefresh& ref
     Comp* rich = node->richText();
     if (rich == nullptr) return false;
     // 命中缓存：组件数据对象与节点颜色都不变 → 度量结果相同（成功路径无诊断）。
-    const auto key = std::make_tuple(static_cast<const void*>(rich->data), node->colorR,
-                                     node->colorG, node->colorB, node->colorA);
+    const auto key = std::make_tuple(static_cast<const void*>(rich->data), node->localizedTextFor(*rich),
+                                     node->colorR, node->colorG, node->colorB, node->colorA);
     auto cached = refresh.richMeasureCache.find(key);
     if (cached != refresh.richMeasureCache.end()) {
         out = cached->second;
@@ -114,7 +166,8 @@ bool measureRichTextLayout(Node* node, const AssetIndex& index, TextRefresh& ref
     }
     const ordered_json& data = rich->json();
     const std::string fontFile = node->previewFontFile.empty()
-        ? textComponentFontFile(data, index, /*labelMode=*/false) : node->previewFontFile;
+        ? textComponentFontFile(data, index, false, node->localizedTextFor(*rich))
+        : node->previewFontFile;
     const FontHandle& handle = acquireFont(fontFile);
     if (handle.tables == nullptr) {
         Diagnostic d("warning", "font-unavailable", "text-measure",
@@ -137,7 +190,7 @@ bool measureRichTextLayout(Node* node, const AssetIndex& index, TextRefresh& ref
     const int align = alignValue.is_null() ? 0 : static_cast<int>(numOr(alignValue, 0.0));
     const ordered_json& atlas = firstNonNull(data, "_N$imageAtlas", "_imageAtlas");
     const std::string atlasUuid = atlas.is_object() ? strOr(member(atlas, "__uuid__"), "") : "";
-    const std::string text = strOr(firstNonNull(data, "_N$string", "_string"), "");
+    const std::string text = node->effectiveText(*rich);
 
     RichStyle style;
     style.size = fontSize;
@@ -179,7 +232,7 @@ bool refreshBmFontSize(Node* node, const AssetIndex& index, TextRefresh& refresh
     const std::string fontPath = resolveFontRefPath(label->json(), index);
     if (!endsWith(toLower(fontPath), ".fnt")) return false;
 
-    const BmFont* font = loadBmFont(fontPath);
+    const auto font = loadBmFont(fontPath, refresh.atlas);
     if (font == nullptr) {
         Diagnostic d("warning", "font-unavailable", "text-measure",
                      "[Font] 无法读取位图字体，节点 " + node->name + " 的尺寸未计算");
@@ -207,7 +260,7 @@ bool refreshBmFontSize(Node* node, const AssetIndex& index, TextRefresh& refresh
     if (!autoWidth && !autoHeight) return false;
 
     BmFontLayout layout;
-    if (!measureBmFontText(*font, stringOf(data), options, layout)) return false;
+    if (!measureBmFontText(*font, node->effectiveText(*label), options, layout)) return false;
     bool changed = false;
     const auto refreshAxis = [&](const char* axis, double& current, double measured) {
         const double nextValue = std::max(0.0, measured);
@@ -233,6 +286,8 @@ int componentListIndex(const Node* node, const Comp* comp) {
 
 void prepareTextLayout(Node* root, const AssetIndex& index, TextRefresh& refresh) {
     for (Node* child : root->children) prepareTextLayout(child, index, refresh);
+    root->wrapLabelLayout.reset();
+    root->wrapLabelMetrics.reset();
     reportMissingFonts(root, index, refresh);
 
     Comp* rich = root->richText();
@@ -260,10 +315,30 @@ void prepareTextLayout(Node* root, const AssetIndex& index, TextRefresh& refresh
     Comp* label = root->label();
     if (label == nullptr) return;
 
-    const std::string text = stringOf(label->json());
-    const int overflow = effectiveLabelOverflow(label->json());
+    const auto& data = label->json();
+    const std::string text = root->displayedLabelText(*label);
+    const int overflow = effectiveLabelOverflow(data);
     if (text.empty() && (overflow == 1 || overflow == 2)) return;
-    if (endsWith(toLower(resolveFontRefPath(label->json(), index)), ".fnt")) {
+    const bool inlineLabel = index.paths().isHd && overflow == 0 && !verticalLabelEnabled(data)
+        && root->parent && usesDxWrapLayout(*root->parent);
+    const auto fontPath = resolveLabelFontRefPath(*root, data, index);
+    if (endsWith(toLower(fontPath), ".fnt")) {
+        if (inlineLabel) {
+            const auto font = loadBmFont(fontPath, refresh.atlas);
+            const double size = numOr(firstNonNull(data, "_fontSize", "_N$fontSize"), 26);
+            if (font && font->fontSize > 0 && size > 0 && !font->chars.empty() && !font->pages.empty()) {
+                const double spacing = numOr(firstNonNull(data, "_spacingX", "_N$spacingX"), 0);
+                const double declaredHeight = numOr(firstNonNull(data, "_N$lineHeight", "_lineHeight"), 0);
+                const double height = declaredHeight != 0 ? declaredHeight
+                    : font->lineHeight > 0 ? font->lineHeight * size / font->fontSize : size;
+                root->wrapLabelMetrics = std::make_shared<WrapLabelMetrics>(WrapLabelMetrics{
+                    height, [font, size, spacing](const std::string& line) {
+                        return bmFontInlineAdvance(*font, line, size, spacing);
+                    }});
+                root->labelLayout.reset();
+                root->hasLabelLayout = false;
+            }
+        }
         refreshBmFontSize(root, index, refresh);
         return;
     }
@@ -274,6 +349,10 @@ void prepareTextLayout(Node* root, const AssetIndex& index, TextRefresh& refresh
     root->hasLabelLayout = true;
     // 绘制路径（paintLabel）需要完整 layout 与实际字体文件，状态链只用 width/height
     root->labelFontFile = fontFile;
+    if (inlineLabel) {
+        const FontMeasure measure{acquireFont(fontFile).tables, layout.fontSize};
+        root->wrapLabelMetrics = std::make_shared<WrapLabelMetrics>(WrapLabelMetrics{layout.lineStep, measure});
+    }
     std::shared_ptr<LabelLayout> stored = std::make_shared<LabelLayout>(std::move(layout));
     traceLayoutWrite(root->idx, "width", "text-measure", "cc.Label", label->sourceIndex,
                      "_N$overflow", root->width, stored->width);
@@ -287,7 +366,35 @@ void prepareTextLayout(Node* root, const AssetIndex& index, TextRefresh& refresh
 bool labelLayoutForNode(Node* node, const AssetIndex& index, TextRefresh& refresh,
                         LabelLayout& layout, std::string& fontFile) {
     fontFile.clear();
-    return measureLabelSize(node, index, refresh, layout, &fontFile);
+    if (!measureLabelSize(node, index, refresh, layout, &fontFile)) return false;
+    if (node->wrapLabelLayout) applyWrapLabelLayout(layout, *node->wrapLabelLayout);
+    return true;
+}
+
+void refreshDxLabelEllipsis(Node* root, const AssetIndex& index, TextRefresh& refresh) {
+    if (!root || !index.paths().isHd) return;
+    for (auto* child : root->children) refreshDxLabelEllipsis(child, index, refresh);
+    auto* label = root->label();
+    if (!label) {
+        root->labelEllipsis.reset();
+        return;
+    }
+
+    // Label CLAMP never changes node dimensions. The renderer may recompute lazily,
+    // but build its final layout here so bounds and text facts share its padding.
+    const bool previouslyTruncated = static_cast<bool>(root->labelEllipsis);
+    refreshLabelEllipsis(*root, *label, index, refresh);
+    if ((!previouslyTruncated && !root->labelEllipsis)
+        || endsWith(toLower(resolveLabelFontRefPath(*root, label->json(), index)), ".fnt")) return;
+
+    TextRefresh measurement;
+    measurement.diagnostics = refresh.diagnostics;
+    LabelLayout layout;
+    std::string fontFile;
+    if (!measureLabelSize(root, index, measurement, layout, &fontFile)) return;
+    root->labelFontFile = std::move(fontFile);
+    root->hasLabelLayout = true;
+    root->labelLayout = std::make_shared<LabelLayout>(std::move(layout));
 }
 
 bool refreshAutoLabelSizes(Node* root, const AssetIndex& index, TextRefresh& refresh) {
@@ -296,12 +403,12 @@ bool refreshAutoLabelSizes(Node* root, const AssetIndex& index, TextRefresh& ref
         if (refreshAutoLabelSizes(child, index, refresh)) changed = true;
     }
     Comp* label = root->label();
-    if (label == nullptr) return changed;
+    if (label == nullptr || root->wrapLabelLayout) return changed;
     const int overflow = effectiveLabelOverflow(label->json());
     if (overflow != 0 && overflow != 3 && overflow != 5) {
         return changed;
     }
-    if (endsWith(toLower(resolveFontRefPath(label->json(), index)), ".fnt")) {
+    if (endsWith(toLower(resolveLabelFontRefPath(*root, label->json(), index)), ".fnt")) {
         return refreshBmFontSize(root, index, refresh) || changed;
     }
     LabelLayout layout;

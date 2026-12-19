@@ -18,10 +18,12 @@
 #include "editor_shortcuts.h"
 #include "editor_test_driver.h"
 #include "editor_layout.h"
+#include "editor_localization.h"
+#include "editor_resource_audit.h"
 
 namespace editor {
 
-static atlas::Texture uploadAtlasTexture(Application& app, const pr::Image& image) {
+ID3D11ShaderResourceView* uploadUiTexture(Application& app, const pr::Image& image) {
     if (image.empty() || !app.platform.device) return nullptr;
     D3D11_TEXTURE2D_DESC td{};
     td.Width = static_cast<UINT>(image.width); td.Height = static_cast<UINT>(image.height);
@@ -31,7 +33,7 @@ static atlas::Texture uploadAtlasTexture(Application& app, const pr::Image& imag
     ID3D11Texture2D* texture = nullptr; ID3D11ShaderResourceView* view = nullptr;
     if (FAILED(app.platform.device->CreateTexture2D(&td, &data, &texture))) return nullptr;
     const HRESULT result = app.platform.device->CreateShaderResourceView(texture, nullptr, &view);
-    texture->Release(); return SUCCEEDED(result) ? reinterpret_cast<atlas::Texture>(view) : nullptr;
+    texture->Release(); return SUCCEEDED(result) ? view : nullptr;
 }
 static void releaseAtlasTexture(atlas::Texture texture) {
     if (texture) reinterpret_cast<ID3D11ShaderResourceView*>(texture)->Release();
@@ -39,6 +41,10 @@ static void releaseAtlasTexture(atlas::Texture texture) {
 namespace {
 void prepareUiFrame(Application& app, WorkspaceState& st, bool& wantQuit) {
     processDocumentAction(app, st, wantQuit);
+    if (st.hdProject && (!st.loading.previewPath.empty() ||
+        (st.editDocument->hasDocument() && !st.preview.visualProbeIndex))) {
+        app.referenceDropSurface = {};
+    }
     processReferenceDrops(app, st);
     if (st.panels.renameNodeId >= 0 && !nodeRenameTargetValid(st)) cancelNodeRename(st);
     st.panels.treeFocused = false;
@@ -136,6 +142,10 @@ void pollUiTasks(Application& app, WorkspaceState& st) {
 void applyUiActions(Application& app, WorkspaceState& st) {
     unsavedDocumentPopup(app, st);
     drawNodePastePopup(app, st);
+    drawDxLocalization(app, st);
+    drawDxResourceAudit(app, st);
+    drawPrefabUsage(app, st);
+    drawDxFontCatalog(app, st);
     handleListTyping(st);
     handleShortcuts(app, st);   // 焦点面板与当前帧编辑已更新，菜单和快捷键共用历史入口。
     processListFileActions(app, st);
@@ -146,7 +156,7 @@ void applyUiActions(Application& app, WorkspaceState& st) {
         setNodePanelVisible(app, st, true);
         setInspectorVisible(app, st, true);
     }
-    if (st.editing.saveRequested) { st.editing.saveRequested = false; saveAndGenerateCcreator(app, st); }
+    if (st.editing.saveRequested) { st.editing.saveRequested = false; saveWorkspacePrefab(app, st); }
     if (st.editing.nodeMoveRequest.source.token) performNodeMove(app, st);
     if (st.editing.nodeSaveSource.token) performNodeSaveDrop(app, st);
     if (st.editing.historyRequested) {
@@ -183,7 +193,7 @@ void drawUi(Application& app, WorkspaceState& st, bool& wantQuit) {
     prepareUiFrame(app, st, wantQuit);
     // Warm the atlas browser after the workspace is ready so opening the dialog
     // can reuse its directory tree, image list, and preflight result.
-    atlas::preloadBrowser(atlasProjectRoot(st));
+    if (!st.hdProject) atlas::preloadBrowser(atlasProjectRoot(st));
     beginMainWindow();
     drawMainMenu(app, st);
     if (app.svn.visible) { drawSvn(app, st); ImGui::End(); return; }
@@ -206,7 +216,7 @@ void drawUi(Application& app, WorkspaceState& st, bool& wantQuit) {
     atlas::draw(app.platform.window, app.theme.scale, [&](const char* name) { recordUiControl(st, name); },
         [&](const std::string& line) { logLine(st, line); }, [&] { saveGuiState(app, st); },
         [&] { invalidateResourcePreviews(app, st); },
-        [&](const pr::Image& image) { return uploadAtlasTexture(app, image); },
+        [&](const pr::Image& image) { return uploadUiTexture(app, image); },
         releaseAtlasTexture);
     drawAiAttachmentPreview(app, st);
     ImGui::End();

@@ -47,10 +47,42 @@ def assert_footer(report, component, count):
     assert report["propertyLabels"][prefix + ":count"] == str(count)
 
 
+def test_dx(exe):
+    from tempfile import TemporaryDirectory
+    import gui_inspector_edit as ui
+    with TemporaryDirectory(prefix="dx-animation-") as temp:
+        root = Path(temp)
+        prefab, uuid = fixture(root, "Tools/CocosCreator/project_hd")
+        ui.OUT = root
+        ui.PREFABS = prefab.parent
+        ui.PROJECT = prefab.parents[2]
+        write(ui.PROJECT / "project.json", {"version": "2.4.9", "ui_solution": "hd"})
+        data = json.loads(prefab.read_bytes())
+        data[1]["_components"] = [{"__id__": 4}]
+        data[2]["_contentSize"].update(width=28, height=28)
+        missing = "10000000-0000-4000-8000-999999999999"
+        data.append({"__type__": "cc.Animation", "node": {"__id__": 1}, "_enabled": True,
+                     "_defaultClip": {"__uuid__": uuid}, "_clips": [{"__uuid__": missing}]})
+        button = "4:/_defaultClip:animation-clip-play"
+        for backend in ("cpu", "gpu"):
+            actions = hover_click(8, "1:section") + [{"frame": 14, "op": "preview-checkpoint"}]
+            actions += hover_click(20, button) + [{"frame": 36, "op": "preview-checkpoint"}]
+            actions += hover_click(42, button) + [{"frame": 51, "op": "preview-checkpoint"}]
+            report, before, after = ui.run(exe, "dx_animation_" + backend, actions, inspect=1, frames=58,
+                                            data=data, extra=("--preview-renderer", backend))
+            initial, playing, stopped = checkpoints(report)
+            assert [row["available"] for row in initial["animationRows"]] == [True, False]
+            assert playing["animationPlaying"] and playing["animationRef"] == uuid and playing["animationTime"] > 0
+            assert initial["imageHash"] != playing["imageHash"], (backend, initial, playing)
+            assert not stopped["animationPlaying"] and stopped["imageHash"] == initial["imageHash"]
+            assert before == after and not report["dirty"] and not report["canUndo"]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui" / "build" / "vk_ui_editor_debug.exe")
     args = parser.parse_args()
+    test_dx(args.exe.resolve())
     OUT.mkdir(parents=True, exist_ok=True)
     project = OUT / "project"
     prefab, first_uuid = fixture(OUT)

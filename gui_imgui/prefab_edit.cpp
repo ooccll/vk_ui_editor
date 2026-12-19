@@ -1,6 +1,13 @@
 #include "prefab_edit.h"
 #include "component_materials.h"
 #include "collider_creation.h"
+#include "dx_button_tips.h"
+#include "dx_button_polygon.h"
+#include "dx_editor_components.h"
+#include "dx_hover_tips.h"
+#include "dx_layout.h"
+#include "dx_toggle.h"
+#include "dx_widget.h"
 #include "inspector_schema_data.h"
 #include "inspector_order_data.h"
 #include "cocos_clipboard.h"
@@ -11,10 +18,32 @@
 #include <cmath>
 #include <functional>
 #include <ctime>
+#include <limits>
 #include <set>
 
 namespace inspector {
 namespace {
+constexpr const char* kSpriteExtType = "cc.SpriteExt";
+constexpr const char* kBackgroundBlurKey = "bBackgroundBlur";
+constexpr const char* kLabelType = "cc.Label";
+constexpr const char* kLabelExtType = "cc.LabelExt";
+constexpr const char* kAutoEtc = "autoEtc";
+constexpr const char* kAutoTip = "autoTip";
+constexpr const char* kLabelFontScheme = "fontSchemeId";
+constexpr const char* kLabelColorScheme = "fontSchemeColorName";
+constexpr const char* kLabelUseNodeColor = "fontSchemeUseNodeColor";
+constexpr const char* kScrollViewType = "cc.ScrollView";
+constexpr const char* kScrollbarType = "cc.Scrollbar";
+
+bool isLabelOverflowOption(std::string_view key) {
+    if (key.rfind("_N$", 0) == 0) key.remove_prefix(3);
+    else if (!key.empty() && key.front() == '_') key.remove_prefix(1);
+    return key == kAutoEtc || key == kAutoTip;
+}
+bool isLabelSchemeField(std::string_view key) {
+    return key == kLabelFontScheme || key == kLabelColorScheme || key == kLabelUseNodeColor;
+}
+
 bool nodeActiveInHierarchy(const ordered_json& objects, int nodeId) {
     const int root = rootId(objects);
     for (size_t count = 0; count < objects.size() && nodeId >= 0 && nodeId < int(objects.size()); ++count) {
@@ -74,14 +103,66 @@ bool needsLabelStringAlias(const ordered_json& object) {
     return object.is_object() && object.value("__type__", "") == "cc.Label" &&
         !object.contains("_N$string") && object.contains("_string") && object["_string"].is_string();
 }
+void writeWithExistingAliases(ordered_json& object, const char* canonical, const char* alias,
+                              const char* legacy, const ordered_json& value) {
+    object[canonical] = value;
+    for (const auto* key : {alias, legacy})
+        if (object.contains(key)) object[key] = value;
+}
 void completeLabelStringAliases(ordered_json& objects) {
     // Creator 2.4 reads the formerlySerializedAs key without falling back to _string.
     // Repair only output snapshots: loading/saving must not rewrite edit history.
     for (auto& object : objects) if (needsLabelStringAlias(object))
         object["_N$string"] = object["_string"];
 }
+bool needsHoverTipAlignmentUpdate(const ordered_json& object) {
+    if (pr::member(object, "buttonTipsAlignment") != 0) return false;
+    const auto& type = pr::member(object, "__type__");
+    return type == "cc.Button" || type == "cc.Toggle";
+}
+void completeHoverTipAlignments(ordered_json& objects) {
+    for (auto& object : objects) if (needsHoverTipAlignmentUpdate(object))
+        object["buttonTipsAlignment"] = pr::normalizeDxHoverTipAlignment(0);
+}
+void prepareSaveSnapshot(ordered_json& objects, bool dxProject) {
+    completeLabelStringAliases(objects);
+    if (dxProject) completeHoverTipAlignments(objects);
+}
 const ordered_json& schema() {
-    static const ordered_json data = ordered_json::parse(kInspectorSchemaJson);
+    static const auto data = [] {
+        auto metadata = ordered_json::parse(kInspectorSchemaJson);
+        metadata[dxbutton::localizationType] = {
+            {"parent", "cc.Component"}, {"disallowMultiple", true},
+            {"fields", ordered_json::array({
+                {{"name", "tablePath"}, {"label", "字符串表"}, {"type", "String"}, {"default", ""}},
+                {{"name", "key"}, {"label", "词条 ID"}, {"type", "String"}, {"default", ""}}
+            })}
+        };
+        for (const auto type : {dxcomponent::buttonDrag, dxcomponent::followAlpha, dxcomponent::loadPrefab,
+                                pr::dxlayout::cellMarginType})
+            metadata[type] = {{"parent", "cc.Component"}, {"disallowMultiple", true}, {"fields", ordered_json::array()}};
+        metadata[dxcomponent::buttonDrag]["requireComponent"] = "cc.Button";
+        metadata[dxcomponent::buttonDrag]["fields"].push_back({
+            {"name", "dragTarget"}, {"label", "拖动目标"}, {"type", "cc.Node"}, {"default", nullptr},
+            {"tooltip", "留空时拖动所属界面根，也可指定当前预制内的节点。导出时预制根需要恰好一个已填写脚本路径的 LuaBind。"}
+        });
+        metadata[dxcomponent::loadPrefab]["fields"] = ordered_json::array({
+            {{"name", "prefabPath"}, {"label", "预制路径"}, {"type", "String"}, {"default", ""},
+             {"tooltip", "相对于当前工程 assets 的路径，仅用作编辑器标注。"}},
+            {{"name", "iniSource"}, {"label", "INI来源"}, {"type", "String"}, {"default", ""},
+             {"tooltip", "填写 ui/Config/Default/xxx.ini#SectionName，留空表示未标注来源。"}}
+        });
+        auto& margins = metadata[pr::dxlayout::cellMarginType]["fields"];
+        const auto addMargin = [&](const char* key, const char* label, const char* tooltip) {
+            margins.push_back({{"name", key + 3}, {"key", key}, {"label", label}, {"tooltip", tooltip},
+                {"type", "Number"}, {"default", 0}, {"min", 0}, {"max", std::numeric_limits<float>::max()}});
+        };
+        addMargin(pr::dxlayout::marginLeft, "Left", "在子节点左侧预留的空间，单位为像素。");
+        addMargin(pr::dxlayout::marginRight, "Right", "在子节点右侧预留的空间，单位为像素。");
+        addMargin(pr::dxlayout::marginTop, "Top", "在子节点上方预留的空间，单位为像素。");
+        addMargin(pr::dxlayout::marginBottom, "Bottom", "在子节点下方预留的空间，单位为像素。");
+        return metadata;
+    }();
     return data;
 }
 Property fromJson(const ordered_json& j) {
@@ -100,6 +181,45 @@ Property fromJson(const ordered_json& j) {
     if (j.contains("max")) p.max = j["max"].get<double>();
     if (!p.integer && p.min == 0 && p.max == 1) p.wheelStep = 0.1;
     return p;
+}
+const std::vector<Property>& dxScrollbarProperties(std::string_view type) {
+    static const std::vector<Property> scrollViewFields = {
+        fromJson({{"name", "horizontalScrollBar"}, {"key", "_N$horizontalScrollBar"},
+            {"label", "Horizontal Scroll Bar"}, {"type", kScrollbarType},
+            {"tooltip", "水平滚动条。滚动条节点必须是该 ScrollView 的直接子节点。"}}),
+        fromJson({{"name", "verticalScrollBar"}, {"key", "_N$verticalScrollBar"},
+            {"label", "Vertical Scroll Bar"}, {"type", kScrollbarType},
+            {"tooltip", "垂直滚动条。滚动条节点必须是该 ScrollView 的直接子节点。"}}),
+    };
+    static const std::vector<Property> scrollbarFields = {
+        fromJson({{"name", "handleButton"}, {"label", "Handle Button"}, {"type", "cc.Button"},
+            {"tooltip", "交互滑块。图片及各状态在该 Button 中设置。"}}),
+        fromJson({{"name", "fixedHandleLength"}, {"label", "Fixed Handle Length"}, {"type", "Boolean"},
+            {"default", false}, {"tooltip", "保持预制中的滑块尺寸，不按内容比例缩放。"}}),
+        fromJson({{"name", "wheelScrollStep"}, {"label", "Wheel Scroll Step"}, {"type", "Number"},
+            {"default", 0}, {"tooltip", "每格滚轮移动的界面单位。0 使用原生默认步长。"}}),
+        fromJson({{"name", "decrementButton"}, {"label", "Decrement Button"}, {"type", "cc.Button"}}),
+        fromJson({{"name", "incrementButton"}, {"label", "Increment Button"}, {"type", "cc.Button"}}),
+        fromJson({{"name", "scrollStep"}, {"label", "Scroll Step"}, {"type", "Number"},
+            {"default", 0}, {"tooltip", "箭头单次滚动距离。0 表示一屏。"}}),
+    };
+    return type == kScrollViewType ? scrollViewFields : scrollbarFields;
+}
+
+const std::vector<Property>& widgetSizeProperties() {
+    using namespace pr::dxwidget;
+    static const std::vector<Property> fields = {
+        fromJson({{"name", "targetType"}, {"key", positionType}, {"label", "位置目标类型"}, {"default", 0},
+                  {"type", "Integer"}, {"enum", {{"节点", 0}, {"全屏", 1}}}}),
+        fromJson({{"name", "sizeAnchorTargetType"}, {"key", sizeType}, {"label", "尺寸目标类型"}, {"default", 0},
+                  {"type", "Integer"}, {"enum", {{"节点", 0}, {"全屏", 1}}}}),
+        fromJson({{"name", target}, {"label", "尺寸目标"}, {"type", "cc.Node"}, {"default", nullptr}}),
+        fromJson({{"name", width}, {"label", "跟随宽度"}, {"type", "Boolean"}, {"default", false}}),
+        fromJson({{"name", height}, {"label", "跟随高度"}, {"type", "Boolean"}, {"default", false}}),
+        fromJson({{"name", widthOffset}, {"label", "宽度增量"}, {"type", "Number"}, {"default", 0}}),
+        fromJson({{"name", heightOffset}, {"label", "高度增量"}, {"type", "Number"}, {"default", 0}})
+    };
+    return fields;
 }
 void applyExtraTooltip(std::string type, Property& p) {
     if (!p.tooltip.empty()) return;
@@ -133,6 +253,9 @@ void applyDisplayOrder(const std::string& objectType, std::vector<Property>& pro
             for (size_t i = 0; i < it.value().size(); ++i)
                 ranks.emplace(it.value()[i].get<std::string>(), i);
         }
+        // DX extends the VK SpriteExt inspector with one property after its existing fields.
+        auto& spriteExtRanks = result.at(kSpriteExtType);
+        spriteExtRanks.emplace(kBackgroundBlurKey, spriteExtRanks.size());
         return result;
     }();
     std::set<std::string> visited;
@@ -268,7 +391,7 @@ std::string objectType(const ordered_json& object) {
 bool isInternalField(const std::string& key) {
     static const std::set<std::string> keys = {"__type__", "_objFlags", "_id", "_parent", "_children", "_components",
         "_prefab", "_trs", "_eulerAngles", "node", "_enabled", "_name", "_originalWidth", "_originalHeight",
-        "_layoutSize", "_atlas", "_removeCallBack", "_removeCallback"};
+        "_layoutSize", "_atlas", "_removeCallBack", "_removeCallback", "_descendantBaseline"};
     return keys.count(key) || key.rfind("_handle", 0) == 0 || key.rfind("_bind", 0) == 0 ||
            key == "_bSortPostive" || key.rfind("tempAdd", 0) == 0;
 }
@@ -293,16 +416,68 @@ bool isAssignable(const std::string& actual, const std::string& expected) {
     }
     return false;
 }
-const std::vector<ComponentChoice>& componentCatalog() {
+const std::vector<ComponentChoice>& componentCatalog(bool dxProject) {
     static const auto choices = [] {
         std::vector<ComponentChoice> out;
         for (const auto& entry : ordered_json::parse(kInspectorComponentsJson))
             out.push_back({entry.at("type"), entry.at("name"), entry.at("category"), entry.at("defaults")});
         return out;
     }();
-    return choices;
+    if (!dxProject) return choices;
+    static const auto dxChoices = [] {
+        auto out = choices;
+        for (auto& choice : out) {
+            if (choice.type == "cc.Widget") {
+                for (const auto& field : widgetSizeProperties()) choice.defaults[field.key] = field.fallback;
+            } else if (choice.type == "cc.Layout") {
+                choice.defaults[pr::dxlayout::spacingModeX] = pr::dxlayout::fixed;
+                choice.defaults[pr::dxlayout::spacingModeY] = pr::dxlayout::fixed;
+            } else if (choice.type == kLabelExtType) {
+                choice.defaults[kLabelFontScheme] = 0;
+            } else if (choice.type == "cc.Button") {
+                for (const auto& state : dxbutton::states) choice.defaults[state.scheme] = 0;
+            } else if (choice.type == "cc.Toggle" || choice.type == "cc.ButtonExt") {
+                for (const auto& state : dxtoggle::fonts) choice.defaults[state.key] = 0;
+            } else if (choice.type == kScrollbarType) {
+                for (const auto& field : dxScrollbarProperties(choice.type)) choice.defaults[field.key] = field.fallback;
+            }
+        }
+        const auto position = std::find_if(out.begin(), out.end(), [](const ComponentChoice& choice) {
+            return choice.type == "cc.LuaBind";
+        });
+        out.insert(position, {dxbutton::localizationType, "Localization 多语言", "Lua组件", {{"tablePath", ""}, {"key", ""}}});
+        for (const auto type : {dxcomponent::buttonDrag, dxcomponent::followAlpha, dxcomponent::loadPrefab,
+                                pr::dxlayout::cellMarginType}) {
+            auto defaults = ordered_json::object();
+            for (const auto& field : schema().at(type).at("fields"))
+                defaults[field.value("key", field.at("name").get<std::string>())] = field.at("default");
+            if (std::string_view(type) == dxcomponent::loadPrefab) defaults["_objFlags"] = 16; // cc.Object.Flags.EditorOnly
+            out.push_back({type, dxcomponent::displayName(type), "DX组件", std::move(defaults)});
+        }
+        return out;
+    }();
+    return dxChoices;
 }
 namespace {
+std::string dxComponentRestriction(const EditDocument& document, int nodeId, const std::string& type) {
+    if (!dxcomponent::displayName(type)) return {};
+    if (!document.isDxProject()) return "仅 DX 支持该组件：" + type;
+    const auto& node = document.doc.arr[nodeId];
+    if (node.contains("_components")) return {};
+    // DX identifies linked prefab instances by the absence of _components.
+    const int info = refId(pr::member(node, "_prefab"));
+    if (document.validObject(info) && pr::member(document.doc.arr[info], "asset").contains("__uuid__"))
+        return "请打开源 Prefab 添加组件，以保留嵌套实例的源内容";
+    return {};
+}
+void keepPrefabNotesLast(ordered_json& objects, int nodeId) {
+    // Creator's nested Toggle exporter reads the background node's first component.
+    auto& refs = objects[nodeId].at("_components");
+    std::stable_partition(refs.begin(), refs.end(), [&](const ordered_json& ref) {
+        const int id = refId(ref);
+        return id < 0 || id >= int(objects.size()) || objectType(objects[id]) != dxcomponent::loadPrefab;
+    });
+}
 std::string inheritedComponentField(std::string type, const char* field) {
     std::set<std::string> seen;
     while (schema().contains(type) && seen.insert(type).second) {
@@ -312,24 +487,109 @@ std::string inheritedComponentField(std::string type, const char* field) {
     }
     return {};
 }
-std::string prepareComponents(const EditDocument& document, int nodeId, const std::string& requested,
+
+constexpr const char* kDragHostError = "需要同节点有一个普通 Button，且不能是 Toggle、ScrollView、PageView、EditBox 或 Slider";
+
+bool isDragHandleHost(const ordered_json& objects, int nodeId) {
+    int buttons = 0;
+    for (const int id : compIds(objects, nodeId)) {
+        const auto type = objectType(objects[id]);
+        if (type == "cc.Button") ++buttons;
+        else if (isAssignable(type, "cc.Button") || type == "cc.ScrollView" || type == "cc.PageView" ||
+                 type == "cc.EditBox" || type == "cc.Slider") return false;
+    }
+    return buttons == 1;
+}
+
+bool dragModeEnabled(const ordered_json& component) {
+    if (objectType(component) == dxcomponent::buttonDrag)
+        return component.value("_enabled", ordered_json(true)) != false;
+    return pr::truthy(component.value("_freedrag", pr::member(component, "freedrag")));
+}
+
+int otherEnabledDragMode(const ordered_json& objects, int componentId) {
+    const auto* peer = objectType(objects[componentId]) == dxcomponent::buttonDrag ? "cc.ButtonExt" : dxcomponent::buttonDrag;
+    for (const int id : compIds(objects, nodeOfComponent(objects, componentId)))
+        if (objectType(objects[id]) == peer && dragModeEnabled(objects[id])) return id;
+    return -1;
+}
+
+void disableDragMode(ordered_json& component) {
+    if (objectType(component) == dxcomponent::buttonDrag) component["_enabled"] = false;
+    else for (const char* key : {"_freedrag", "freedrag"})
+        if (component.contains(key)) component[key] = false;
+}
+
+bool nodeBelongsToPrefab(const ordered_json& objects, int node) {
+    const int root = rootId(objects);
+    for (size_t count = 0; count < objects.size() && node >= 0 && node < int(objects.size()) && isNode(objects[node]); ++count) {
+        if (node == root) return true;
+        node = parentNodeId(objects, node);
+    }
+    return false;
+}
+
+bool isNodeAncestor(const ordered_json& objects, int ancestor, int node) {
+    for (size_t count = 0; count < objects.size() && node >= 0; ++count) {
+        node = parentNodeId(objects, node);
+        if (node >= 0 && node == ancestor) return true;
+    }
+    return false;
+}
+
+} // namespace
+
+std::string dxScrollbarReferenceError(const ordered_json& objects, int owner, std::string_view field, int target) {
+    if (owner < 0 || owner >= int(objects.size())) return "引用字段已失效";
+    if (field.rfind("_N$", 0) == 0) field.remove_prefix(3);
+    else if (field.rfind('_', 0) == 0) field.remove_prefix(1);
+    const auto type = objectType(objects[owner]);
+    const bool track = type == kScrollViewType && (field == "horizontalScrollBar" || field == "verticalScrollBar");
+    const bool button = type == kScrollbarType &&
+        (field == "handleButton" || field == "decrementButton" || field == "incrementButton");
+    const bool sprite = type == kScrollbarType && field == "handle";
+    if (!track && !button && !sprite) return {};
+    const char* expected = track ? kScrollbarType : button ? "cc.Button" : "cc.Sprite";
+    if (target < 0 || target >= int(objects.size()) || !isAssignable(objectType(objects[target]), expected))
+        return std::string("需要组件引用：") + expected;
+    const int ownerNode = nodeOfComponent(objects, owner);
+    const int targetNode = nodeOfComponent(objects, target);
+    if (track && (ownerNode < 0 || parentNodeId(objects, targetNode) != ownerNode))
+        return "滚动条必须挂在当前 ScrollView 的直接子节点上";
+    if (!track && !isNodeAncestor(objects, ownerNode, targetNode))
+        return "滑块或箭头按钮必须挂在当前滚动条的子孙节点上";
+    return {};
+}
+
+namespace {
+
+std::string prepareComponents(const EditDocument& document, const ordered_json& objects, int nodeId, const std::string& requested,
                               std::vector<ordered_json>& added, bool copied = false) {
-    if (!document.validObject(nodeId) || !isNode(document.doc.arr[nodeId])) return "需要选择有效节点";
-    const auto& node = document.doc.arr[nodeId];
+    const auto valid = [&](int id) { return id >= 0 && id < int(objects.size()) && objects[id].is_object(); };
+    if (!valid(nodeId) || !isNode(objects[nodeId])) return "需要选择有效节点";
+    const auto restriction = dxComponentRestriction(document, nodeId, requested);
+    if (!restriction.empty()) return restriction;
+    const auto& node = objects[nodeId];
     if (node.contains("_components") && !node["_components"].is_array()) return "节点的组件列表无效";
     std::vector<std::string> types;
     const auto refs = node.value("_components", ordered_json::array());
     for (const auto& ref : refs) {
         const int id = refId(ref);
-        if (!document.validObject(id) || !isComponent(document.doc.arr[id])) return "节点存在无效组件引用";
-        types.push_back(objectType(document.doc.arr[id]));
+        if (!valid(id) || !isComponent(objects[id])) return "节点存在无效组件引用";
+        types.push_back(objectType(objects[id]));
     }
     auto has = [&](const std::string& expected) {
         return std::any_of(types.begin(), types.end(), [&](const std::string& t) { return isAssignable(t, expected); });
     };
     std::set<std::string> visiting;
     std::function<std::string(const std::string&)> append = [&](const std::string& type) -> std::string {
-        const auto& catalog = componentCatalog();
+        if (type == dxbutton::localizationType) {
+            if (!document.isDxProject()) return "仅 DX 支持多语言绑定";
+            if (!copied && !has("cc.Label") && !has("cc.RichText")) return "需要同节点的 Label 或 RichText";
+        }
+        if (type == dxcomponent::buttonDrag && document.isDxProject() && !isDragHandleHost(objects, nodeId))
+            return kDragHostError;
+        const auto& catalog = componentCatalog(document.isDxProject());
         const auto choice = std::find_if(catalog.begin(), catalog.end(), [&](const ComponentChoice& c) { return c.type == type; });
         if (choice == catalog.end() && !(copied && type == requested)) return "不支持添加组件：" + type;
         if (!visiting.insert(type).second) return "组件依赖存在循环：" + type;
@@ -343,8 +603,15 @@ std::string prepareComponents(const EditDocument& document, int nodeId, const st
         ordered_json object = {{"__type__", type}, {"_name", ""}, {"_objFlags", 0}, {"node", mkRef(nodeId)}, {"_enabled", true}};
         if (choice != catalog.end())
             for (auto it = choice->defaults.begin(); it != choice->defaults.end(); ++it) if (it.key() != "node") object[it.key()] = it.value();
+        if (type == kSpriteExtType && document.isDxProject()) object[kBackgroundBlurKey] = false;
+        if (type == "cc.ButtonExt" && document.isDxProject()) {
+            object.erase("freedrag");
+            object["_freedrag"] = false;
+        }
         object["_id"] = "";
         added.push_back(std::move(object)); types.push_back(type); visiting.erase(type);
+        if (type == kLabelType && document.isDxProject() && (!copied || requested != type) && !has(kLabelExtType))
+            return append(kLabelExtType);
         return "";
     };
     return append(requested);
@@ -407,15 +674,18 @@ void resetCanvasWidget(ordered_json& widget, const ordered_json& node) {
 } // namespace
 std::string EditDocument::canAddComponent(int nodeId, const std::string& type) const {
     std::vector<ordered_json> added;
-    return prepareComponents(*this, nodeId, type, added);
+    return prepareComponents(*this, doc.arr, nodeId, type, added);
 }
 std::string EditDocument::addComponent(int nodeId, const std::string& type, int* addedId) {
-    HistoryTransaction transaction(*this);
     if (addedId) *addedId = -1;
+    HistoryTransaction transaction(*this);
     std::vector<ordered_json> added;
-    const auto error = prepareComponents(*this, nodeId, type, added);
+    const auto error = prepareComponents(*this, doc.arr, nodeId, type, added);
     if (!error.empty()) return error;
-    const int requestedId = int(doc.arr.size() + added.size() - 1);
+    const auto requested = std::find_if(added.begin(), added.end(), [&](const auto& object) {
+        return objectType(object) == type;
+    });
+    const int requestedId = int(doc.arr.size() + std::distance(added.begin(), requested));
     int widgetId = -1;
     if (type == "cc.Canvas") {
         readCanvasPreferences(added.back(), isUntitled() ? untitledPrefabDirectory_ : doc.path.parent_path() / ".");
@@ -424,7 +694,7 @@ std::string EditDocument::addComponent(int nodeId, const std::string& type, int*
         }
         if (widgetId < 0) {
             widgetId = requestedId + 1;
-            const auto widgetError = prepareComponents(*this, nodeId, "cc.Widget", added);
+            const auto widgetError = prepareComponents(*this, doc.arr, nodeId, "cc.Widget", added);
             if (!widgetError.empty()) return widgetError;
         }
     }
@@ -438,9 +708,14 @@ std::string EditDocument::addComponent(int nodeId, const std::string& type, int*
         const int id = int(next.size());
         next[nodeId]["_components"].push_back(mkRef(id)); next.push_back(std::move(object));
     }
+    if (isDxProject()) keepPrefabNotesLast(next, nodeId);
     if (type == "cc.Canvas") {
         if (primaryCanvas_ < 0 && nodeActiveInHierarchy(next, nodeId)) fitCanvasNode(next, requestedId);
         resetCanvasWidget(next[widgetId], next[nodeId]);
+    }
+    if (type == dxcomponent::buttonDrag) {
+        const int peer = otherEnabledDragMode(next, requestedId);
+        if (peer >= 0) disableDragMode(next[peer]);
     }
     doc.arr = std::move(next);
     if (addedId) *addedId = requestedId;
@@ -546,30 +821,43 @@ ComponentPasteResult prepareComponentPaste(const EditDocument& document, int nod
         result.error = "需要选择有效节点"; return result;
     }
     next = document.doc.arr;
-    EditDocument candidate;
     std::set<std::string> types;
     std::set<int> retired;
     const auto originalComponents = compIds(document.doc.arr, nodeId);
     // Allocate all destination components before rewriting cross-component references.
-    for (const auto& entry : entries) {
+    std::vector<size_t> allocationOrder;
+    allocationOrder.reserve(entries.size());
+    for (size_t i = 0; i < entries.size(); ++i) allocationOrder.push_back(i);
+    // Validate the drag host after the other components selected in this paste are available.
+    if (document.isDxProject())
+        std::stable_partition(allocationOrder.begin(), allocationOrder.end(), [&](size_t i) {
+            return entries[i].type != dxcomponent::buttonDrag;
+        });
+    result.items.resize(entries.size());
+    for (const size_t index : allocationOrder) {
+        const auto& entry = entries[index];
         ComponentPasteItem item;
         item.entryId = entry.entryId; item.type = entry.type;
         const auto source = entry.objects.find(entry.sourceComponent);
         if (source == entry.objects.end() || objectType(source->second) != entry.type ||
             entry.type.empty() || !finite(source->second)) item.error = "复制数据无效";
         else if (!types.insert(entry.type).second) item.error = "每种组件类型只能选择一条";
+        else if (entry.type == dxbutton::localizationType && !document.isDxProject())
+            item.error = "仅 DX 支持多语言绑定";
+        else item.error = dxComponentRestriction(document, nodeId, entry.type);
         if (item.error.empty()) {
             for (int id : compIds(next, nodeId)) if (objectType(next[id]) == entry.type) { item.targetId = id; break; }
             const bool present = item.targetId >= 0;
             item.overwritten = std::find(originalComponents.begin(), originalComponents.end(), item.targetId) != originalComponents.end();
-            candidate.doc.arr = next;
             std::vector<ordered_json> added;
-            if (present) {
+            if (present && entry.type == dxcomponent::buttonDrag && !isDragHandleHost(next, nodeId)) {
+                item.error = kDragHostError;
+            } else if (present) {
                 const auto dependency = inheritedComponentField(entry.type, "requireComponent");
                 bool hasDependency = dependency.empty();
                 for (int id : compIds(next, nodeId)) hasDependency |= isAssignable(objectType(next[id]), dependency);
-                if (!hasDependency) item.error = prepareComponents(candidate, nodeId, dependency, added);
-            } else item.error = prepareComponents(candidate, nodeId, entry.type, added, true);
+                if (!hasDependency) item.error = prepareComponents(document, next, nodeId, dependency, added);
+            } else item.error = prepareComponents(document, next, nodeId, entry.type, added, true);
             if (item.error.empty()) {
                 if (!next[nodeId].contains("_components")) next[nodeId]["_components"] = ordered_json::array();
                 for (auto& object : added) {
@@ -580,7 +868,7 @@ ComponentPasteResult prepareComponentPaste(const EditDocument& document, int nod
                 else collectInternalObjects(next, next[item.targetId], retired);
             } else item.targetId = -1;
         }
-        result.items.push_back(std::move(item));
+        result.items[index] = std::move(item);
     }
     std::map<uint64_t, int> pastedComponents;
     for (size_t i = 0; i < entries.size(); ++i) if (result.items[i].targetId >= 0) {
@@ -625,11 +913,53 @@ ComponentPasteResult prepareComponentPaste(const EditDocument& document, int nod
                     if (identity.contains(key)) copied[key] = identity[key]; else copied.erase(key);
                 }
                 if (copied.contains("_node")) copied["_node"] = mkRef(nodeId);
+                // A valid source target can become the owner when the Widget is pasted onto that node.
+                if (document.isDxProject() && item.type == "cc.Widget" && refId(pr::member(copied, pr::dxwidget::target)) == nodeId) {
+                    copied[pr::dxwidget::target] = nullptr;
+                    ++item.clearedReferences;
+                }
             }
             next[localIds.at(object.first)] = std::move(copied);
         }
     }
     result.removedObjects = retireInternalObjects(next, retired);
+    if (document.isDxProject()) {
+        for (auto& item : result.items) {
+            if (item.targetId < 0 || (item.type != kScrollViewType && item.type != kScrollbarType)) continue;
+            auto& object = next[item.targetId];
+            for (auto field = object.begin(); field != object.end(); ++field) {
+                if (!field->is_null() && !dxScrollbarReferenceError(next, item.targetId, field.key(), refId(*field)).empty()) {
+                    *field = nullptr;
+                    ++item.clearedReferences;
+                }
+            }
+        }
+        if (std::any_of(result.items.begin(), result.items.end(), [](const auto& item) { return item.targetId >= 0; }))
+            keepPrefabNotesLast(next, nodeId);
+        const auto activeDrag = std::find_if(result.items.rbegin(), result.items.rend(), [&](const auto& item) {
+            return item.targetId >= 0 && (item.type == dxcomponent::buttonDrag || item.type == "cc.ButtonExt") &&
+                dragModeEnabled(next[item.targetId]);
+        });
+        if (activeDrag != result.items.rend()) {
+            const int peer = otherEnabledDragMode(next, activeDrag->targetId);
+            if (peer >= 0) disableDragMode(next[peer]);
+        }
+    }
+    if (!dxbutton::hasTextComponent(next, nodeId) && std::any_of(result.items.begin(), result.items.end(), [](const auto& item) {
+        return item.targetId >= 0 && item.type == dxbutton::localizationType;
+    })) {
+        result.error = "需要同节点的 Label 或 RichText";
+        return result;
+    }
+    const bool changesBindings = std::any_of(result.items.begin(), result.items.end(), [&](const auto& item) {
+        if (item.targetId < 0 || !dxbutton::usesStringBinding(item.type)) return false;
+        const auto previous = document.validObject(item.targetId) ?
+            dxbutton::storedStringTable(document.doc.arr[item.targetId]) : std::string{};
+        const auto current = dxbutton::storedStringTable(next[item.targetId]);
+        return !current.empty() && current != previous;
+    });
+    if (changesBindings && document.isDxProject())
+        result.error = dxbutton::tableLimit(document.doc.arr, dxbutton::storedStringTables(next));
     return result;
 }
 } // namespace
@@ -818,7 +1148,7 @@ std::string EditDocument::saveNodeAsPrefab(int nodeId, const fs::path& path, boo
             }
         }
         if (!validateNodeGraph(result, graphError)) return "导出 prefab 图无效：" + graphError;
-        completeLabelStringAliases(result);
+        prepareSaveSnapshot(result, isDxProject());
         std::string error;
         if (!writeFileBin(absolute, dumpPrefab(result), error)) return error;
         return {};
@@ -836,6 +1166,37 @@ NodeCreateResult EditDocument::createNode(int parentId) {
     // Reuse atomic insertion, fresh PrefabInfo identities and a single undo transaction.
     const auto result = pasteNodeSnapshotsAt(parentId, {snapshot}, -1);
     return {result.error, result.roots.empty() ? -1 : result.roots.front()};
+}
+NodeCreateResult EditDocument::createDxDragArea(int parentId) {
+    if (!isDxProject()) return {"仅 DX 支持创建拖动区域", -1};
+    if (!nodeBelongsToPrefab(doc.arr, parentId)) return {"请选择当前预制中的父节点", -1};
+
+    const auto siblings = childIds(doc.arr, parentId);
+    std::set<std::string> names;
+    for (const int sibling : siblings) {
+        if (!validObject(sibling)) return {"父节点含无效的子节点引用", -1};
+        names.insert(pr::strOr(pr::member(doc.arr[sibling], "_name"), ""));
+    }
+    std::string name = "DragArea";
+    for (int suffix = 2; names.count(name); ++suffix) name = "DragArea" + std::to_string(suffix);
+
+    int node = -1;
+    const auto error = applyAtomic([&](EditDocument& staged) -> std::string {
+        const auto created = staged.createNode(parentId);
+        if (!created.error.empty()) return created.error;
+        node = created.nodeId;
+        if (auto message = staged.set(node, "/_name", name); !message.empty()) return message;
+        const ordered_json size = {{"__type__", "cc.Size"}, {"width", 300}, {"height", 40}};
+        if (auto message = staged.set(node, "/_contentSize", size); !message.empty()) return message;
+
+        if (auto message = staged.addComponent(node, "cc.Button"); !message.empty()) return message;
+        int extension = -1;
+        if (auto message = staged.addComponent(node, "cc.ButtonExt", &extension); !message.empty()) return message;
+        if (auto message = staged.set(extension, "/clickSound", ""); !message.empty()) return message;
+        if (auto message = staged.addComponent(node, dxcomponent::buttonDrag); !message.empty()) return message;
+        return siblings.empty() ? "" : staged.moveNode(node, siblings.front(), NodeMovePlacement::Before).error;
+    });
+    return {error, error.empty() ? node : -1};
 }
 NodePasteResult EditDocument::pasteNodes(int parentId, const std::vector<NodeSnapshot>& snapshots) {
     return pasteNodeSnapshotsAt(parentId, snapshots, -1);
@@ -911,6 +1272,11 @@ NodePasteResult EditDocument::pasteNodeSnapshotsAt(int parentId, const std::vect
             };
             for (int id : live) {
                 auto object = objects[id];
+                if (dxcomponent::displayName(objectType(object)) && !isDxProject()) {
+                    result.error = "粘贴的节点含有仅 DX 支持的组件：" + objectType(object);
+                    result.roots.clear();
+                    return result;
+                }
                 remap(object);
                 if (isNode(object) || object.contains("node")) object["_id"] = "";
                 if (object.contains("_prefab")) object["_prefab"] = nullptr;
@@ -929,6 +1295,16 @@ NodePasteResult EditDocument::pasteNodeSnapshotsAt(int parentId, const std::vect
             result.roots.push_back(pastedRoot);
         }
         if (!validateNodeGraph(next, result.error)) { result.roots.clear(); return result; }
+        if (isDxProject()) {
+            const auto first = next.begin() + doc.arr.size();
+            const bool copiesBindings = std::any_of(first, next.end(), [](const auto& object) {
+                return !dxbutton::storedStringTable(object).empty();
+            });
+            if (copiesBindings) {
+                result.error = dxbutton::tableLimit(doc.arr, dxbutton::storedStringTables(next));
+                if (!result.error.empty()) { result.roots.clear(); return result; }
+            }
+        }
         doc.arr = std::move(next); dirtyAll = true; updateDirty();
     } catch (const std::exception& e) { result.error = e.what(); result.roots.clear(); }
     return result;
@@ -1068,6 +1444,8 @@ EditDocument EditDocument::stageNodes() const {
     next.doc = doc; next.saved = saved;
     next.identity_ = identity_; next.untitled_ = untitled_;
     next.untitledPrefabDirectory_ = untitledPrefabDirectory_;
+    next.projectContextPath_ = projectContextPath_;
+    next.isDxProject_ = isDxProject_;
     next.objectTokens_ = objectTokens_;
     next.pendingComponentPreloads_ = pendingComponentPreloads_;
     next.primaryCanvas_ = primaryCanvas_;
@@ -1278,6 +1656,16 @@ ComponentRemoval EditDocument::inspectRemoveComponent(int nodeId, int componentI
     while (changed) {
         changed = false;
         for (int id : components) if (!removed.count(id)) {
+            if (objectType(doc.arr[id]) == dxbutton::localizationType) {
+                if (dxbutton::hasTextComponent(doc.arr, nodeId)) {
+                    const bool hasRemainingText = std::any_of(components.begin(), components.end(), [&](int candidate) {
+                        const auto type = objectType(doc.arr[candidate]);
+                        return !removed.count(candidate) && (type == "cc.Label" || type == "cc.RichText");
+                    });
+                    if (!hasRemainingText) { removed.insert(id); changed = true; }
+                }
+                continue;
+            }
             const auto required = inheritedComponentField(objectType(doc.arr[id]), "requireComponent");
             if (required.empty()) continue;
             bool removedProvider = false, available = false;
@@ -1317,12 +1705,29 @@ ComponentRemoval EditDocument::removeComponent(int nodeId, int componentId) {
 }
 std::string storageKey(const ordered_json& object, const Property& p) {
     if (!p.key.empty() && p.key[0] == '@') return p.key;
+    if (pr::dxwidget::isSizeAnchorField(p.name) && objectType(object) == "cc.Widget") return p.key;
+    if (p.key != p.name && pr::dxlayout::isCellMarginField(p.key) && objectType(object) == pr::dxlayout::cellMarginType)
+        return p.key;
     for (const auto& k : std::vector<std::string>{p.key, "_" + p.name, "_N$" + p.name, p.name})
         if (object.contains(k)) return k;
     for (const auto& k : p.aliases) if (object.contains(k)) return k;
     return p.key;
 }
 ordered_json propertyValue(const ordered_json& o, const Property& p) {
+    if ((p.name == pr::dxwidget::width || p.name == pr::dxwidget::height) &&
+        p.type == "Boolean" && objectType(o) == "cc.Widget")
+        return pr::dxwidget::enabled(o, p.name.c_str());
+    if (p.name == kAutoEtc && objectType(o) == kLabelType) return labelAutoEllipsisEnabled(o);
+    if (p.name == kAutoTip && objectType(o) == kLabelType)
+        return pr::firstNonNull(o, "_autoTip", "_N$autoTip", kAutoTip) == true;
+    if (p.name == "buttonTipsAlignment" && p.enums.is_object() && needsHoverTipAlignmentUpdate(o))
+        return pr::normalizeDxHoverTipAlignment(0);
+    if (p.key != p.name && pr::dxlayout::isCellMarginField(p.key) && objectType(o) == pr::dxlayout::cellMarginType) {
+        const auto& value = pr::firstNonNull(o, p.key.c_str(), p.name.c_str());
+        return value.is_number() ? value : p.fallback;
+    }
+    if (p.name == "wrapRowReverse" && objectType(o) == "cc.Layout")
+        return pr::dxlayout::wrapRowsReversed(o);
     const std::string key = storageKey(o, p);
     const int mask = flagMask(key);
     if (mask) return (o.value(flagsKey(key), 0) & mask) != 0;
@@ -1342,9 +1747,10 @@ ordered_json propertyValue(const ordered_json& o, const Property& p) {
     if (o.contains(key)) return o[key];
     return p.fallback;
 }
-std::vector<Property> properties(const ordered_json& o, PropertyList list) {
+std::vector<Property> properties(const ordered_json& o, PropertyList list, bool dxProject) {
     std::vector<Property> out;
     const std::string t = objectType(o);
+    if (!dxProject && (t == dxbutton::localizationType || dxcomponent::displayName(t))) return out;
     if (t == "cc.Node") {
         for (auto j : ordered_json::array({
             {{"name", "position"}, {"key", "@position"}, {"label", "Position"}},
@@ -1367,10 +1773,20 @@ std::vector<Property> properties(const ordered_json& o, PropertyList list) {
                    ((p.storedOnly || p.name == "materials" || p.name == "srcBlendFactor" || p.name == "dstBlendFactor") && !o.contains(storageKey(o, p))) ||
                    (p.readOnly && !o.contains(storageKey(o, p)));
         }), out.end());
+        if (dxProject && t == kSpriteExtType)
+            out.push_back(fromJson({{"name", kBackgroundBlurKey}, {"label", "实时背景模糊"}, {"type", "Boolean"},
+                {"tooltip", "按精灵贴图的 Alpha 模糊下层内容。预览游戏场景时，可将场景截图作为临时参考图排在此节点之前。"}, {"default", false}}));
     }
+    const bool dxLayout = dxProject && t == "cc.Layout";
+    const bool wrap = dxLayout && pr::dxlayout::layoutType(o) == pr::dxlayout::wrap;
     std::set<std::string> used;
     for (auto& p : out) {
         applyExtraTooltip(t, p);
+        if (dxProject && t == "cc.ButtonExt" && p.name == "freedrag") {
+            p.key = "_freedrag";
+            p.type = "Boolean";
+            p.tooltip = "自由拖动按钮自身。与 Button Target Drag 互斥，最后启用的模式生效。";
+        }
         if ((t == "cc.Node" && (p.name == "anchorPoint" || p.name == "scale")) ||
             (isAssignable(t, "cc.Sprite") && (p.name == "fillCenter" || p.name == "fillStart" || p.name == "fillRange")))
             p.wheelStep = 0.1;
@@ -1386,6 +1802,21 @@ std::vector<Property> properties(const ordered_json& o, PropertyList list) {
         }
         if (p.type == "cc.HorizontalAlign") p.enums = {{"LEFT", 0}, {"CENTER", 1}, {"RIGHT", 2}};
         if (p.type == "cc.VerticalAlign") p.enums = {{"TOP", 0}, {"CENTER", 1}, {"BOTTOM", 2}};
+        if (dxLayout && p.name == "type") p.enums["WRAP"] = pr::dxlayout::wrap;
+        if (dxLayout && (p.name == "horizontalDirection" || p.name == "verticalDirection")) {
+            p.enums["CENTER"] = pr::dxlayout::center;
+            p.tooltip = p.name == "horizontalDirection"
+                ? "居中时从左到右排列。横向起排的网格各行独立居中，纵向起排的网格将所有列一起居中。"
+                : "居中时从上到下排列。纵向起排的网格各列独立居中，横向起排的网格将所有行一起居中。";
+            if (wrap) {
+                const bool horizontal = p.name == "horizontalDirection";
+                p.label = horizontal ? "行水平对齐" : "整组垂直对齐";
+                p.type = horizontal ? "WrapHorizontalAlign" : "WrapContentVerticalAlign";
+                p.enums = horizontal ? ordered_json{{"LEFT", 0}, {"CENTER", 2}, {"RIGHT", 1}}
+                                     : ordered_json{{"TOP", 1}, {"CENTER", 2}, {"BOTTOM", 0}};
+                p.tooltip = horizontal ? "设置每一行在容器中的水平位置。" : "设置所有行在容器中的垂直位置。";
+            }
+        }
         const auto k = storageKey(o, p);
         for (const auto& s : {k, p.key, p.name, "_" + p.name, "_N$" + p.name}) used.insert(s);
         used.insert(p.aliases.begin(), p.aliases.end());
@@ -1394,6 +1825,12 @@ std::vector<Property> properties(const ordered_json& o, PropertyList list) {
     if (t == "cc.Widget") used.insert("_alignFlags");
     for (auto it = o.begin(); it != o.end(); ++it) {
         if (used.count(it.key()) || isInternalField(it.key())) continue;
+        if (t == "cc.Widget" && pr::dxwidget::isSizeAnchorField(it.key())) continue;
+        if (t == "cc.Layout" && (pr::dxlayout::isSpacingModeField(it.key()) ||
+            it.key() == pr::dxlayout::wrapRowReverse || it.key() == pr::dxlayout::wrapItemAlign)) continue;
+        if (t == kSpriteExtType && it.key() == kBackgroundBlurKey) continue;
+        if (t == kLabelExtType && isLabelSchemeField(it.key())) continue;
+        if ((t == kLabelType || t == kLabelExtType) && isLabelOverflowOption(it.key())) continue;
         if (t == "cc.Node" && it.key() == "_active") continue;
         Property p; p.name = p.key = it.key(); p.label = cleanLabel(p.key); p.fallback = it.value();
         p.array = it.value().is_array();
@@ -1408,23 +1845,124 @@ std::vector<Property> properties(const ordered_json& o, PropertyList list) {
         out.push_back(std::move(p));
     }
     applyDisplayOrder(t, out, list);
+    if (dxLayout) {
+        out.push_back(fromJson({{"name", "wrapItemVerticalAlign"}, {"key", pr::dxlayout::wrapItemAlign},
+            {"label", "同行垂直对齐"}, {"type", "WrapItemVerticalAlign"}, {"default", 2},
+            {"enum", {{"TOP", 0}, {"CENTER", 1}, {"BOTTOM", 2}}}}));
+        out.push_back(fromJson({{"name", "wrapRowReverse"}, {"key", pr::dxlayout::wrapRowReverse},
+            {"label", "从下往上换行"}, {"type", "Boolean"}, {"default", false}}));
+        for (const auto axis : {'X', 'Y'}) {
+            const auto gap = std::string("spacing") + axis;
+            const auto after = std::find_if(out.begin(), out.end(), [&](const Property& p) { return p.name == gap; });
+            out.insert(after == out.end() ? after : std::next(after), fromJson({
+                {"name", std::string("spacingMode") + axis},
+                {"key", axis == 'X' ? pr::dxlayout::spacingModeX : pr::dxlayout::spacingModeY},
+                {"label", std::string("Spacing Mode ") + axis}, {"type", "SpacingMode"},
+                {"default", pr::dxlayout::fixed},
+                {"enum", {{"FIXED", pr::dxlayout::fixed}, {"SPACE_AROUND", pr::dxlayout::spaceAround}}},
+                {"tooltip", "固定使用设定间距。平均分布保留设定间距，再均分剩余空间，排列两端各留半份。"}
+            }));
+        }
+    }
+    if (dxProject && t == "cc.Widget") {
+        const auto& sizeFields = widgetSizeProperties();
+        out.insert(out.end(), sizeFields.begin(), sizeFields.end());
+    }
+    if (dxProject && t == kLabelType && labelAutoEllipsisEnabled(o)) {
+        const auto overflow = std::find_if(out.begin(), out.end(), [](const Property& field) {
+            return field.name == "overflow";
+        });
+        if (overflow != out.end()) {
+            overflow->readOnly = true;
+            overflow->tooltip = "自动省略号开启时，Overflow 固定为 CLAMP";
+        }
+    }
+    if (dxProject && t == kLabelType && list == PropertyList::All) {
+        out.push_back(fromJson({{"name", kAutoEtc}, {"key", "_autoEtc"}, {"label", "自动省略号"},
+            {"type", "Boolean"}, {"default", false},
+            {"tooltip", "开启后自动设为 CLAMP 并关闭自动换行。使用字体资源或字体方案的横排单行文字超宽时显示省略号。"}}));
+        out.push_back(fromJson({{"name", kAutoTip}, {"key", "_autoTip"}, {"label", "Tips 全显"},
+            {"type", "Boolean"}, {"default", false},
+            {"tooltip", "使用字体资源或字体方案的横排单行 Label，在 CLAMP 且关闭自动换行时，超宽显示省略号，悬停显示原文。"}}));
+    }
+    if (dxProject && t == kLabelExtType) {
+        auto fontScheme = fromJson({{"name", kLabelFontScheme}, {"label", "Font Scheme"},
+            {"type", "Integer"}, {"default", -1}, {"min", -1}, {"max", INT32_MAX},
+            {"tooltip", "设置同节点 Label 的字体方案"}});
+        auto colorScheme = fromJson({{"name", kLabelColorScheme}, {"label", "Color Scheme"},
+            {"type", "String"}, {"default", ""},
+            {"tooltip", "优先使用颜色方案，其次使用字体方案字色或节点颜色"}});
+        const auto fontId = std::find_if(out.begin(), out.end(), [](const Property& p) { return p.name == "fontID"; });
+        out.insert(fontId == out.end() ? fontId : std::next(fontId), {std::move(fontScheme), std::move(colorScheme)});
+        if (list == PropertyList::All)
+            out.push_back(fromJson({{"name", kLabelUseNodeColor}, {"type", "Boolean"}, {"default", false}}));
+    }
+    if (dxProject && (t == kScrollViewType || t == kScrollbarType)) {
+        const auto& fields = dxScrollbarProperties(t);
+        for (const auto& field : fields) {
+            out.erase(std::remove_if(out.begin(), out.end(), [&](const Property& property) {
+                return property.name == field.name || property.key == field.key ||
+                    property.key == "_" + field.name || property.key == "_N$" + field.name;
+            }), out.end());
+        }
+        const auto previous = std::find_if(out.begin(), out.end(), [&](const Property& property) {
+            return property.name == (t == kScrollViewType ? "bounceDuration" : "handle");
+        });
+        out.insert(previous == out.end() ? previous : std::next(previous), fields.begin(), fields.end());
+    }
+    if (t == "cc.Button") dxbutton::addProperties(out, dxProject);
+    if (t == "cc.Toggle") dxtoggle::addProperties(out, dxProject, list == PropertyList::All);
+    if (dxProject && t == "cc.ButtonExt") dxtoggle::addLegacyProperties(out, list == PropertyList::All);
+    if (dxbutton::hasHoverAnimation(t)) dxbutton::addHoverAnimationProperties(out, dxProject);
     return out;
 }
-Property propertyFor(const ordered_json& o, const std::string& key) {
+Property propertyFor(const ordered_json& o, const std::string& key, bool dxProject) {
     if (key == "_name" || key == "_active" || key == "_enabled") {
         Property p; p.name = p.key = key; p.label = cleanLabel(key);
+        p.readOnly = !dxProject && dxcomponent::displayName(objectType(o));
         p.fallback = key == "_name" ? ordered_json("") : ordered_json(true);
         applyExtraTooltip(key == "_enabled" ? "cc.Component" : objectType(o), p);
         return p;
     }
-    for (const auto& p : properties(o))
+    for (const auto& p : properties(o, PropertyList::All, dxProject))
         if (p.key == key || p.name == key || storageKey(o, p) == key || "_" + p.name == key || "_N$" + p.name == key ||
             std::find(p.aliases.begin(), p.aliases.end(), key) != p.aliases.end()) return p;
     Property p; p.name = p.key = key; p.label = cleanLabel(key);
     if (o.contains(key)) p.fallback = o[key];
-    p.readOnly = isInternalField(key) && key != "_name" && key != "_enabled";
+    const auto type = objectType(o);
+    p.readOnly = (!dxProject && (dxcomponent::displayName(type) || (type == "cc.Button" && dxbutton::ownsField(key)) ||
+                 (type == "cc.Toggle" && dxtoggle::ownsField(key)) ||
+                 (type == "cc.Widget" && pr::dxwidget::isSizeAnchorField(key)) ||
+                 (type == "cc.Layout" && (pr::dxlayout::isSpacingModeField(key) ||
+                    key == pr::dxlayout::wrapRowReverse || key == pr::dxlayout::wrapItemAlign)) ||
+                 (dxbutton::hasHoverAnimation(type) && dxbutton::hoverAnimationField(key)))) ||
+                 (isInternalField(key) && key != "_name" && key != "_enabled") ||
+                 (!dxProject && key == kBackgroundBlurKey && type == kSpriteExtType) ||
+                 (!dxProject && type == kLabelExtType && isLabelSchemeField(key)) ||
+                 ((!dxProject || type == kLabelExtType) && (type == kLabelType || type == kLabelExtType) &&
+                    isLabelOverflowOption(key)) ||
+                 (!dxProject && type == dxbutton::localizationType && (key == "tablePath" || key == "key"));
     applyExtraTooltip(objectType(o), p);
     return p;
+}
+std::string widgetSizeTargetError(const ordered_json& objects, int widget, int target) {
+    const int owner = nodeOfComponent(objects, widget);
+    if (owner == target) return "尺寸目标不能是当前节点";
+    if (!nodeBelongsToPrefab(objects, owner) || !nodeBelongsToPrefab(objects, target))
+        return "尺寸目标必须是同一预制内的节点";
+    return {};
+}
+std::string widgetPositionTargetError(const ordered_json& objects, int widget, int target, bool dxProject) {
+    const int owner = nodeOfComponent(objects, widget);
+    if (!dxProject)
+        return isNodeAncestor(objects, target, owner) ? "" : "Widget Target 必须是当前节点的祖先";
+    if (owner == target && owner >= 0) return "Widget Target 不能是当前节点";
+    if (!nodeBelongsToPrefab(objects, owner) || !nodeBelongsToPrefab(objects, target))
+        return "Widget Target 必须是同一预制内的节点";
+    return {};
+}
+bool labelAutoEllipsisEnabled(const ordered_json& label) {
+    return pr::firstNonNull(label, "_autoEtc", "_N$autoEtc", kAutoEtc) == true;
 }
 ordered_json labelOverflowForWritingMode(const ordered_json& label, const ordered_json& overflow) {
     if (overflow != 3 && overflow != 5) return overflow;
@@ -1539,8 +2077,26 @@ void EditDocument::markDirtyId(int id) {
     dirtyAll = true;
 }
 bool EditDocument::validObject(int id) const { return id >= 0 && id < int(doc.arr.size()) && doc.arr[id].is_object(); }
+bool EditDocument::isDxProject() const {
+    const auto& path = projectContextPath();
+    if (path != projectContextPath_) {
+        isDxProject_ = !pr::hdProjectRoot(path.u8string()).empty();
+        projectContextPath_ = path;
+    }
+    return isDxProject_;
+}
+std::vector<Property> EditDocument::listProperties(int id, PropertyList list) const {
+    if (!validObject(id)) return {};
+    return properties(doc.arr[id], list, isDxProject());
+}
+Property EditDocument::describeProperty(int id, const std::string& key) const {
+    if (!validObject(id)) return {};
+    return propertyFor(doc.arr[id], key, isDxProject());
+}
+void EditDocument::setUntitledPrefabDirectory(const fs::path& dir) {
+    untitledPrefabDirectory_ = dir;
+}
 void EditDocument::createEmpty(const fs::path& prefabDirectory) {
-    untitledPrefabDirectory_ = prefabDirectory;
     auto root = nodeTemplate("NewPrefab", -1, 2);
     root["_parent"] = nullptr;
     doc = PrefabDoc{};
@@ -1551,6 +2107,7 @@ void EditDocument::createEmpty(const fs::path& prefabDirectory) {
     std::replace(identity_.begin(), identity_.end(), '/', '_');
     std::replace(identity_.begin(), identity_.end(), '+', '-');
     untitled_ = true;
+    setUntitledPrefabDirectory(prefabDirectory);
     saved = doc.arr; sourceBytes.clear(); modified = false;
     activeChanges.clear(); removedObjects.clear(); dirtyNodeIds.clear();
     refreshObjectTokens(true); ++revision; clearHistory(); dirtyAll = true;
@@ -1566,19 +2123,33 @@ std::string EditDocument::load(const fs::path& p) {
     doc = std::move(next); saved = doc.arr; sourceBytes = std::move(bytes); modified = false;
     identity_ = componentPathKey(p);
     untitled_ = false;
+    projectContextPath_.clear();
+    isDxProject_ = false;
     activeChanges.clear(); removedObjects.clear(); refreshObjectTokens(true); ++revision;
     clearHistory();
     dirtyAll = true;
     return "";
 }
+void EditDocument::completeSavedHoverTipAlignments() {
+    if (std::none_of(doc.arr.begin(), doc.arr.end(), needsHoverTipAlignmentUpdate)) return;
+    completeHoverTipAlignments(doc.arr);
+    // Zero and three denote the same direction. Apply the change to history so undoing
+    // an unrelated edit does not make an equivalent direction look like an unsaved change.
+    for (auto& state : undoHistory_) completeHoverTipAlignments(state.objects);
+    for (auto& state : redoHistory_) completeHoverTipAlignments(state.objects);
+    if (historyDepth_) completeHoverTipAlignments(historyBefore_.objects);
+}
 std::string EditDocument::save() {
     lastHistoryMergeGroup_ = 0;
     if (isUntitled()) return "未命名预制需要先选择保存位置";
-    if (!modified && std::none_of(doc.arr.begin(), doc.arr.end(), needsLabelStringAlias)) return "";
+    const bool dxProject = isDxProject();
+    if (!modified && std::none_of(doc.arr.begin(), doc.arr.end(), [&](const ordered_json& object) {
+        return needsLabelStringAlias(object) || (dxProject && needsHoverTipAlignmentUpdate(object));
+    })) return "";
     ordered_json snapshot;
     auto err = compactSaveSnapshot(doc.arr, snapshot);
     if (!err.empty()) return err;
-    completeLabelStringAliases(snapshot);
+    prepareSaveSnapshot(snapshot, dxProject);
     PrefabDoc output = doc;
     output.arr = std::move(snapshot);
     const auto bytes = output.serialize();
@@ -1587,6 +2158,7 @@ std::string EditDocument::save() {
     if (!readFileBin(doc.path, now, err)) return err;
     if (now != sourceBytes) return "源 prefab 已被外部修改，未覆盖文件；请保留修改并处理冲突";
     if (!writeFileBin(doc.path, bytes, err)) return err;
+    if (dxProject) completeSavedHoverTipAlignments();
     saved = doc.arr; sourceBytes = bytes; modified = false;
     return "";
 }
@@ -1619,12 +2191,14 @@ std::string EditDocument::saveAs(const fs::path& path, bool overwrite) {
     ordered_json snapshot;
     const auto compactError = compactSaveSnapshot(doc.arr, snapshot);
     if (!compactError.empty()) return compactError;
-    completeLabelStringAliases(snapshot);
+    const bool dxProject = isDxProject();
+    prepareSaveSnapshot(snapshot, dxProject);
     PrefabDoc output = doc;
     output.arr = std::move(snapshot);
     const auto bytes = output.serialize();
     std::string error;
     if (!writeFileBin(absolute, bytes, error)) return error;
+    if (dxProject) completeSavedHoverTipAlignments();
     doc.path = absolute; saved = doc.arr; sourceBytes = bytes; modified = false; untitled_ = false;
     return {};
 }
@@ -1638,6 +2212,12 @@ ordered_json EditDocument::value(int id, const std::string& pointer) const {
     if (!validObject(id)) return nullptr;
     try { return doc.arr[id].at(ordered_json::json_pointer(pointer)); } catch (...) { return nullptr; }
 }
+int EditDocument::editBoxPlaceholderLabel(int id) const {
+    if (!validObject(id) || objectType(doc.arr[id]) != "cc.EditBox") return -1;
+    const auto& box = doc.arr[id];
+    const int target = refId(propertyValue(box, propertyFor(box, "placeholderLabel")));
+    return validObject(target) && isAssignable(objectType(doc.arr[target]), "cc.Label") ? target : -1;
+}
 std::string EditDocument::setProperty(int id, const Property& p, const ordered_json& value) {
     HistoryTransaction transaction(*this);
     if (!validObject(id)) return "属性对象不存在";
@@ -1645,14 +2225,51 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
     // 不信任调用方携带的 Property 描述：重新从当前对象解析，确保别名、只读、
     // 枚举和结构类型始终采用同一份 Inspector 元数据。
     if (!p.key.empty()) {
-        const auto resolved = propertyFor(doc.arr[id], p.key);
+        const auto resolved = describeProperty(id, p.key);
         if (!resolved.key.empty()) property = resolved;
     }
     const auto validation = validatePropertyValue(doc.arr[id], property, value);
     if (!validation.empty()) return validation;
+    const bool widgetSizeTarget = property.name == pr::dxwidget::target && objectType(doc.arr[id]) == "cc.Widget";
+    if (widgetSizeTarget && !value.is_null()) {
+        const auto message = widgetSizeTargetError(doc.arr, id, refId(value));
+        if (!message.empty()) return message;
+    }
+    // Migrate the legacy text alongside the label edit, as Creator does on load.
+    if (property.name == "placeholder" && objectType(doc.arr[id]) == "cc.EditBox" && value.is_string() &&
+        doc.arr[id].contains("_N$placeholder") && doc.arr[id]["_N$placeholder"].is_string() &&
+        isDxProject()) {
+        const int target = editBoxPlaceholderLabel(id);
+        if (target >= 0) {
+            const auto error = setProperty(target, propertyFor(doc.arr[target], "string"), value);
+            if (!error.empty()) return error;
+            doc.arr[id].erase("_N$placeholder");
+        } else {
+            if (doc.arr[id]["_N$placeholder"] == value) return "";
+            doc.arr[id]["_N$placeholder"] = value;
+        }
+        markDirtyId(id);
+        updateDirty();
+        return "";
+    }
     auto& o = doc.arr[id];
-    const bool label = objectType(o) == "cc.Label";
+    const bool label = objectType(o) == kLabelType;
     const bool labelOverflow = label && property.name == "overflow";
+    if (label && isLabelOverflowOption(property.name) && isDxProject()) {
+        const auto previous = o;
+        const bool autoEtc = property.name == kAutoEtc;
+        writeWithExistingAliases(o, property.key.c_str(), autoEtc ? "_N$autoEtc" : "_N$autoTip",
+                                 property.name.c_str(), value);
+        if (autoEtc && value == true) {
+            writeWithExistingAliases(o, "_N$overflow", "_overflow", "overflow", 1);
+            writeWithExistingAliases(o, "_enableWrapText", "_N$enableWrapText", "enableWrapText", false);
+        }
+        if (o != previous) {
+            markDirtyId(id);
+            updateDirty();
+        }
+        return {};
+    }
     const auto normalizedOverflow = labelOverflow ? labelOverflowForWritingMode(o, value) : ordered_json{};
     const auto& v = labelOverflow ? normalizedOverflow : value;
     // Lua variable arrays store references to separate serialized objects.  Validate
@@ -1668,14 +2285,37 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
         }
     }
     const auto before = propertyValue(o, property);
+    const auto type = objectType(o);
+    const bool dxLayout = type == "cc.Layout" && isDxProject();
+    if (dxLayout && property.name == "wrapRowReverse") {
+        if (before != v) {
+            o[pr::dxlayout::wrapRowReverse] = v == true ? 1 : 0;
+            markDirtyId(id);
+            updateDirty();
+        }
+        return {};
+    }
+    const bool dxScrollbar = (type == kScrollViewType || type == kScrollbarType) && isDxProject();
+    const bool dxScrollbarField = dxScrollbar && std::any_of(dxScrollbarProperties(type).begin(),
+        dxScrollbarProperties(type).end(), [&](const Property& field) { return field.name == property.name; });
+    const bool turnOnDragMode = v == true &&
+        ((type == dxcomponent::buttonDrag && property.name == "_enabled") ||
+         (type == "cc.ButtonExt" && property.name == "freedrag")) && isDxProject();
+    const int dragPeer = turnOnDragMode ? otherEnabledDragMode(doc.arr, id) : -1;
     const bool labelString = label && property.name == "string";
     const bool completeLabelString = labelString &&
         (!o.contains("_string") || o["_string"] != v || !o.contains("_N$string") || o["_N$string"] != v);
-    if (before == v && !completeLabelString) return "";
-    const std::string k = storageKey(o, property);
-    if (before.is_boolean() && !v.is_boolean()) return "需要布尔值";
-    if (before.is_string() && !v.is_string()) return "需要字符串";
-    if (before.is_number() && !v.is_number()) return "需要数值";
+    if (before == v && !completeLabelString && dragPeer < 0) return "";
+    const std::string k = dxScrollbarField ? property.key : storageKey(o, property);
+    if (dxScrollbar && !v.is_null()) {
+        const auto error = dxScrollbarReferenceError(doc.arr, id, property.name, refId(v));
+        if (!error.empty()) return error;
+    }
+    if (!widgetSizeTarget) {
+        if (before.is_boolean() && !v.is_boolean()) return "需要布尔值";
+        if (before.is_string() && !v.is_string()) return "需要字符串";
+        if (before.is_number() && !v.is_number()) return "需要数值";
+    }
     if (!property.array && !property.type.empty() && property.enums.is_null() && !v.is_null()) {
         if (isAssetType(property.type) && (!v.is_object() || !v.contains("__uuid__") || !v["__uuid__"].is_string() || v["__uuid__"].get<std::string>().empty()))
             return "需要资源引用";
@@ -1686,16 +2326,106 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
         if (!validObject(ref)) return "节点或组件引用无效";
         const auto targetType = objectType(doc.arr[ref]);
         if (property.type == "cc.Node" && targetType != "cc.Node") return "需要节点引用";
+        if (type == dxcomponent::buttonDrag && property.name == "dragTarget" && !nodeBelongsToPrefab(doc.arr, ref))
+            return "拖动目标必须属于当前预制";
         if (!property.type.empty() && property.type != "cc.Node" && !isValueObjectType(property.type) &&
             property.type.rfind("cc.", 0) == 0 && !isAssetType(property.type) && !isAssignable(targetType, property.type) &&
             !(property.type == "cc.Component" && nodeOfComponent(doc.arr, ref) >= 0))
             return "组件引用类型不匹配";
-        if (objectType(o) == "cc.Widget" && property.name == "target") {
-            bool ancestor = false;
-            for (int n = nodeOfComponent(doc.arr, id), count = 0; n >= 0 && count++ < int(doc.arr.size());) {
-                n = parentNodeId(doc.arr, n); if (n == ref) { ancestor = true; break; }
+        if (type == "cc.Widget" && property.name == "target") {
+            const auto message = widgetPositionTargetError(doc.arr, id, ref, isDxProject());
+            if (!message.empty()) return message;
+        }
+    }
+    const bool localization = type == dxbutton::localizationType;
+    const bool tips = type == "cc.Button" || type == "cc.Toggle";
+    if ((localization || tips) && (property.name == "_enabled" ||
+        (localization && (property.name == "tablePath" || property.name == "key")) ||
+        (tips && (property.name == "buttonTipsEnabled" || property.name == "buttonTipsTable" ||
+                  property.name == "buttonTipsKey"))) && isDxProject()) {
+        auto proposed = o;
+        proposed[property.name] = v;
+        if ((localization && property.name == "tablePath") || (tips && property.name == "buttonTipsTable")) {
+            const auto value = pr::strOr(v, "");
+            const auto table = localization ? value : dxbutton::trim(value);
+            if (!table.empty() && !pr::isDxStringTable(table)) return "无效的 DX 字符串表";
+        }
+        if (localization && !dxbutton::activeStringTable(proposed).empty() &&
+            !dxbutton::hasTextComponent(doc.arr, nodeOfComponent(doc.arr, id)))
+            return "需要同节点的 Label 或 RichText";
+        const auto table = dxbutton::storedStringTable(proposed);
+        if (!table.empty() && table != dxbutton::storedStringTable(o)) {
+            const auto message = dxbutton::tableLimit(doc.arr, dxbutton::storedStringTables(doc.arr, id, table));
+            if (!message.empty()) return message;
+        }
+    }
+    const bool dxButton = type == "cc.Button" && isDxProject();
+    const bool dxToggle = type == "cc.Toggle" && isDxProject();
+    const bool legacyToggle = type == "cc.ButtonExt" && isDxProject() &&
+        dxbutton::component(doc.arr, nodeOfComponent(doc.arr, id), "cc.Toggle") >= 0;
+    if (dxButton || dxToggle || legacyToggle) {
+        if (dxButton && property.name == "buttonHitPolygon" && !v.get_ref<const std::string&>().empty()) {
+            try {
+                const auto normalized = polygon::storage(polygon::read(v.get_ref<const std::string&>()));
+                if (normalized != v) return setProperty(id,property,normalized);
+            } catch (const std::exception& ex) { return ex.what(); }
+        }
+        const auto effectEnabled = dxButton ? "buttonSFXEnabled" : dxtoggle::effectsEnabled;
+        const bool enablingEffects = property.name == effectEnabled && v == true;
+        const bool settingEffect = dxButton ? dxbutton::effectField(property.name) : dxtoggle::effectField(property.name);
+        if (settingEffect && !v.is_null()) {
+            const auto message = dxbutton::effectReferenceError(doc.arr, id, refId(v));
+            if (!message.empty()) return message;
+        }
+        if (enablingEffects) {
+            if (!dxButton) {
+                const int peer = dxToggle ? dxtoggle::buttonExtension(doc.arr, id)
+                    : dxbutton::component(doc.arr, nodeOfComponent(doc.arr, id), "cc.Toggle");
+                if (peer >= 0 && pr::member(doc.arr[peer], dxtoggle::effectsEnabled) == true)
+                    return "同一个 Toggle 只能在本组件或 ButtonExt 上配置状态特效";
             }
-            if (!ancestor) return "Widget Target 必须是当前节点的祖先";
+            for (auto slot = o.begin(); slot != o.end(); ++slot) {
+                const bool effect = dxButton ? dxbutton::effectField(slot.key()) : dxtoggle::effectField(slot.key());
+                if (!effect || slot->is_null()) continue;
+                const auto message = dxbutton::effectReferenceError(doc.arr, id, refId(*slot));
+                if (!message.empty()) return message;
+            }
+        }
+        const auto useScheme = [&](const std::string& key) {
+            return dxButton ? dxbutton::schemeField(key) : dxtoggle::fontField(key);
+        };
+        if (property.name == "labelTransTarget") {
+            const int target = refId(v);
+            // New Toggle labels keep their preconfigured states on the first bind.
+            const bool resetStates = v.is_null() || (dxButton && before.is_null());
+            if (!v.is_null()) {
+                auto message = dxbutton::referenceError(doc.arr, id, property.name, target);
+                if (!message.empty()) return message;
+                bool styled = false;
+                for (auto item = o.begin(); item != o.end(); ++item)
+                    styled |= useScheme(item.key()) && pr::numOr(*item, -1) >= 0;
+                if (!resetStates && styled) {
+                    message = dxbutton::schemeTargetError(doc.arr, id, target);
+                    if (!message.empty()) return message;
+                }
+            }
+            if (resetStates) {
+                for (auto item = o.begin(); item != o.end(); ++item)
+                    if (useScheme(item.key())) *item = -1;
+                if (dxButton) for (const auto& state : dxbutton::states)
+                    if (o.contains(state.color)) o[state.color] = {{"__type__", "cc.Color"}, {"r",255},{"g",255},{"b",255},{"a",255}};
+            }
+        }
+        if (useScheme(property.name) && v != -1) {
+            auto message = dxbutton::schemeTargetError(doc.arr, id, refId(o.value("labelTransTarget", ordered_json{})));
+            if (!message.empty()) return message;
+            const auto& path = projectContextPath();
+            const auto root = pr::hdProductUiRoot(pr::hdProjectRoot(path.u8string()));
+            if (root.empty()) return "未设置 DX 资源目录";
+            const auto choices = dxbutton::fontChoices(u8path(root) / "Scheme/Elem/Font.ini", message);
+            if (!message.empty()) return message;
+            if (std::none_of(choices.begin(), choices.end(), [&](const auto& entry){ return entry == v; }))
+                return "字体方案已不存在";
         }
     }
     if (k == "@position" || k == "@scale" || k == "@rotation") {
@@ -1732,10 +2462,30 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
         o[flagsKey(k)] = flags;
         if (id < int(saved.size()) && !saved[id].contains(flagsKey(k)) && flags == 0) o.erase(flagsKey(k));
     } else {
+        if (type == "cc.Widget" && property.name == "target" && isDxProject()) {
+            const int owner = nodeOfComponent(doc.arr, id);
+            if (!v.is_null() && isNodeAncestor(doc.arr, owner, refId(v))) {
+                const auto& source = doc.arr[owner];
+                const auto position = propertyValue(source, propertyFor(source, "@position"));
+                const auto& size = pr::member(source, "_contentSize");
+                o["_descendantBaseline"] = {{"x", pr::numOr(pr::member(position, "x"), 0)},
+                    {"y", pr::numOr(pr::member(position, "y"), 0)},
+                    {"width", std::max(0.0, pr::numOr(pr::member(size, "width"), 0))},
+                    {"height", std::max(0.0, pr::numOr(pr::member(size, "height"), 0))}};
+            } else {
+                o.erase("_descendantBaseline");
+            }
+        }
+        if (dxLayout && property.name == "verticalDirection" &&
+            pr::dxlayout::layoutType(o) == pr::dxlayout::wrap &&
+            pr::intOr(pr::member(o, pr::dxlayout::wrapRowReverse), -1) == -1) {
+            o[pr::dxlayout::wrapRowReverse] = pr::dxlayout::wrapRowsReversed(o) ? 1 : 0;
+        }
         o[k] = v;
         if (k == "_active") activeChanges.insert(id);
         for (const auto& alias : std::vector<std::string>{property.key, property.name, "_" + property.name, "_N$" + property.name})
-            if (o.contains(alias) && alias != k && (o[alias].type() == v.type() || (o[alias].is_number() && v.is_number()))) o[alias] = v;
+            if (o.contains(alias) && alias != k && (dxScrollbarField || o[alias].type() == v.type() ||
+                (o[alias].is_number() && v.is_number()))) o[alias] = v;
         for (const auto& alias : property.aliases) if (o.contains(alias)) o[alias] = v;
         if ((objectType(o) == "cc.Label" || objectType(o) == "cc.RichText") && property.name == "font")
             o["_isSystemFontUsed"] = v.is_null();
@@ -1758,6 +2508,10 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
         if (id < int(saved.size()) && property.name == "font" && v.is_null() && !saved[id].contains("_isSystemFontUsed")) o.erase("_isSystemFontUsed");
     }
     markDirtyId(id);
+    if (dragPeer >= 0) {
+        disableDragMode(doc.arr[dragPeer]);
+        markDirtyId(dragPeer);
+    }
     if (k == "_active" && v == true && isNode(o) && nodeActiveInHierarchy(doc.arr, id)) {
         if (enableBranchComponents(doc.arr, id)) dirtyAll = true;
     } else if (k == "_enabled" && v == true && objectType(o) == "cc.PersistentUUID" &&
@@ -1781,6 +2535,33 @@ std::string EditDocument::setTextDuringEdit(int id, const std::string& pointer, 
     HistoryTransaction transaction(*this, session);
     return set(id, pointer, value);
 }
+std::string EditDocument::setDxStringBinding(int id, const std::string& table, const std::string& key) {
+    if (!isDxProject() || !validObject(id)) return "需要有效的 DX 多语言绑定组件";
+    const auto type = objectType(doc.arr[id]);
+    if (!dxbutton::usesStringBinding(type)) return "组件不支持多语言词条";
+    if (table.empty() != key.empty()) return "需要同时选择字符串表和词条";
+    if (!table.empty() && !pr::isDxStringTable(table)) return "无效的 DX 字符串表";
+
+    const bool localization = type == dxbutton::localizationType;
+    if (localization && !table.empty()) {
+        const int node = nodeOfComponent(doc.arr, id);
+        if (!dxbutton::hasTextComponent(doc.arr, node)) return "需要同节点的 Label 或 RichText";
+        if (dxbutton::component(doc.arr, node, "cc.ClearFlag") >= 0) return "ClearFlag 节点无法绑定词条";
+    }
+
+    const auto* tableProperty = localization ? "/tablePath" : "/buttonTipsTable";
+    const auto* keyProperty = localization ? "/key" : "/buttonTipsKey";
+    if (value(id, tableProperty) == table && value(id, keyProperty) == key) return {};
+    return applyAtomic([&](EditDocument& next) {
+        if (key.empty() || (!localization && dxbutton::trim(key).empty())) {
+            if (auto error = next.set(id, keyProperty, key); !error.empty()) return error;
+            return next.set(id, tableProperty, table);
+        }
+        if (auto error = next.set(id, tableProperty, table); !error.empty()) return error;
+        return next.set(id, keyProperty, key);
+    });
+}
+
 std::string EditDocument::set(int id, const std::string& pointer, const ordered_json& v) {
     if (!validObject(id)) return "属性对象不存在";
     if (!finite(v)) return "数值必须是有限数";
@@ -1790,7 +2571,7 @@ std::string EditDocument::set(int id, const std::string& pointer, const ordered_
         auto top = p;
         while (!top.parent_pointer().empty()) top = top.parent_pointer();
         const auto root = top.back();
-        const Property prop = propertyFor(doc.arr[id], root);
+        const Property prop = describeProperty(id, root);
         const std::string suffix = pointer.substr(1 + pointerToken(root).size());
         if (suffix.empty()) return setProperty(id, prop, v);
         auto object = propertyValue(doc.arr[id], prop);
@@ -1936,6 +2717,9 @@ std::shared_ptr<EditDocument> EditDocument::previewSnapshot() const {
     result->revision = revision;
     result->identity_ = identity_;
     result->untitled_ = untitled_;
+    result->untitledPrefabDirectory_ = untitledPrefabDirectory_;
+    result->projectContextPath_ = projectContextPath_;
+    result->isDxProject_ = isDxProject_;
     result->modified = modified;
     result->objectTokens_ = objectTokens_;
     return result;

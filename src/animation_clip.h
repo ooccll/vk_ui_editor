@@ -11,6 +11,7 @@
 namespace pr {
 
 struct PrefabTree;
+struct Bounds;
 
 struct AnimationClipInfo {
     std::string path;
@@ -52,7 +53,7 @@ bool applyAnimationClip(ordered_json& prefab, const ordered_json& clip,
 // 将采样后的动画属性应用到已完成 Widget/Layout 的渲染树。Cocos Creator
 // 在布局完成后驱动 Animation，因此这里必须覆盖布局阶段可能重写的局部变换。
 bool applyAnimationOverrides(PrefabTree& tree, const AnimationApplyReport& report,
-                             std::string& err);
+                             std::string& err, const Bounds* dxWidgetCanvas = nullptr);
 
 // 从节点的 cc.Animation 组件取得默认 Clip UUID；没有默认 Clip 时返回空串。
 std::string defaultAnimationClipRef(const ordered_json& prefab, int nodeId);

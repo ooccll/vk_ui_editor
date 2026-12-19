@@ -128,6 +128,35 @@ def check_meta_collection(run, tmp):
     print('PASS META priority, atlas companions, texture/animation references, junctions, cycles, diagnostics, cancellation and project isolation')
 
 
+def check_dx_prefab_tables(run, checkout):
+    project = checkout / 'Tools/CocosCreator/project_hd'
+    product = checkout / 'JX3Native/ui'
+    write(project / 'settings/creator-luacpp-support.json', {'path': '../../../JX3Native/ui'})
+    prefabs = [write(project / 'assets/Prefab' / name, []) for name in ('One.prefab', 'Two.prefab')]
+    for prefab in prefabs:
+        write(product / 'Prefab' / (prefab.name + '.ccreator'))
+    prefab_tab = write(product / 'Scheme/Case/UIPrefabTab.tab')
+    view_tab = write(product / 'Scheme/Case/UIViewTab.tab')
+    unrelated = write(product / 'Scheme/Case/Other.tab')
+    command(SVN, 'add', checkout, '--force')
+    command(SVN, 'commit', checkout, '-m', 'isolated DX baseline')
+
+    collected = run(prefabs=prefabs)
+    assert collected['ok'], collected
+    files = list(map(Path, collected['files']))
+    assert files.count(prefab_tab) == files.count(view_tab) == 1, collected
+    write(prefab_tab, 'new prefab mapping')
+    write(unrelated, 'unrelated changes')
+    current = run(prefabs=prefabs[:1], prepare=True)
+    assert current['ok'] and len(current['groups']) == 1, current
+    assert set(map(Path, current['groups'][0]['paths'])) == {prefab_tab}, current
+    write(view_tab, 'new view mapping')
+    pages = run(prefabs=prefabs, prepare=True)
+    assert pages['ok'] and len(pages['groups']) == 1, pages
+    assert set(map(Path, pages['groups'][0]['paths'])) == {prefab_tab, view_tab}, pages
+    print('PASS DX prefab and view mapping tables in current and all-page commit candidates')
+
+
 def main():
     base = ROOT / 'tests/out'
     base.mkdir(parents=True, exist_ok=True)
@@ -147,6 +176,7 @@ def main():
             return checkout
 
         check_meta_collection(run, tmp)
+        check_dx_prefab_tables(run, wc('DX 工作副本'))
         checkout = wc('工作 副本')
         project = checkout / 'tools/CocosCreator/project'
         assets = project / 'assets'

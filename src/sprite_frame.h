@@ -49,6 +49,10 @@ public:
     void surfaceStore(const SpriteMeta& info, int targetWidth, int targetHeight,
                       const SpriteSettings& settings, const Image& image);
     // 缓存占用字节数（调试/测试用）
+    void releaseDecoded();
+    void recordTextureUse(const std::string& path) { usedTextures_.insert(path); }
+    const std::set<std::string>& usedTextures() const { return usedTextures_; }
+    bool invalidateTextures(const std::function<bool(const std::string&)>& changed);
     size_t surfaceBytes() const { return surfaceBytes_; }
     size_t cacheBytes() const {
         size_t bytes = surfaceBytes_;
@@ -58,6 +62,7 @@ public:
 
 private:
     const AssetIndex& index_;
+    std::set<std::string> usedTextures_;
     std::map<std::string, Image> textures_;   // 对应 atlas_reader._texture_cache
 
     // 键：帧身份（AssetIndex 存活期内稳定）+ 目标尺寸 + 全部 SpriteSettings 字段

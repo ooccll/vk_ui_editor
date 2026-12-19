@@ -69,6 +69,7 @@ void loadGuiState(Application& app, WorkspaceState& st, bool preferencesOnly ) {
     }
     if (doc.contains("atlas_tools")) atlas::loadPreferences(doc["atlas_tools"]);
     loadRecentModified(app, doc);
+    loadRecentOpenDirectories(app, doc);
     loadAiPreferences(app, doc.value("ai", ordered_json::object()));
     loadPrefabGuides(app, doc);
     inspector::loadSearchHistory(doc.value("reference_search_history", ordered_json::object()));
@@ -93,7 +94,7 @@ void loadGuiState(Application& app, WorkspaceState& st, bool preferencesOnly ) {
     }
     const std::string root = pr::strOr(pr::member(doc, "prefab_root"), "");
     if (!root.empty()) {
-        st.prefabRoot = root;
+        setWorkspacePrefabRoot(st, root);
     }
     const std::string last = pr::strOr(pr::member(doc, "last_prefab"), "");
     if (!last.empty()) st.pendingRestore = last;
@@ -103,6 +104,8 @@ void loadGuiState(Application& app, WorkspaceState& st, bool preferencesOnly ) {
 
 void saveGuiState(Application& app, const WorkspaceState& st) {
     if (st.disableState) return;
+    const auto path = u8path(guiStatePath(st));
+    if (!pr::hdProjectRoot(path.u8string()).empty()) return;
     ordered_json doc = sessionStateJson(app, st);
     clearPersistedSearch(doc);
     doc["game_font"] = {{"style", app.gameFont.style}, {"directory", app.gameFont.directory}};
@@ -111,7 +114,7 @@ void saveGuiState(Application& app, const WorkspaceState& st) {
     doc["reference_search_history"] = inspector::searchHistoryJson();
     if (app.sessionReady) doc["sfx_client_root"] = app.session.lastSfxRoot;
     std::string err;
-    writeFileBin(u8path(guiStatePath(st)), doc.dump(2), err);   // 失败不打断界面（同原版）
+    writeFileBin(path, doc.dump(2), err);   // 失败不打断界面（同原版）
 }
 
 // ---------------- 预览状态（跨实例传递）+ 新开实例打开动态控件 ----------------
@@ -123,6 +126,7 @@ ordered_json buildPreviewStateJson(const WorkspaceState& st) {
     s["sprites"] = st.preview.sprites;
     s["show_background"] = st.preview.showBackground;
     s["show_text"] = !st.preview.noText;
+    if (!st.preview.dxLocale.empty()) s["dx_locale"] = st.preview.dxLocale;
     s["clip_to_canvas"] = st.canvas.clipToCanvas;
     s["wireframe"] = st.canvas.showWireframe;
     s["names"] = st.canvas.showNames;
@@ -148,6 +152,7 @@ void applyPreviewState(WorkspaceState& st, const ordered_json& s) {
     st.preview.sprites = asBool("sprites", st.preview.sprites);
     st.preview.showBackground = asBool("show_background", st.preview.showBackground);
     st.preview.noText = !asBool("show_text", !st.preview.noText);
+    st.preview.dxLocale = pr::strOr(pr::member(s, "dx_locale"), "");
     st.canvas.clipToCanvas = asBool("clip_to_canvas", st.canvas.clipToCanvas);
     st.canvas.showWireframe = asBool("wireframe", st.canvas.showWireframe);
     st.canvas.showNames = asBool("names", st.canvas.showNames);

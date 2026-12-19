@@ -89,6 +89,256 @@ ordered_json fixture() {
             {"scriptPath", "original.lua"}, {"variables", ordered_json::array()}, {"constVariables", ordered_json::array()},
             {"variablesTable", ordered_json::array()}}, prefabInfoTemplate(1, "root-info"), child, prefabInfoTemplate(1, "child-info")});
 }
+void backgroundBlurChecks(const fs::path& folder) {
+    constexpr const char* key = "bBackgroundBlur";
+    constexpr const char* path = "/bBackgroundBlur";
+    const auto dx = folder / "project_hd";
+    const auto vk = folder / "project";
+    fs::create_directories(dx);
+    fs::create_directories(vk);
+    std::string error;
+    check(writeFileBin(dx / "project.json", R"({"version":"2.4.9","ui_solution":"hd"})", error),
+        "write DX project profile");
+
+    auto legacy = fixture();
+    const int spriteExtId = int(legacy.size());
+    auto spriteExt = displayFixture("cc.SpriteExt");
+    spriteExt["node"] = mkRef(6);
+    legacy[6]["_components"].push_back(mkRef(spriteExtId));
+    legacy.push_back(spriteExt);
+    const auto original = dumpPrefab(legacy);
+    const auto dxPrefab = dx / "legacy.prefab";
+    check(writeFileBin(dxPrefab, original, error), "write legacy DX SpriteExt with no blur field");
+    EditDocument doc;
+    check(doc.load(dxPrefab).empty(), "open legacy DX SpriteExt");
+    const auto fields = doc.listProperties(spriteExtId, inspector::PropertyList::Inspector);
+    const std::vector<std::string> expected{"sync", "flippedX", "flippedY", key};
+    std::vector<std::string> names;
+    for (const auto& field : fields) names.push_back(field.name);
+    check(names == expected, "DX Inspector displays background blur after both flips");
+    const auto property = doc.describeProperty(spriteExtId, key);
+    check(property.type == "Boolean" && inspector::storageKey(doc.doc.arr[spriteExtId], property) == key &&
+        inspector::propertyValue(doc.doc.arr[spriteExtId], property) == false,
+        "missing DX property displays its Boolean default and uses the Creator storage key");
+    const auto revision = doc.revision;
+    std::string unchanged;
+    check(doc.set(spriteExtId, path, false).empty() && doc.save().empty() && doc.revision == revision &&
+        doc.doc.arr == legacy && readFileBin(dxPrefab, unchanged, error) && unchanged == original,
+        "showing or setting the legacy default does not rewrite the prefab");
+    check(!doc.set(spriteExtId, path, 1).empty() && doc.revision == revision,
+        "DX background blur rejects non-Boolean values");
+    doc.clearDirty();
+    check(doc.set(spriteExtId, path, true).empty() && doc.value(spriteExtId, path) == true &&
+        doc.revision > revision && doc.dirtyNodeIds.count(6),
+        "toggling background blur edits the SpriteExt and invalidates its preview node");
+    check(doc.undo() && !doc.doc.arr[spriteExtId].contains(key) && doc.redo() && doc.value(spriteExtId, path) == true,
+        "undo and redo restore missing and explicitly enabled values");
+    check(doc.set(spriteExtId, path, false).empty() && !doc.doc.arr[spriteExtId].contains(key) && !doc.dirty(),
+        "toggling off restores the absent field while the legacy prefab is the saved baseline");
+    check(doc.set(spriteExtId, path, true).empty() && doc.save().empty() && doc.load(dxPrefab).empty() &&
+        doc.value(spriteExtId, path) == true,
+        "enabled value survives writing and reopening the DX prefab");
+    check(doc.set(spriteExtId, path, false).empty() && doc.save().empty() && doc.load(dxPrefab).empty() &&
+        doc.value(spriteExtId, path) == false,
+        "turning a saved setting off writes an explicit false");
+
+    // Older VK components and ones with an unknown copied DX key both keep the VK Inspector.
+    legacy[spriteExtId][key] = true;
+    const auto vkPrefab = vk / "legacy.prefab";
+    check(writeFileBin(vkPrefab, dumpPrefab(legacy), error) && doc.load(vkPrefab).empty(), "open VK SpriteExt");
+    const auto vkFields = doc.listProperties(spriteExtId);
+    check(std::none_of(vkFields.begin(), vkFields.end(), [&](const auto& field) { return field.key == key; }) &&
+        !doc.set(spriteExtId, path, false).empty() && doc.value(spriteExtId, path) == true,
+        "VK hides and cannot edit the DX-specific field while preserving it as file data");
+
+    for (const auto& project : {dx, vk}) {
+        doc.createEmpty(project);
+        check(doc.applyAtomic([](EditDocument& staged) { return staged.addComponent(1, "cc.Sprite"); }).empty(),
+            "adding a Sprite to a blank prefab creates its SpriteExt dependency");
+        const auto components = compIds(doc.doc.arr, 1);
+        const auto& component = doc.doc.arr[components.front()];
+        check(components.size() == 2 && inspector::objectType(component) == "cc.SpriteExt" &&
+            (project == dx ? component.contains(key) && component[key] == false : !component.contains(key)),
+            "only newly added DX SpriteExt instances serialize the default");
+    }
+}
+void widgetSizeFollowChecks(const fs::path& folder) {
+    constexpr const char* target = "/sizeAnchorTarget";
+    constexpr const char* height = "/sizeAnchorHeight";
+    constexpr const char* offset = "/sizeAnchorHeightOffset";
+    const auto dx = folder / "project_hd";
+    const auto vk = folder / "project";
+    const auto dxFile = dx / "WidgetSize.prefab";
+    const auto vkFile = vk / "WidgetSize.prefab";
+    const auto data = fixture();
+    constexpr int widget = 3;
+    std::string error;
+    EditDocument doc;
+    check(writeFileBin(dxFile, dumpPrefab(data), error) && doc.load(dxFile).empty(), "load DX Widget with omitted size fields");
+    check(doc.describeProperty(widget, "sizeAnchorTarget").type == "cc.Node" &&
+          doc.describeProperty(widget, "sizeAnchorHeight").fallback == false &&
+          doc.describeProperty(widget, "sizeAnchorHeightOffset").fallback == 0,
+          "legacy Widget exposes Creator's typed size-follow defaults");
+    auto detached = nodeTemplate("Detached", -1, 0);
+    detached["_parent"] = nullptr;
+    const int detachedId = int(doc.doc.arr.size());
+    doc.doc.arr.push_back(detached);
+    const auto before = doc.doc.arr;
+    const auto revision = doc.revision;
+    check(!doc.set(widget, target, mkRef(1)).empty() && !doc.set(widget, target, mkRef(2)).empty() &&
+          !doc.set(widget, target, mkRef(detachedId)).empty() && !doc.set(widget, height, 1).empty() &&
+          !doc.set(widget, offset, "20").empty() && doc.doc.arr == before && doc.revision == revision,
+          "reject own node, component, disconnected node and invalid field types without editing the document");
+    doc.doc.arr.erase(detachedId);
+    check(doc.set(widget, target, mkRef(6)).empty() && doc.set(widget, height, true).empty() &&
+          doc.set(widget, offset, -12.5).empty() && doc.undo() && doc.value(widget, offset).is_null() &&
+          doc.redo() && doc.save().empty() && doc.load(dxFile).empty() &&
+          doc.value(widget, target) == mkRef(6) && doc.value(widget, height) == true && doc.value(widget, offset) == -12.5,
+          "negative fractional increment and valid child target survive editing, undo, redo and reload");
+    auto saved = doc.doc.arr;
+    check(writeFileBin(vkFile, dumpPrefab(saved), error) && doc.load(vkFile).empty() &&
+          doc.describeProperty(widget, "sizeAnchorTarget").readOnly && !doc.set(widget, target, nullptr).empty() &&
+          !doc.set(widget, height, false).empty() && doc.doc.arr == saved,
+          "VK protects DX size fields while preserving serialized values");
+    for (const auto& project : {dx, vk}) {
+        doc.createEmpty(project);
+        int id = -1;
+        check(doc.addComponent(1, "cc.Widget", &id).empty() &&
+              (project == dx ? doc.value(id, height) == false && doc.value(id, offset) == 0
+                             : !doc.doc.arr[id].contains("sizeAnchorHeight")),
+              "Widget creation adds size defaults in DX only");
+    }
+}
+
+void buttonTargetDragChecks(const fs::path& folder) {
+    constexpr const char* dragType = "cc.ButtonTargetDrag";
+    EditDocument d;
+    d.createEmpty(folder / "project_hd");
+    const int root = rootId(d.doc.arr);
+    const int handle = d.createNode(root).nodeId;
+    const int target = d.createNode(root).nodeId;
+    const int toggle = d.createNode(root).nodeId;
+    check(!d.canAddComponent(handle, dragType).empty(), "target drag requires an existing ordinary Button");
+    check(d.addComponent(toggle, "cc.Toggle").empty() && !d.canAddComponent(toggle, dragType).empty(),
+          "Toggle is ineligible for target drag");
+    int button = -1, extension = -1, drag = -1;
+    check(d.addComponent(handle, "cc.Button", &button).empty() &&
+          d.addComponent(handle, "cc.ButtonExt", &extension).empty(), "add ordinary Button with its extension");
+    check(d.describeProperty(extension, "freedrag").key == "_freedrag" && d.value(extension, "/_freedrag") == false,
+          "new DX ButtonExt uses the engine's private free-drag key");
+    check(d.set(extension, "/freedrag", true).empty(), "enable free drag");
+    const auto beforeDrag = d.doc.arr;
+    check(d.addComponent(handle, dragType, &drag).empty() && d.value(drag, "/_enabled") == true &&
+          d.value(drag, "/dragTarget").is_null() && d.value(extension, "/_freedrag") == false,
+          "adding target drag defaults to the Prefab root and turns off free drag");
+    check(!d.canAddComponent(handle, dragType).empty(), "cannot attach target drag twice");
+    const auto afterDrag = d.doc.arr;
+    check(d.undo() && d.doc.arr == beforeDrag && d.redo() && d.doc.arr == afterDrag,
+          "undo and redo attaching target drag atomically restores the other mode");
+    check(d.describeProperty(drag, "dragTarget").type == "cc.Node", "drag target uses the node picker");
+    check(d.set(drag, "/dragTarget", mkRef(target)).empty() && d.value(drag, "/dragTarget") == mkRef(target) &&
+          !d.set(drag, "/dragTarget", mkRef(button)).empty(), "drag target accepts only node references");
+    const int detached = int(d.doc.arr.size());
+    d.doc.arr.push_back(nodeTemplate("Detached", -1, 0));
+    check(!d.set(drag, "/dragTarget", mkRef(detached)).empty(), "drag target must belong to the current Prefab");
+    d.doc.arr.erase(detached);
+    check(d.set(extension, "/_freedrag", true).empty() && d.value(drag, "/_enabled") == false,
+          "enabling free drag disables target drag");
+    d.doc.arr[extension].erase("_freedrag");
+    d.doc.arr[extension]["freedrag"] = true;
+    check(d.set(drag, "/_enabled", true).empty() && d.value(extension, "/freedrag") == false,
+          "enabling target drag disables legacy free drag storage");
+    check(d.addComponent(target, "cc.Button").empty(), "add Button on the paste destination");
+    inspector::ComponentSnapshot snapshot;
+    check(d.copyComponent(handle, drag, snapshot).empty(), "copy target drag with its node reference");
+    const auto pasted = d.pasteComponents(target, {snapshot});
+    check(pasted.error.empty() && pasted.items.size() == 1 && pasted.items.front().error.empty() &&
+          d.value(pasted.items.front().targetId, "/dragTarget") == mkRef(target),
+          "component paste retains the same-Prefab node reference");
+    const int emptyHost = d.createNode(root).nodeId;
+    for (const int ineligible : {emptyHost, toggle}) {
+        const auto before = d.doc.arr;
+        const auto rejected = d.pasteComponents(ineligible, {snapshot});
+        check(rejected.items.size() == 1 && !rejected.items.front().error.empty() && d.doc.arr == before,
+              "pasting drag alone does not create a Button on an ineligible node");
+    }
+    inspector::ComponentSnapshot copiedButton;
+    check(d.copyComponent(handle, button, copiedButton).empty(), "copy the Button for a batch paste");
+    const std::vector<inspector::ComponentSnapshot> selections[] = {{snapshot, copiedButton}, {copiedButton, snapshot}};
+    for (const auto& selection : selections) {
+        const int destination = d.createNode(root).nodeId;
+        const auto batch = d.pasteComponents(destination, selection);
+        const auto components = compIds(d.doc.arr, destination);
+        check(batch.error.empty() && batch.items.size() == 2 && batch.items[0].error.empty() && batch.items[1].error.empty() &&
+              batch.items[0].type == selection[0].type && batch.items[1].type == selection[1].type &&
+              components.size() == 2 && inspector::objectType(d.doc.arr[components[0]]) == "cc.Button" &&
+              inspector::objectType(d.doc.arr[components[1]]) == dragType &&
+              d.value(components[1], "/dragTarget") == mkRef(target),
+              "batch paste supports both selection orders and assigns Button before drag");
+    }
+    check(d.set(drag, "/dragTarget", nullptr).empty() && d.value(drag, "/dragTarget").is_null(),
+          "clearing the target restores default root dragging");
+
+    d.createEmpty(folder / "project");
+    check(d.addComponent(1, "cc.Button").empty() && !d.addComponent(1, dragType).empty(),
+          "VK cannot add target drag");
+}
+void editorPrefabNoteChecks(const fs::path& folder) {
+    constexpr auto noteType = "cc.NodeLoadPrefab-EditorOnly";
+    EditDocument doc;
+    doc.createEmpty(folder / "project_hd");
+    const int root = rootId(doc.doc.arr);
+    const int child = doc.createNode(root).nodeId;
+    int note = -1, sprite = -1, alpha = -1, childNote = -1;
+    check(doc.addComponent(root, noteType, &note).empty() && doc.doc.arr[note].at("_objFlags") == 16 &&
+          doc.value(note, "/prefabPath") == "" && doc.value(note, "/iniSource") == "",
+          "DX creates an empty editor-only prefab annotation with an optional INI source");
+    check(doc.addComponent(root, "cc.Sprite", &sprite).empty(), "add Sprite after the editor-only note");
+    const auto renderers = compIds(doc.doc.arr, root);
+    check(renderers.size() == 3 && inspector::objectType(doc.doc.arr[renderers[0]]) == "cc.SpriteExt" &&
+          renderers[1] == sprite && renderers[2] == note, "adding a renderer preserves dependency order and keeps the note last");
+    check(doc.addComponent(root, "cc.FollowGlobalUIAlpha", &alpha).empty() &&
+          doc.value(alpha, "/_enabled") == true && !doc.canAddComponent(root, "cc.FollowGlobalUIAlpha").empty() &&
+          !doc.canAddComponent(root, noteType).empty(), "DX marker components are unique and alpha starts enabled");
+    inspector::ComponentSnapshot spriteCopy, noteCopy;
+    check(doc.copyComponent(root, sprite, spriteCopy).empty() && doc.copyComponent(root, note, noteCopy).empty() &&
+          doc.addComponent(child, noteType, &childNote).empty(), "prepare editor-only note paste destination");
+    const auto paste = doc.pasteComponents(child, {spriteCopy});
+    const auto pasted = compIds(doc.doc.arr, child);
+    check(paste.error.empty() && paste.items.at(0).error.empty() && pasted.size() == 3 &&
+          pasted[1] == paste.items.at(0).targetId && pasted[2] == childNote,
+          "pasting a renderer after the note preserves nested Creator export order");
+
+    auto legacy = doc.doc.arr;
+    legacy[childNote]["prefabPath"] = "Prefab/目标.prefab";
+    legacy[childNote].erase("iniSource");
+    const auto legacyFile = folder / "project_hd" / "LegacyPrefabNote.prefab";
+    std::string error;
+    check(writeFileBin(legacyFile, dumpPrefab(legacy), error) && doc.load(legacyFile).empty(),
+          "open a DX prefab annotation saved before the INI source field was added");
+    const auto fields = doc.listProperties(childNote, inspector::PropertyList::Inspector);
+    const auto sourceField = std::find_if(fields.begin(), fields.end(), [](const auto& field) {
+        return field.key == "iniSource";
+    });
+    check(sourceField != fields.end() && sourceField->label == "INI来源" && sourceField->type == "String" &&
+          sourceField->tooltip.find("ui/Config/Default/xxx.ini#SectionName") != std::string::npos &&
+          inspector::propertyValue(doc.doc.arr[childNote], *sourceField) == "" && !doc.dirty(),
+          "legacy DX annotation displays the empty INI source with format help and stays clean");
+    const auto iniSource = "ui/Config/Default/示例.ini#动态节点";
+    check(doc.set(childNote, "/iniSource", iniSource).empty() && doc.value(childNote, "/iniSource") == iniSource &&
+          doc.undo() && doc.doc.arr == legacy && doc.redo(), "edit, undo and redo the INI source independently");
+    check(doc.save().empty() && doc.load(legacyFile).empty() && doc.value(childNote, "/iniSource") == iniSource &&
+          doc.value(childNote, "/prefabPath") == legacy[childNote]["prefabPath"],
+          "the authored INI source survives saving and reopening without changing the prefab path");
+    check(doc.set(childNote, "/iniSource", "").empty() && doc.save().empty() && doc.load(legacyFile).empty() &&
+          doc.value(childNote, "/iniSource") == "", "clearing the saved INI source leaves an empty annotation");
+
+    EditDocument vk;
+    vk.createEmpty(folder / "project");
+    const auto rejected = vk.pasteComponents(rootId(vk.doc.arr), {noteCopy});
+    check(!rejected.items.at(0).error.empty() && compIds(vk.doc.arr, rootId(vk.doc.arr)).empty(),
+          "a copied DX note cannot be inserted into VK");
+}
 void canvasCreationChecks(const fs::path& folder) {
     const auto project = folder / "canvas-project";
     const auto assets = project / "assets" / "Views";
@@ -478,12 +728,81 @@ static void persistentUuidChecks() {
           "branch activation regenerates empty identifiers and preserves existing identifiers");
 }
 
+void dxScrollbarChecks(const fs::path& folder) {
+    const auto project = folder / "project_hd";
+    EditDocument doc;
+    doc.createEmpty(project);
+    const int root = rootId(doc.doc.arr);
+    const int track = doc.createNode(root).nodeId;
+    const int slider = doc.createNode(track).nodeId;
+    const int arrow = doc.createNode(track).nodeId;
+    const int outside = doc.createNode(root).nodeId;
+    int scroll = -1, bar = -1, handle = -1, arrowButton = -1, unrelatedButton = -1;
+    check(doc.addComponent(root, "cc.ScrollView", &scroll).empty() &&
+        doc.addComponent(track, "cc.Scrollbar", &bar).empty() &&
+        doc.addComponent(slider, "cc.Button", &handle).empty() &&
+        doc.addComponent(arrow, "cc.Button", &arrowButton).empty() &&
+        doc.addComponent(outside, "cc.Button", &unrelatedButton).empty(), "create DX scrollbar and controls");
+    const auto visible = [&](int id, const char* field, const char* type) {
+        const auto properties = doc.listProperties(id, inspector::PropertyList::Inspector);
+        return std::any_of(properties.begin(), properties.end(), [&](const auto& property) {
+            return property.name == field && property.type == type;
+        });
+    };
+    check(doc.set(scroll, "/horizontal", false).empty() &&
+        visible(scroll, "horizontalScrollBar", "cc.Scrollbar") && visible(scroll, "verticalScrollBar", "cc.Scrollbar"),
+        "both binding slots are visible in the DX generic ScrollView inspector");
+    check(visible(bar, "handleButton", "cc.Button") && visible(bar, "decrementButton", "cc.Button") &&
+        visible(bar, "incrementButton", "cc.Button") && visible(bar, "fixedHandleLength", "Boolean") &&
+        visible(bar, "scrollStep", "Number") && visible(bar, "wheelScrollStep", "Number"),
+        "DX Scrollbar exposes the six authored fields with their Creator types");
+    check(doc.doc.arr[bar]["handleButton"].is_null() && doc.doc.arr[bar]["decrementButton"].is_null() &&
+        doc.doc.arr[bar]["incrementButton"].is_null() && doc.doc.arr[bar]["fixedHandleLength"] == false &&
+        doc.doc.arr[bar]["scrollStep"] == 0 && doc.doc.arr[bar]["wheelScrollStep"] == 0,
+        "DX Scrollbar serializes Creator defaults for new components");
+    check(!doc.set(scroll, "/verticalScrollBar", mkRef(handle)).empty() &&
+        !doc.set(bar, "/handleButton", mkRef(unrelatedButton)).empty() &&
+        !doc.set(bar, "/handleButton", 42).empty(), "invalid component types, scopes and value shapes are rejected");
+    check(doc.set(scroll, "/verticalScrollBar", mkRef(bar)).empty() &&
+        doc.set(bar, "/handleButton", mkRef(handle)).empty() &&
+        doc.set(bar, "/decrementButton", mkRef(arrowButton)).empty() &&
+        doc.set(bar, "/fixedHandleLength", true).empty() && doc.set(bar, "/scrollStep", 4.5).empty() &&
+        doc.set(bar, "/wheelScrollStep", 18).empty(), "edit and bind DX scrollbar properties");
+    check(doc.undo() && doc.value(bar, "/wheelScrollStep") == 0 && doc.redo() &&
+        doc.value(bar, "/wheelScrollStep") == 18, "DX scrollbar edits support undo and redo");
+    inspector::ComponentSnapshot component;
+    check(doc.copyComponent(track, bar, component).empty(), "copy authored scrollbar component");
+    const auto pasted = doc.pasteComponents(outside, {component});
+    check(pasted.error.empty() && pasted.items.size() == 1 && pasted.items.front().targetId >= 0 &&
+        pasted.items.front().clearedReferences == 2 && doc.value(pasted.items.front().targetId, "/scrollStep") == 4.5,
+        "paste preserves scrollbar settings and clears out-of-scope references");
+    inspector::NodeSnapshot subtree;
+    check(doc.copyNode(track, subtree).empty(), "copy scrollbar subtree with its controls");
+    const auto copied = doc.pasteNodes(root, {subtree});
+    check(copied.error.empty() && copied.roots.size() == 1, "paste the scrollbar subtree");
+    const int copiedTrack = copied.roots.front();
+    const int copiedBar = compIds(doc.doc.arr, copiedTrack).front();
+    check(parentNodeId(doc.doc.arr, nodeOfComponent(doc.doc.arr, refId(doc.value(copiedBar, "/handleButton")))) == copiedTrack,
+        "subtree paste remaps the handle to the copied scrollbar track");
+    const auto filename = project / "ScrollBarEdit.prefab";
+    check(doc.saveAs(filename, true).empty() && doc.load(filename).empty() &&
+        doc.doc.arr[scroll]["_N$verticalScrollBar"] == mkRef(bar) &&
+        doc.doc.arr[bar]["handleButton"] == mkRef(handle) && doc.doc.arr[bar]["decrementButton"] == mkRef(arrowButton) &&
+        doc.doc.arr[bar]["fixedHandleLength"] == true && doc.doc.arr[bar]["scrollStep"] == 4.5,
+        "save and reload both new and legacy scrollbar properties without rewriting reference types");
+}
+
 int main() {
     try {
         persistentUuidChecks();
         displayOrderChecks();
         const fs::path folder = u8path("tests/out/inspector_model");
         fs::create_directories(folder);
+        backgroundBlurChecks(folder);
+        widgetSizeFollowChecks(folder);
+        buttonTargetDragChecks(folder);
+        editorPrefabNoteChecks(folder);
+        dxScrollbarChecks(folder);
         canvasCreationChecks(folder);
         labelSerializationChecks(folder);
         materialInitializationChecks(folder);

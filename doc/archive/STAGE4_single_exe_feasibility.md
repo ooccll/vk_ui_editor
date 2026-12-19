@@ -1,6 +1,6 @@
 # 阶段 4/5：真「单 exe」可行性实验（路线 B 前置验证）
 
-> 历史记录。本文记录早期 Qt 与 MinGW 实验，正式前端由 Zig 构建。当前构建方式见[前端 README](../gui_imgui/README.md)。
+> 历史记录。本文记录早期 Qt 与 MinGW 实验，正式前端由 Zig 构建。当前构建方式见[前端 README](../../gui_imgui/README.md)。
 
 日期：2026-09-29
 

@@ -1222,9 +1222,26 @@ void selectResult(Application& app, WorkspaceState& st, int i) {
     st.search.keyboardSelectionAnchor = -1;
     const ResultRow row = st.search.results[i];   // 渲染可能重建 results 之外的状态，这里先复制
     if (row.path.empty()) { logLine(st, "该结果没有绝对路径，无法加载"); return; }
+    const auto root = otherProjectPrefabRoot(st, row.path);
+    if (!root.empty()) {
+        requestWorkspace(app, "new", st.workspaceId, row.path, root);
+        return;
+    }
     if (st.editing.deferOpen && !samePrefabPath(row.path, st.currentAbs)) {
         st.editing.pendingOpenPath = row.path; st.editing.pendingClose = false;
         st.editing.pendingAction = true; st.editing.actionApproved = false;
+        return;
+    }
+    if (st.hdProject) {
+        if (st.loading.previewPath.empty() && !st.preview.previewInvalidated &&
+            samePrefabPath(row.path, st.currentAbs)) {
+            selectLoadedResult(st, i);
+        } else {
+            st.search.selResult = i;
+            st.search.selDirectory.clear();
+            st.search.scrollDirectoryTarget.clear();
+            app.workspaceLoader.requestPreview(app, st, row.path);
+        }
         return;
     }
     bool anyDrafts = st.panels.inspectorUi.hasDrafts();
@@ -1247,7 +1264,13 @@ void selectResult(Application& app, WorkspaceState& st, int i) {
     }
     st.preview.openSummaryPending = true;
     if (!renderPrefab(app, st, row.path)) { st.search.ensureResultVisibleFrames = 0; return; }
+    selectLoadedResult(st, i);
+}
+
+void selectLoadedResult(WorkspaceState& st, int i) {
     st.search.selResult = i;
+    if (i < 0 || i >= static_cast<int>(st.search.results.size())) return;
+    const auto& row = st.search.results[i];
     st.search.selDirectory.clear();
     st.search.scrollDirectoryTarget.clear();
     expandResultAncestors(st, row);

@@ -49,11 +49,9 @@ int cmdDynamic(const Args& a) {
     std::vector<std::string> logs;
     pr::InjectOptions inject;
     inject.showConditional = !a.has("hide-conditional");
+    inject.uiRoot = a.get("client-mui");
 
     try {
-        pr::ProjectPaths paths = pr::detectProjectPaths(prefabPath);
-        if (a.optPresent("client-mui")) paths.clientMui = a.get("client-mui");
-
         pr::PrefabTree tree;
         std::string err;
         if (!pr::loadPrefabTree(u8path(prefabPath), tree, err)) throw std::runtime_error(err);

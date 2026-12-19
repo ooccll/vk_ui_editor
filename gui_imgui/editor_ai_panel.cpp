@@ -486,7 +486,8 @@ void drawAiAttachmentPreview(Application& app, WorkspaceState& st) {
         invalid = ai.attachmentPreviewWorkspace != st.workspaceId || !st.panels.aiPanelSelected ||
             &aiConversation(app, st) != ai.attachmentPreviewConversation;
         for (const auto& request : app.session.requests)
-            if (request.kind == "activate" || ((request.kind == "new" || request.kind == "new-prefab") && request.activate) ||
+            if (request.kind == "activate" || request.kind == "activate-directory" ||
+                ((request.kind == "new" || request.kind == "new-prefab" || request.kind == "new-directory") && request.activate) ||
                 (request.kind == "close" && request.id == ai.attachmentPreviewWorkspace)) invalid = true;
     }
     const auto popupId = ImGui::GetID("附件预览###ai-attachment-preview");
@@ -1116,7 +1117,11 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     recordUiControl(st, "ai-history-selector"); ImGui::SameLine();
     if (ImGui::Button("新对话")) { aiNewConversation(app, st); ImGui::PopID(); return; }
     recordUiControl(st, "ai-new-chat");
-    if (busy) {
+    if (busy && app.ai.active == app.ai.external.conversation.get()) {
+        ImGui::TextUnformatted("外部 MCP 正在使用编辑器");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("停止外部任务")) cancelAiTask(app);
+    } else if (busy) {
         const auto& progress = app.ai.progress.view(aiProgressNow(app));
         ImGui::TextUnformatted(progress.stage.c_str());
         recordUiControl(st, "ai-progress-stage");
@@ -1160,7 +1165,9 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     // A scrollbar drag or keyboard scroll can move upward without a wheel event.
     if (ImGui::GetScrollY() < conversation.historyScrollY - bottomTolerance ||
         (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::GetIO().MouseWheel > 0)) conversation.follow = false;
-    if (conversation.messages.empty()) ImGui::TextWrapped("描述你的需求，AI 将读取上下文并按要求回答或修改当前预制。修改后由你保存。");
+    if (conversation.messages.empty()) ImGui::TextWrapped(st.editDocument->hasDocument()
+        ? "描述你的需求，AI 将读取上下文并按要求回答或修改当前预制。修改后由你保存。"
+        : "直接描述想新建的界面，例如「新建一个带标题和关闭按钮的弹窗」。也可以先讨论方案或查找参考。");
     for (size_t i = 0; i < conversation.messages.size(); ++i) {
         auto& message = conversation.messages[i];
         const bool operation = message.role == "操作";

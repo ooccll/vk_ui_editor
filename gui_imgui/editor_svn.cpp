@@ -34,17 +34,19 @@ bool canRequestDirectorySvn(Application& app) {
     if (app.svn.active || app.ai.active || commandJobsPending(app) || atlas::editorBusy() || ccreatorExportBusy(app)) return false;
     return true;
 }
-static void requestDirectorySvn(Application& app, WorkspaceState& st, bool commit) {
+static void requestDirectorySvn(Application& app, WorkspaceState& st, bool commit, bool updateAll = false) {
     if (!canRequestDirectorySvn(app)) return;
     const std::string action = commit ? "提交" : "更新";
     try {
         const auto project = fs::absolute(fs::u8path(atlasProjectRoot(st)));
-        if (project.empty() || project.filename() != L"project" ||
-            project.parent_path().filename() != L"CocosCreator" ||
-            project.parent_path().parent_path().filename() != L"tools")
+        const bool dx = _wcsicmp(project.filename().c_str(), L"project_hd") == 0;
+        if (project.empty() || (!dx && _wcsicmp(project.filename().c_str(), L"project") != 0) ||
+            _wcsicmp(project.parent_path().filename().c_str(), L"CocosCreator") != 0 ||
+            _wcsicmp(project.parent_path().parent_path().filename().c_str(), L"tools") != 0)
             throw std::runtime_error("无法定位游戏工程根目录，请先打开预制目录");
         const auto gameRoot = project.parent_path().parent_path().parent_path();
-        const auto targets = commit ? svn_commit::commitTargets(gameRoot) : svn_commit::updateTargets(gameRoot);
+        const auto targets = updateAll ? std::vector<fs::path>{gameRoot} :
+            commit ? svn_commit::commitTargets(gameRoot, dx) : svn_commit::updateTargets(gameRoot, dx);
 #ifdef EDITOR_ENABLE_GUI_TESTS
         auto& requests = commit ? app.svn.testCommitRequests : app.svn.testUpdateRequests;
         auto& paths = commit ? app.svn.testCommitPaths : app.svn.testUpdatePaths;
@@ -68,7 +70,7 @@ static void requestDirectorySvn(Application& app, WorkspaceState& st, bool commi
         logLine(st, "[错误] " + st.logging.status);
     }
 }
-void requestSvnUpdate(Application& app, WorkspaceState& st) { requestDirectorySvn(app, st, false); }
+void requestSvnUpdate(Application& app, WorkspaceState& st, bool all) { requestDirectorySvn(app, st, false, all); }
 void requestSvnCommit(Application& app, WorkspaceState& st) { requestDirectorySvn(app, st, true); }
 bool canRequestSvn(Application& app, WorkspaceState& st, bool all) {
     if (!canRequestDirectorySvn(app)) return false;
@@ -193,6 +195,8 @@ void drawSvn(Application& app, WorkspaceState& st) {
     st.automation.testControls["svn-dialog"] = ImVec4(pos.x, pos.y, pos.x + size.x, pos.y + size.y);
 #endif
     const bool stopping = job.active && job.cancel->load();
+    const bool titleClose = st.hdProject && ui::modalCloseButton(!stopping);
+    if (st.hdProject) recordUiControl(st, "svn-title-close");
     std::string text;
     { std::lock_guard<std::mutex> lock(job.progress->mutex); text = job.active ? job.progress->text : job.result.message; }
     const float footer = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y * 2 + 1;
@@ -204,8 +208,9 @@ void drawSvn(Application& app, WorkspaceState& st) {
     ImGui::Separator();
     const ui::DialogButton buttons[] = {{job.active ? (stopping ? "正在停止…" : "停止") : "关闭",
         job.active ? "svn-stop" : "svn-close", nullptr, !stopping, 112 * app.theme.scale}};
-    if (ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons,
-                         ui::DialogOptions{job.active ? -1 : 0, ui::DialogEnterPolicy::RespectInput, job.active ? -1 : 0}) == 0) {
+    const int clicked = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons,
+        ui::DialogOptions{job.active ? -1 : 0, ui::DialogEnterPolicy::RespectInput, job.active ? -1 : 0});
+    if (titleClose || clicked == 0) {
         if (job.active) stopSvn(app);
         else { job.visible = false; ImGui::CloseCurrentPopup(); }
     }

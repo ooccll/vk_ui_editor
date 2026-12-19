@@ -1,5 +1,6 @@
 // font_resolve.cpp — 文本组件 → 字体文件 → 裸表（对应 renderer 的字体解析与 _get_font）
 #include "font_resolve.h"
+#include "dx_text_catalog.h"
 #include "json_util.h"
 #include "prefab_tree.h"
 
@@ -8,6 +9,13 @@
 #include <mutex>
 
 namespace pr {
+
+PreviewFontOverride resolveDxSchemeFont(const DxFontSchemeStyle& style, const std::string& assetsRoot,
+                                        const PreviewFontOverride& slot) {
+    if (style.source == "fontID" && !slot.file.empty()) return slot;
+    if (style.source == "system") return {resolveSystemFamilyFile(ordered_json{{"_fontFamily", style.asset}}), 0};
+    return {(u8path(assetsRoot) / u8path(style.asset)).u8string(), 0};
+}
 
 namespace {
 
@@ -138,6 +146,10 @@ std::string resolveFontRefPath(const ordered_json& data, const AssetIndex& index
     return path;
 }
 
+std::string resolveLabelFontRefPath(const Node& node, const ordered_json& data, const AssetIndex& index) {
+    return node.labelFontScheme ? node.previewFontFile : resolveFontRefPath(data, index);
+}
+
 std::string resolveSystemFamilyFile(const ordered_json& data) {
     if (!textUsesSystemFont(data)) return "";
     const std::string family =
@@ -161,11 +173,11 @@ std::string resolveSystemFamilyFile(const ordered_json& data) {
     return "";
 }
 
-std::string resolveUsableSystemFamilyFile(const ordered_json& data) {
+std::string resolveUsableSystemFamilyFile(const ordered_json& data, const std::string* localizedText) {
     const std::string path = resolveSystemFamilyFile(data);
     if (path.empty()) return "";
-    const std::string text =
-        strOr(firstNonNull(data, "_N$string", "_string"), "");
+    const std::string text = localizedText ? *localizedText
+        : strOr(firstNonNull(data, "_N$string", "_string"), "");
     const std::string stripped = stripTags(text);
     if (!stripped.empty()) {
         const FontTables* tables = loadFontTables(path);
@@ -183,10 +195,10 @@ std::string resolveTruetypeFontPath(const ordered_json& data, const AssetIndex& 
 }
 
 std::string textComponentFontFile(const ordered_json& data, const AssetIndex& index,
-                                 bool labelMode) {
+                                 bool labelMode, const std::string* localizedText) {
     std::string path = labelMode ? resolveTruetypeFontPath(data, index)
                                  : resolveFontRefPath(data, index);
-    if (path.empty()) path = resolveUsableSystemFamilyFile(data);
+    if (path.empty()) path = resolveUsableSystemFamilyFile(data, localizedText);
     return path;
 }
 

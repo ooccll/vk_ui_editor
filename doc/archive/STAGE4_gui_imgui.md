@@ -1,7 +1,7 @@
 # 阶段 4：ImGui 前端（`gui_imgui/`）实现与验收
 
 历史记录，汇总阶段 4（GUI 前端）当时实现的功能、与原版的差异、验证结果和已知缺口。
-逐轮记录见[实施计划](IMPLEMENTATION_PLAN.md)第 11.12–11.24 节。当前使用说明见[前端 README](../gui_imgui/README.md)。
+逐轮记录见[实施计划](IMPLEMENTATION_PLAN.md)第 11.12–11.24 节。当前使用说明见[前端 README](../../gui_imgui/README.md)。
 
 ---
 
