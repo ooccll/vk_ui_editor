@@ -10,6 +10,8 @@ AI 与菜单、快捷键共用现有编辑、搜索、预览、资源和导出�
 4. 后台操作返回 `jobId`。调用 `prefab_wait_job({turnId,jobId,timeoutMs})`，默认在宿主等待 10 秒，最多 30 秒，0 为立即查询。`loading=true` 表示仍未完成；失败返回真实错误和结果。可取消任务使用 `prefab_cancel_job`；不能中断的工作明确报告，不伪装成已取消。
 5. 完成所有编辑、检查、要求的保存和后台任务后，使用 `prefab_finish_task({turnId})`。它不自动保存。原 MCP 工具及 `prefab_finish_editing` 保持兼容；新连续任务避免提前封口。
 
+内置 AI 从空白分页发送时，`prefab_get_context` 返回 `hasDocument=false`、`documentId=null`。此时可按当前工程调用 `prefab_search_resources` 和 `prefab_locate_ui_query`，调用时省略 `documentId`。即使只绑定了一个参考预制，空白页也不会将它推断为编辑目标。新建界面时直接执行 `document.new`，首次创建会复用发起请求的空白分页。等待 `prefab_wait_job` 成功后，用 `result.documentId` 读取新预制的上下文并继续编辑。
+
 跨预制复制示例（ID、token、revision 均取自本轮实际读取结果）：
 
 ```json
@@ -159,7 +161,7 @@ AI 与菜单、快捷键共用现有编辑、搜索、预览、资源和导出�
 ## 验收入口
 
 - `tests/ai_editor_commands_test.cpp`：跨预制引用/未知字段/组件保真、父子去重、原子失败、一步撤销/重做、版本/token/轮次过期、审批、重放、异步请求身份、资源加载收据、空白任务与关闭文档。
-- `python tests/gui_ai_commands.py`：生产 GUI 分发下的复制—编辑—保存—导出、普通修改不保存、空白分页新建保存、路径取消、图集文件管理、参考图与九宫格、节点另存、后台错误，以及搜索/索引/分页连续流程。
+- `python tests/gui_ai_commands.py` 覆盖生产 GUI 分发下的复制、编辑、保存、导出、空白分页查询、原页新建和连续编辑等流程。编译本地协议测试程序后，追加 `--session-fixture tests/out/ai_session_test.exe` 可通过真实发送按钮离线验证三个 CLI 通道的空白页会话启动。
 - `python tests/ai_capability_coverage.py`：核对本清单与实际 GUI 返回的能力列表一致，新增功能不会只接入代码而漏记清单，或只写清单却没有命令。
 - `python tests/gui_ai_commands_live.py --provider kscc|codex|grok`：使用本机 CLI 登录和默认模型进行真实发现及跨预制复制，核对一步撤销/重做和源文件未保存。
 - 现有 `gui_ai_panel.py`、`gui_ai_performance.py`、`gui_workspace_tabs.py`、`gui_node_clipboard.py`、`gui_component_clipboard.py`、`gui_nine_slice.py`、`gui_ccreator_export.py`、`gui_atlas_tools.py` 继续验证原界面和底层流程。

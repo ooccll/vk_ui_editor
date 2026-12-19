@@ -185,7 +185,9 @@ std::string aiLocateChange(Application& app, const AiDocumentChanges& result, co
 }
 
 std::string aiConversationBase(Application& app, const WorkspaceState& st) {
-    return st.editDocument->identity() + "|" + std::to_string(app.ai.provider) + "|" + workspacePathKey(st.prefabRoot) + "|" + app.ai.preferences[app.ai.provider].executable;
+    const auto& id = st.editDocument->identity();
+    const auto target = id.empty() ? "workspace:" + std::to_string(st.workspaceId) : id;
+    return target + "|" + std::to_string(app.ai.provider) + "|" + workspacePathKey(st.prefabRoot) + "|" + app.ai.preferences[app.ai.provider].executable;
 }
 
 AiConversation& aiNewConversation(Application& app, const WorkspaceState& st) {
@@ -217,6 +219,7 @@ AiConversation& aiConversation(Application& app, const WorkspaceState& st) {
         auto selected = app.ai.selectedConversations.find(oldBase);
         const auto selectedKey = selected == app.ai.selectedConversations.end() ? item.first : selected->second;
         for (auto& existing : app.ai.conversations) if (existing.second->base == oldBase) existing.second->base = base;
+        app.ai.selectedConversations.erase(oldBase);
         app.ai.selectedConversations[base] = selectedKey; return *app.ai.conversations.at(selectedKey);
     }
     return aiNewConversation(app, st);
@@ -1153,7 +1156,8 @@ static void configureAiTurn(Application& app, WorkspaceState& st, const std::str
     app.ai.progressLoads.clear();
     const auto initialPath = st.currentAbs;
     auto initialLabel = initialPath.empty() ? st.currentName : u8path(initialPath).lexically_relative(u8path(app.ai.cwd)).u8string();
-    if (initialLabel.empty()) initialLabel = initialPath.empty() ? "未命名预制" : u8path(initialPath).filename().u8string();
+    if (!st.editDocument->hasDocument()) initialLabel = app.ai.targetName = "空白分页";
+    else if (initialLabel.empty()) initialLabel = initialPath.empty() ? "未命名预制" : u8path(initialPath).filename().u8string();
     app.ai.progress.document(st.editDocument->identity(), initialLabel, initialPath);
     app.ai.nextToolPollAt = 0;
     app.ai.activeProvider = app.ai.provider; app.ai.activePermission = permission;
@@ -1587,6 +1591,7 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
     auto& pref = app.ai.preferences[app.ai.provider]; prefab_ai::SessionConfig config;
     config.provider = static_cast<prefab_ai::Provider>(app.ai.provider); config.exe = pref.executable.empty() ? prefab_ai::findProviderExecutable(config.provider) : pref.executable;
     config.cwd = app.ai.cwd; config.documentId = st.editDocument->identity(); config.model = pref.model; config.effort = pref.effort; config.turnId = app.ai.turnId;
+    config.conversationId = conversation.key;
     // Freeze only the user's enabled automatic context for this turn. Tool
     // bindings retain the full selection so explicit reads remain available.
     ordered_json initialContext;
@@ -1615,6 +1620,11 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
     config.instructions += "\n自动附加设置：当前预制=" + std::string(conversation.includePrefabContext ? "开启" : "关闭") +
         "，选中节点=" + (conversation.includeSelectionContext ? "开启" : "关闭") +
         "。仅附加用户启用的上下文，未附加不代表没有预制或没有选择；仅在用户任务需要时主动调用工具获取，勿为补齐自动附件而无条件读取。\n";
+    if (!st.editDocument->hasDocument()) {
+        config.instructions += "当前是空白分页，没有目标预制。讨论、查询和查找参考时直接处理，不创建预制。修改目标不明确时先询问用户，不能自行选择其他分页或参考预制作为编辑目标。";
+        if (config.mode == prefab_ai::InteractionMode::Execute)
+            config.instructions += "用户要求新建界面时，调用 prefab_execute_command 的 document.new 在本页新建未命名预制，使用 prefab_wait_job 等待成功，用返回的 documentId 读取上下文并编辑。无需另建分页，未要求保存时保留在内存中。";
+    }
     if (!initialContext.is_null()) config.instructions += "\n当前自动附加上下文：\n" + initialContext.dump();
     conversation.submittedAttachments = conversation.draftAttachments;
     for (auto& attachment : conversation.submittedAttachments) {

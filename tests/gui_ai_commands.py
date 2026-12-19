@@ -31,12 +31,15 @@ def command(frame, name, parameters=None, **kw):
 
 def setup():
     PREFABS.mkdir(parents=True, exist_ok=True)
-    for path in (WORKING, OTHER):
+    for index, path in enumerate((WORKING, OTHER), 1):
         data = fixture()
         if path == OTHER:
             data[6]["_name"] = "SourceBranch"
             data[6]["futureField"] = {"internal": {"__id__": 14}, "asset": {"__uuid__": "resource-preserved"}}
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        path.with_suffix(".prefab.meta").write_text(json.dumps({
+            "uuid": f"82000000-0000-4000-8000-{index:012d}", "importer": "prefab"
+        }), encoding="utf-8")
     texture = PROJECT / "assets/Texture/input.png"
     texture.parent.mkdir(parents=True, exist_ok=True)
     Image.new("RGBA", (16, 16), (40, 90, 180, 255)).save(texture)
@@ -54,6 +57,7 @@ def values(report):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
+    parser.add_argument("--session-fixture", type=Path, help="ai_session_test.exe for offline CLI send checks")
     args = parser.parse_args()
     tabs.OUT = OUT
     os.environ["PREFAB_PREVIEW_NODE_CLIPBOARD_FILE"] = str(OUT / "clipboard.json")
@@ -125,6 +129,58 @@ def main():
         action(48, "ai-test-complete")], frames=58)
     assert all(r.get("ok") for r in values(report)), values(report)
     assert tabs.pages(report)[1]["dirty"]
+
+    if args.session_fixture:
+        # Use the real Send button and session startup. ai-test-begin skips the CLI checks.
+        for provider, name in enumerate(("kscc", "codex", "grok")):
+            report = run("blank_send_" + name, [
+                action(2, "new-tab"), action(6, "ai-config", provider=provider,
+                                           exe=str(args.session_fixture.resolve()), model="fixture"),
+                action(10, "ai-prompt", text="新建一个弹窗界面"),
+                *tabs.click(14, "ai-send"), action(18, "ai-wait", timeoutMs=15000),
+                action(21, "ai-test-state")], frames=27)
+            ai = report["ai"]
+            messages = [(m["role"], m["text"]) for history in ai["histories"].values() for m in history]
+            assert ("你", "新建一个弹窗界面") in messages and ("AI", "HELLO") in messages, messages
+            assert not ai["busy"] and ai["sentInitialContext"] is None
+            assert not tabs.pages(report)[2]["untitled"]
+
+    report = run("blank_workspace_discussion", [
+        action(2, "new-tab"), action(5, "ai-prompt", text="先讨论奖励弹窗"),
+        action(6, "ai-test-begin"), tool(8, "get_context", args={}),
+        tool(10, "search_resources", args={"type": "cc.Prefab", "query": "Other"}, bridge=True, label="search"),
+        action(15, "wait", ms=300), action(27, "ai-test-take-result", label="search"),
+        action(30, "ai-test-complete"), action(32, "ai-prompt", text="第二页草稿"),
+        action(34, "new-tab"), action(38, "ai-test-state"), action(40, "activate-tab", tab=2),
+        action(44, "ai-test-state")], frames=50)
+    context = next(e["result"] for e in report["events"] if e["op"] == "ai-test-call")
+    taken = next(e for e in report["events"] if e["op"] == "ai-test-take-result")
+    assert context["hasDocument"] is False and taken["ready"] and not taken["result"]["isError"]
+    search = json.loads(taken["result"]["content"][-1]["text"])["data"]
+    assert not search["loading"] and any(Path(item["path"]).name == OTHER.name for item in search["items"]), search
+    other, original = [e for e in report["events"] if e["op"] == "ai-test-state"]
+    assert other["currentConversation"] != original["currentConversation"]
+    assert not other["draft"] and original["draft"] == "第二页草稿"
+    assert all(not page["untitled"] and not page["dirty"] for page in tabs.pages(report).values())
+
+    report = run("blank_workspace_create_continue", [
+        action(2, "new-tab"), action(5, "ai-prompt", text="新建一个弹窗界面"), action(6, "ai-test-begin"),
+        command(8, "document.new", record="popup"), tool(11, "wait_job", args={}, jobFrom="popup"),
+        tool(13, "get_context", args={}), command(15, "node.create", {"parent": {"id": 1}, "name": "Title"}),
+        tool(18, "finish_task", args={}), action(21, "ai-test-complete"),
+        action(24, "ai-prompt", text="再加一个关闭按钮"), action(26, "ai-test-begin"),
+        command(28, "node.create", {"parent": {"id": 1}, "name": "Close"}),
+        tool(31, "finish_task", args={}), action(34, "ai-test-complete")], frames=42)
+    results = values(report)
+    assert all(r.get("ok") for r in results), results
+    first, second = [e for e in report["events"] if e["op"] == "ai-test-begin"]
+    assert "document.new" in first["ai"]["sentInstructions"] and first["ai"]["sentInitialContext"] is None
+    assert first["currentConversation"] == second["currentConversation"]
+    assert results[1]["result"]["workspaceId"] == report["activeWorkspace"] == 2
+    assert results[1]["result"]["documentId"] == results[2]["documentId"] == second["ai"]["sentInitialContext"]["documentId"]
+    pages = tabs.pages(report)
+    assert len(pages) == 2 and not pages[1]["dirty"] and pages[2]["untitled"] and pages[2]["dirty"]
+    assert {"Title", "Close"} <= {node.get("_name") for node in pages[2]["document"]}
 
     created = PROJECT / "assets/Prefab/CreatedByAI.prefab"
     created.unlink(missing_ok=True)

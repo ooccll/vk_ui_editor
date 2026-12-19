@@ -293,6 +293,21 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
     } else if(command=="workspace.list") {result=app.ai.commands.call("prefab_list_documents",{{"turnId",app.ai.turnId}});result["recentModified"]=recentModifiedJson(app);
         for(const auto& v:app.session.workspaces)if(v->workspaceReady&&v->editDocument->hasDocument()&&commandPathAllowed(app,documentContextPath(*v)))app.ai.commands.attachDocument(v->editDocument,{},v->prefabRoot);
     } else if(command=="document.new"||command=="workspace.new") {
+        if (command == "document.new" && !external && view.workspaceId == app.ai.targetWorkspace &&
+            view.editDocument == app.ai.target && !doc.hasDocument()) {
+            // Keep the originating tab and its conversation. Reference tabs remain background documents.
+            auto job = newJob(app, "workspace", view.workspaceId);
+            try {
+                createPrefabInBlankWorkspace(app, view);
+            } catch (...) {
+                state.jobs.erase(job->id);
+                throw;
+            }
+            app.ai.targetName = view.currentName;
+            app.ai.progress.document(doc.identity(), view.currentName, "");
+            app.ai.commands.attachDocument(view.editDocument, aiSelectedNodes(view), view.prefabRoot);
+            return jobStarted(job);
+        }
         return openWorkspaceJob(app, view, command=="document.new"?"new-prefab":"new", view.prefabRoot, false);
     } else if(command=="workspace.activate") {requireHost(workspaceById(app,p["id"].get<uint64_t>()),"分页不存在");requestWorkspace(app,"activate",p["id"].get<uint64_t>());
     } else if(command=="workspace.close") {
@@ -571,7 +586,8 @@ void pollCommandHost(Application& app) {
         auto job=entry.second;
         if(!job->done&&job->kind=="workspace") {
             if(auto* view=workspaceById(app,job->workspace))if(view->workspaceReady){
-                if(view->editDocument->hasDocument()&&job->turn==app.ai.turnId)app.ai.commands.attachDocument(view->editDocument,{},view->prefabRoot);
+                if(view->editDocument->hasDocument() && job->turn==app.ai.turnId && view->editDocument!=app.ai.target)
+                    app.ai.commands.attachDocument(view->editDocument,{},view->prefabRoot);
                 std::lock_guard<std::mutex> lock(job->mutex);job->result={{"ok",true},{"workspaceId",view->workspaceId},{"documentId",view->editDocument->hasDocument()?ordered_json(view->editDocument->identity()):ordered_json()},{"revision",view->editDocument->revision}};job->done=true;
             }
         }

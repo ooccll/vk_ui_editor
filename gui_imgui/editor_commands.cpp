@@ -475,6 +475,13 @@ void EditorCommands::attachDocument(std::shared_ptr<inspector::EditDocument> doc
             binding.selectedTokens.push_back(entry ? tokenField(*entry) : 0);
         } else binding.selectedTokens.push_back(binding.document->objectToken(node));
     }
+    // The blank tab acquired its first document in place. Preserve this turn's
+    // receipts, permissions and any reference documents already opened.
+    if (binding.document == document_ && boundDocumentId_.empty()) {
+        boundDocumentId_ = id;
+        selectedNodes_ = binding.selectedNodes;
+        selectedTokens_ = binding.selectedTokens;
+    }
     documentBindings_[id] = std::move(binding);
     if (!finishedDocuments_.count(id)) finished_ = false;
 }
@@ -960,6 +967,8 @@ ordered_json EditorCommands::call(const std::string& tool, const ordered_json& a
         };
         if (!effective.contains("documentId")) {
             if (effective.contains("workspaceId")) reject("invalid_arguments", "已指定 workspaceId，文档级命令仍需明确的 documentId，不能根据分页猜测目标。");
+            if (boundDocumentId_.empty() && documentBindings_.size() == 1)
+                reject("invalid_arguments", "当前分页没有目标预制，请新建预制或明确指定目标 documentId。");
             if (documentBindings_.size() != 1) reject("invalid_arguments", documentBindings_.empty()
                 ? "缺少 documentId，当前没有绑定的目标预制，请先打开或新建预制。"
                 : "缺少 documentId，本轮绑定了多个预制，请明确指定目标。可用目标见 error.details.documents。");
@@ -1114,22 +1123,29 @@ ordered_json EditorCommands::dispatch(const std::string& tool, const ordered_jso
             }
             return waitDocumentCallback(args);
         }
-        if (tool == "prefab_locate_ui_query") {
+        if (tool == "prefab_locate_ui_query" || tool == "prefab_search_resources") {
             const bool loaded = document_ && document_->hasDocument();
             require(!args.contains("documentId") || (loaded && args["documentId"] == boundDocumentId_),
                     "unknown_document", "目标文档未绑定到当前轮次");
-            require(loaded ? document_->identity() == boundDocumentId_ : !turnId_.empty(),
+            require(loaded ? document_->identity() == boundDocumentId_ : !turnId_.empty() && boundDocumentId_.empty(),
                     "document_closed", "目标文档已替换或没有工作区轮次");
-            if (loaded && !document_->projectContextPath().empty()) return locateUiQuery(document_->projectContextPath());
-            return locateUiQuery(u8path(cwd_));
+            if (tool == "prefab_locate_ui_query") {
+                if (loaded && !document_->projectContextPath().empty()) return locateUiQuery(document_->projectContextPath());
+                return locateUiQuery(u8path(cwd_));
+            }
+            stringField(args, "query"); const auto limit = args.value("limit", 30);
+            require(limit >= 1 && limit <= 100, "invalid_arguments", "limit 必须在 1 到 100 之间");
+            if (args.contains("type")) stringField(args, "type");
+            require(bool(searchResources), "unavailable", "资源搜索尚未连接");
+            auto result = context();
+            result["data"] = searchResources(args);
+            return result;
         }
         if(tool=="prefab_get_context" && (!document_ || !document_->hasDocument())) {
             require(!turnId_.empty(),"document_closed","没有活动文档或工作区轮次"); return context();
         }
-        require(args.is_object(), "invalid_arguments", "参数必须为 JSON 对象");
         auto result = context();
         if (tool == "prefab_get_context") return result;
-        if (tool == "prefab_search_bound_script") return searchBoundScripts(*document_, cwd_, args);
         if (tool == "prefab_ask_user") {
             const auto question = stringField(args, "question");
             require(!question.empty() && question.size() <= 8000, "invalid_arguments", "问题必须为 1 到 8000 字节");
@@ -1139,6 +1155,7 @@ ordered_json EditorCommands::dispatch(const std::string& tool, const ordered_jso
             return {{"ok", false}, {"turnId", turnId_}, {"error", {{"code", "user_input_required"}, {"message", question}}}, {"question", question}, {"options", options}};
         }
         require(document_ && document_->hasDocument() && document_->identity() == boundDocumentId_, "document_closed", "目标文档已关闭或替换");
+        if (tool == "prefab_search_bound_script") return searchBoundScripts(*document_, cwd_, args);
         if (tool == "prefab_apply_operations") return apply(args);
         if (tool == "prefab_finish_editing") return finish(args);
         if (tool == "prefab_get_tree") {
@@ -1233,11 +1250,6 @@ ordered_json EditorCommands::dispatch(const std::string& tool, const ordered_jso
             result["components"] = ordered_json::array();
             for (const auto& component : inspector::componentCatalog(document_->isDxProject())) result["components"].push_back({{"type", component.type},
                 {"name", component.name}, {"category", component.category}, {"defaults", component.defaults}});
-        } else if (tool == "prefab_search_resources") {
-            stringField(args, "query"); const auto limit = args.value("limit", 30);
-            require(limit >= 1 && limit <= 100, "invalid_arguments", "limit 必须在 1 到 100 之间");
-            if (args.contains("type")) stringField(args, "type");
-            require(bool(searchResources), "unavailable", "资源搜索尚未连接"); result["data"] = searchResources(args);
         } else if (tool == "prefab_capture_screenshot") {
             require(bool(captureScreenshot), "unavailable", "截图尚未连接"); result["data"] = captureScreenshot(args);
         } else if (tool == "prefab_capture_node_screenshot") {

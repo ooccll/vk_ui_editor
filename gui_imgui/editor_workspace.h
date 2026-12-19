@@ -37,6 +37,7 @@ ordered_json sessionStateJson(Application& app, const WorkspaceState& fallback);
 void applyWorkspaceConfig(Application& app, WorkspaceState& st, const ordered_json& config);
 void restoreWorkspaceCanvas(WorkspaceState& st, const ordered_json& config);
 void prepareWorkspace(Application& app, WorkspaceState& st);
+void createPrefabInBlankWorkspace(Application& app, WorkspaceState& st);
 void initializeWorkspaces(Application& app, WorkspaceState& st, bool deferLoading = false);
 void requestWorkspace(Application& app, const std::string& kind, uint64_t id, const std::string& path = "", const std::string& root = "",
                       bool activate = true, bool aiOwned = false, const std::string& aiTurnId = {});

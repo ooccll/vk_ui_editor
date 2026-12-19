@@ -1165,7 +1165,9 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     // A scrollbar drag or keyboard scroll can move upward without a wheel event.
     if (ImGui::GetScrollY() < conversation.historyScrollY - bottomTolerance ||
         (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::GetIO().MouseWheel > 0)) conversation.follow = false;
-    if (conversation.messages.empty()) ImGui::TextWrapped("描述你的需求，AI 将读取上下文并按要求回答或修改当前预制。修改后由你保存。");
+    if (conversation.messages.empty()) ImGui::TextWrapped(st.editDocument->hasDocument()
+        ? "描述你的需求，AI 将读取上下文并按要求回答或修改当前预制。修改后由你保存。"
+        : "直接描述想新建的界面，例如「新建一个带标题和关闭按钮的弹窗」。也可以先讨论方案或查找参考。");
     for (size_t i = 0; i < conversation.messages.size(); ++i) {
         auto& message = conversation.messages[i];
         const bool operation = message.role == "操作";

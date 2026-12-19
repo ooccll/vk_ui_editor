@@ -381,6 +381,28 @@ void documentTargetChecks() {
     commands.bind(nullptr, {}, "project"); commands.configureTurn("targets", Permission::AutoEdit);
     result = commands.call("prefab_execute_command", query("blank")); failure(result, "invalid_arguments");
     check(result["error"]["details"]["documents"].empty(), "blank workspace reports no candidate");
+    auto blank = std::make_shared<inspector::EditDocument>();
+    commands.bind(blank, {}, "project"); commands.configureTurn("targets", Permission::AutoEdit);
+    commands.searchResources = [](const ordered_json& args) {
+        return ordered_json{{"query", args.at("query")}, {"loading", false}};
+    };
+    ordered_json search = {{"turnId", "targets"}, {"type", "cc.Prefab"}, {"query", "Reward"}};
+    result = commands.call("prefab_search_resources", search); success(result);
+    check(!result["hasDocument"].get<bool>() && result["data"]["query"] == "Reward", "blank workspace searches project resources");
+    auto wrong = search; wrong["documentId"] = "not-bound";
+    failure(commands.call("prefab_search_resources", wrong), "unknown_document");
+    search["turnId"] = "old";
+    failure(commands.call("prefab_search_resources", search), "stale_turn");
+    failure(commands.call("prefab_search_bound_script", {{"turnId", "targets"}}), "document_closed");
+    commands.attachDocument(second, {}, "project");
+    failure(commands.call("prefab_execute_command", query("implicit-reference")), "invalid_arguments");
+    blank->createEmpty();
+    commands.attachDocument(blank, {1}, "project");
+    result = commands.call("prefab_get_context", {{"turnId", "targets"}}); success(result);
+    check(result["documentId"] == blank->identity() && result["selectedNodes"].size() == 1 &&
+          commands.documentBindings().count(second->identity()), "in-place creation promotes the new target and retains references");
+    auto newTarget = query("new-target"); newTarget["documentId"] = blank->identity();
+    success(commands.call("prefab_execute_command", newTarget));
     auto unloaded = makeDocument(); unloaded->doc.arr = ordered_json::array();
     commands.bind(unloaded, {}, "project"); commands.configureTurn("targets", Permission::AutoEdit);
     failure(commands.call("prefab_execute_command", query("unloaded")), "document_closed");

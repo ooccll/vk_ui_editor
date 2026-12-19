@@ -855,6 +855,27 @@ void requestWorkspace(Application& app, const std::string& kind, uint64_t id, co
     if (app.sessionReady) app.session.requests.push_back({kind, path, id, root, activate, aiOwned, aiTurnId});
 }
 
+static void initializeUntitledPrefab(Application& app, WorkspaceState& st) {
+    st.editDocument->createEmpty(u8path(st.prefabRoot));
+    st.editDocument->onEdited = [&app](const inspector::EditDocument& document) { recordRecentlyModified(app, document); };
+    st.currentName = "未命名 " + std::to_string(app.session.nextUntitled++);
+}
+
+static void showUntitledPrefab(Application& app, WorkspaceState& st) {
+    renderPrefab(app, st, "");
+    selectByPath(st, std::vector<int>{0});
+    st.panels.showInspector = true;
+    saveGuiState(app, st);
+}
+
+void createPrefabInBlankWorkspace(Application& app, WorkspaceState& st) {
+    if (!st.workspaceReady || workspaceLoading(st) || st.pendingTabClose || !st.currentAbs.empty() ||
+        !st.pendingRestore.empty() || st.editDocument->hasDocument() || !st.editDocument->identity().empty())
+        throw std::runtime_error("目标分页已不再空白或尚未就绪，请重新读取上下文。");
+    initializeUntitledPrefab(app, st);
+    showUntitledPrefab(app, st);
+}
+
 void cleanupAiWorkspaces(Application& app, const std::string& turnId) {
     if (!app.sessionReady || turnId.empty()) return;
     for (const auto& workspace : app.session.workspaces) {
@@ -1209,20 +1230,13 @@ void drawSessionUi(Application& app, WorkspaceState& fallback, bool& running) {
                 applyPreviewState(*workspace, buildPreviewStateJson(*source));
                 workspace->pendingRestore = request.path;
                 resolveWorkspaceOpenRoot(*workspace, request.path);
-                if (request.kind == "new-prefab") {
-                    workspace->editDocument->createEmpty(u8path(workspace->prefabRoot));
-                    workspace->editDocument->onEdited = [&app](const inspector::EditDocument& document) { recordRecentlyModified(app, document); };
-                    workspace->currentName = "未命名 " + std::to_string(session.nextUntitled++);
-                }
+                if (request.kind == "new-prefab") initializeUntitledPrefab(app, *workspace);
                 const auto id = workspace->workspaceId;
                 session.workspaces.push_back(std::move(workspace));
                 if (request.activate) activateWorkspace(app, old, id);
                 else if (auto* created = workspaceById(app, id)) prepareWorkspace(app, *created);
                 if (request.kind == "new-prefab") {
-                    auto& created = *workspaceById(app, id);
-                    renderPrefab(app, created, ""); selectByPath(created, std::vector<int>{0});
-                    created.panels.showInspector = true;
-                    saveGuiState(app, created);
+                    showUntitledPrefab(app, *workspaceById(app, id));
                 } else if (request.kind == "new-directory") {
                     saveOpenedDirectory(app, *workspaceById(app, id));
                 }

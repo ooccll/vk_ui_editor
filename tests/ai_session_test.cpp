@@ -578,6 +578,30 @@ int main(int argc,char** argv) {
             c.cwd=std::filesystem::u8path(self).parent_path().u8string();
             require(session.start(c,"edit",error),error);e=collect(session);require(successful(e)&&response(e)=="HELLO","session leaked across cwd");c.cwd=cwd;
             require(session.start(c,"continue",error),error);e=collect(session);require(successful(e)&&response(e)=="RESUMED","original cwd did not resume");checks+=2;
+            {
+                auto blank = c;
+                blank.documentId.clear();
+                blank.conversationId = "blank-chat";
+                require(!session.start(blank, "", error), "empty prompt accepted");
+                blank.pipeName.clear();
+                require(!session.start(blank, "edit", error), "missing bridge accepted");
+                blank.pipeName = c.pipeName;
+                require(session.start(blank, "edit", error), error);
+                e = collect(session);
+                require(successful(e) && response(e) == "HELLO", "blank tab failed to start a fresh chat");
+                blank.documentId = "new-prefab";
+                require(session.disconnect(), "cannot disconnect blank chat");
+                collect(session);
+                require(session.start(blank, "continue", error), error);
+                e = collect(session);
+                require(successful(e) && response(e) == "RESUMED", "new prefab lost blank chat");
+                blank.documentId.clear();
+                blank.conversationId = "other-blank-chat";
+                require(session.start(blank, "edit", error), error);
+                e = collect(session);
+                require(successful(e) && response(e) == "HELLO", "conversation leaked across blank tabs");
+                checks += 5;
+            }
             if(provider==Provider::Codex) {
                 for(bool stop:{false,true}) {
                     c.turnId=stop?"question-cancel":"question-answer";

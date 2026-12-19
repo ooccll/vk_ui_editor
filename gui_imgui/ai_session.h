@@ -19,6 +19,8 @@ struct Model {
 struct SessionConfig {
     Provider provider = Provider::Kscc;
     std::string exe, cwd, documentId, model, effort;
+    // A GUI conversation can start on a blank tab and acquire a document mid-turn.
+    std::string conversationId;
     std::string bridgeExe, pipeName, token;
     std::string turnId, instructions;
     bool initialContextProvided = false;
