@@ -201,55 +201,6 @@ bool pathWithin(const fs::path& root, const fs::path& target) {
     for (; a != root.end(); ++a, ++b) if (b == target.end() || !samePathPart(*a, *b)) return false;
     return b != target.end();
 }
-
-// Only locate the product-owned guide on demand. The native CLI follows its
-// current instructions off the GUI thread, including status/cache handling.
-ordered_json locateUiQuery(const fs::path& target) {
-    ordered_json result = {{"ok", true}, {"available", false}};
-    auto unavailable = [&](const char* reason) {
-        result["reason"] = reason;
-        return result;
-    };
-    if (target.empty()) return unavailable("没有目标工程目录");
-    std::error_code ec;
-    auto project = fs::absolute(target, ec).lexically_normal();
-    if (ec) return unavailable("无法定位目标工程");
-    for (; !project.empty() && project != project.root_path(); project = project.parent_path()) {
-        if (fs::is_regular_file(project / "project.json", ec) && fs::is_directory(project / "assets" / "Prefab", ec)) break;
-        if (samePathPart(project.parent_path().filename(), "CocosCreator"))
-            return unavailable("目标工程缺少 project.json 或 assets/Prefab");
-    }
-    if (project.empty() || project == project.root_path()) return unavailable("未找到目标 Creator 工程");
-    std::string bytes, error;
-    if (!readFileBin(project / "project.json", bytes, error)) return unavailable("无法读取目标工程 project.json");
-    const auto profile = ordered_json::parse(bytes, nullptr, false);
-    if (!profile.is_object() || !profile.contains("version") || profile["version"] != "2.4.9")
-        return unavailable("无法确认 Creator 工程版本为 2.4.9");
-    const bool dx = profile.contains("ui_solution") && profile["ui_solution"] == "hd";
-    if (!dx && profile.contains("ui_solution") && profile["ui_solution"] != "vk")
-        return unavailable("无法识别目标工程 ui_solution");
-    result["project"] = dx ? "DX" : "VK";
-    if (!dx) result["platform"] = "MUI";
-
-    // Do not stop at tools/项目大脑 or walk above the product into another checkout.
-    const auto creator = project.parent_path(), tools = creator.parent_path();
-    auto product = tools.parent_path();
-    if (!samePathPart(creator.filename(), "CocosCreator") || !samePathPart(tools.filename(), dx ? "Tools" : "tools") ||
-        (dx && !samePathPart(product.filename(), "JX3Client")))
-        return unavailable("无法确认目标工程所属的产品根目录");
-    if (dx) product = product.parent_path();
-    product = fs::canonical(product, ec);
-    if (ec || product == product.root_path()) return unavailable("目标产品根目录不可用");
-    const auto entry = (product / u8path("项目大脑/项目智能体/实习生/UI查询/SKILL.md")).lexically_normal();
-    if (!fs::is_regular_file(entry, ec)) return unavailable("目标产品缺少 UI 查询入口或无法访问");
-    const auto actual = fs::canonical(entry, ec);
-    if (ec || !pathWithin(product, actual)) return unavailable("无法确认 UI 查询入口属于目标产品");
-    result["available"] = true;
-    result["skillPath"] = entry.u8string();
-    result["workingDirectory"] = entry.parent_path().u8string();
-    return result;
-}
-
 bool validUtf8Text(const std::string& bytes) {
     size_t i = 0;
     while (i < bytes.size()) {
@@ -393,7 +344,6 @@ ordered_json editorToolSchemas() {
     add("prefab_wait_document", "Wait for an asynchronous Prefab open request. The host waits locally without blocking the UI (default 10000 ms, max 30000); timeoutMs=0 polls immediately. Returns ready or failed when known, otherwise pending at the deadline. Reuse requestId; do not open duplicate pages.",
         objectSchema({{"requestId", text}, {"timeoutMs", {{"type", "integer"}, {"minimum", 0}, {"maximum", 30000}, {"default", 10000}}}}, {"requestId"}));
     add("prefab_get_context", "Read the bound in-memory prefab, revision and selected nodes. Pass documentId to inspect another open Prefab. Selection is context, not a hard edit boundary. Selected temporary reference-image nodes are returned with kind=referenceImage and negative ids. Never edit the prefab file directly; use apply_operations.", objectSchema({{"documentId", text}}));
-    add("prefab_locate_ui_query", "Locate the target product's read-only UI query skill for design examples, assets and behavior. Pass documentId for a bound document or omit for the current workspace. Read skillPath and follow it in workingDirectory using native tools. If unavailable, continue with local editor tools.", objectSchema({{"documentId", text}}));
     add("prefab_get_tree", "Read nodes, component IDs and stable tokens from the in-memory tree. Omit root for the prefab root; depth defaults to 8 (max 64). Temporary reference-image nodes (negative ids, kind=referenceImage, readOnly) are listed alongside document nodes; pass their id/token to read their properties or image.", objectSchema({{"documentId", text}, {"root", ref}, {"depth", {{"type", "integer"}, {"minimum", 0}, {"maximum", 64}}}}));
     add("prefab_get_properties", "Read editable property paths, values, types and constraints. Include the object id and token from get_tree or the references returned by this tool. references lists valid objects referenced by property values, including Lua variables and tables. Query those objects to edit their exposed properties. positionControl describes the owning node and per-axis Layout/Widget controllers, including when querying a Label or other component. Inspect it before answering position questions or editing. Synthetic /@position, /@scale, /@rotation use {x,y,z}. For reference-image nodes it returns read-only metadata such as the source path and image size.", objectSchema({{"documentId", text}, {"object", ref}}, {"object"}));
     add("prefab_get_component_catalog", "List component types that can be added, their categories and defaults.", objectSchema());
@@ -1123,16 +1073,12 @@ ordered_json EditorCommands::dispatch(const std::string& tool, const ordered_jso
             }
             return waitDocumentCallback(args);
         }
-        if (tool == "prefab_locate_ui_query" || tool == "prefab_search_resources") {
+        if (tool == "prefab_search_resources") {
             const bool loaded = document_ && document_->hasDocument();
             require(!args.contains("documentId") || (loaded && args["documentId"] == boundDocumentId_),
                     "unknown_document", "目标文档未绑定到当前轮次");
             require(loaded ? document_->identity() == boundDocumentId_ : !turnId_.empty() && boundDocumentId_.empty(),
                     "document_closed", "目标文档已替换或没有工作区轮次");
-            if (tool == "prefab_locate_ui_query") {
-                if (loaded && !document_->projectContextPath().empty()) return locateUiQuery(document_->projectContextPath());
-                return locateUiQuery(u8path(cwd_));
-            }
             stringField(args, "query"); const auto limit = args.value("limit", 30);
             require(limit >= 1 && limit <= 100, "invalid_arguments", "limit 必须在 1 到 100 之间");
             if (args.contains("type")) stringField(args, "type");

@@ -123,7 +123,6 @@ public:
     void createEmpty(const fs::path& prefabDirectory = {});
     bool hasDocument() const { return validObject(rootId(doc.arr)) && isNode(doc.arr[rootId(doc.arr)]); }
     bool isUntitled() const { return untitled_; }
-    const fs::path& projectContextPath() const { return isUntitled() ? untitledPrefabDirectory_ : doc.path; }
     bool isDxProject() const;
     void setUntitledPrefabDirectory(const fs::path& dir);
     const std::string& identity() const { return identity_; }

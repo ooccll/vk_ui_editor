@@ -1,5 +1,4 @@
 #include "editor_commands.h"
-#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <chrono>
@@ -213,71 +212,6 @@ void boundScriptChecks() {
     }
 #endif
     std::filesystem::remove_all(root);
-}
-void uiQueryChecks() {
-    using namespace prefab_ai;
-    const auto root = fs::temp_directory_path() / ("prefab-ui-query-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-    const auto vk = root / "tools" / "CocosCreator" / "project";
-    const auto dxRoot = root / u8path("独立 DX");
-    const auto dx = dxRoot / "JX3Client" / "Tools" / "CocosCreator" / "project_hd";
-    const auto guide = u8path("项目大脑/项目智能体/实习生/UI查询/SKILL.md");
-    const auto vkFolder = vk / "assets" / "Prefab" / "Bag";
-    const auto dxFolder = dx / "assets" / "Prefab";
-    fs::create_directories(vkFolder);
-    fs::create_directories(dxFolder);
-    fs::create_directories(vkFolder / "assets" / "Prefab"); // Not a nested Creator project.
-    fs::create_directories(root / "tools" / u8path("项目大脑"));
-    fs::create_directories((root / guide).parent_path());
-    std::ofstream(root / guide) << "VK guide";
-    std::ofstream(vk / "project.json") << R"({"version":"2.4.9"})";
-    std::ofstream(dx / "project.json") << R"({"version":"2.4.9","ui_solution":"hd"})";
-    EditorCommands commands;
-    commands.bind(nullptr, {}, vkFolder.u8string());
-    commands.configureTurn("locate", Permission::ReadOnly);
-    auto locate = [&](const std::string& id = "") {
-        ordered_json args = {{"turnId", "locate"}};
-        if (!id.empty()) args["documentId"] = id;
-        auto result = commands.call("prefab_locate_ui_query", args);
-        success(result);
-        return result;
-    };
-    auto result = locate();
-    check(result["available"] && result["project"] == "VK" && result["platform"] == "MUI" &&
-          fs::equivalent(u8path(result.at("skillPath")), root / guide) &&
-          fs::equivalent(u8path(result.at("workingDirectory")), (root / guide).parent_path()),
-          "blank workspace resolves VK guide above partial tools directory");
-    failure(commands.call("prefab_locate_ui_query", {{"turnId", "old"}}), "stale_turn");
-    const auto first = std::make_shared<inspector::EditDocument>(); first->createEmpty(vkFolder);
-    const auto second = std::make_shared<inspector::EditDocument>(); second->createEmpty(dxFolder);
-    commands.bind(first, {1}, vkFolder.u8string());
-    commands.configureTurn("locate", Permission::AutoEdit);
-    failure(commands.call("prefab_locate_ui_query", {{"turnId", "locate"}, {"documentId", "unknown"}}), "unknown_document");
-    commands.attachDocument(second, {}, vkFolder.u8string());
-    const auto revision = second->revision;
-    result = locate(second->identity());
-    check(!result["available"].get<bool>() && result["project"] == "DX" && result.contains("reason") &&
-          !result.contains("skillPath") && !result.contains("platform"), "DX never borrows the enclosing VK skill or platform");
-    fs::create_directories((dxRoot / guide).parent_path());
-    std::ofstream(dxRoot / guide) << "DX guide";
-    result = locate(second->identity());
-    check(result["available"] && !result.contains("platform") && fs::equivalent(u8path(result.at("skillPath")), dxRoot / guide),
-          "untitled target uses its own directory and discovers a newly installed DX guide");
-    check(locate()["project"] == "VK" && second->revision == revision && !second->canUndo() && !commands.hasEdits(),
-          "lookup restores primary binding and preserves document and undo state");
-    for (const auto* profile : {"broken", R"({"version":"3.0.0"})", R"({"version":"2.4.9","ui_solution":"other"})"}) {
-        std::ofstream(vk / "project.json") << profile;
-        result = locate();
-        check(!result["available"].get<bool>() && !result.contains("skillPath"), "unrecognized project fails locally");
-    }
-    std::ofstream(vk / "project.json") << R"({"version":"2.4.9","ui_solution":"vk"})";
-    check(locate()["available"].get<bool>(), "explicit VK profile is supported");
-    fs::remove(dx / "project.json");
-    check(!locate(second->identity())["available"].get<bool>(), "incomplete DX checkout cannot inherit an ancestor project");
-    fs::remove(root / guide);
-    result = locate();
-    check(!result["available"].get<bool>() && result.contains("reason"), "missing guide is nonfatal");
-    success(commands.call("prefab_get_tree", {{"turnId", "locate"}, {"documentId", first->identity()}}));
-    fs::remove_all(root);
 }
 void multiDocumentChecks() {
     using namespace prefab_ai;
@@ -556,7 +490,6 @@ int main() {
         validationChecks();
         policyChecks();
         boundScriptChecks();
-        uiQueryChecks();
         multiDocumentChecks();
         measurementSchemaChecks();
         documentTargetChecks();
@@ -564,10 +497,7 @@ int main() {
         auto d = std::make_shared<inspector::EditDocument>(); d->createEmpty();
         prefab_ai::EditorCommands commands; commands.bind(d, {1}, "project");
         const auto schema = prefab_ai::editorToolSchemas();
-        check(schema.is_array() && schema.size() == 21, "MCP tool schemas include capability discovery, commands and jobs");
-        check(std::any_of(schema.begin(), schema.end(), [](const auto& item) {
-            return item["name"] == "prefab_locate_ui_query" && item["inputSchema"]["properties"].contains("documentId");
-        }), "product UI query locator is discoverable");
+        check(schema.is_array() && schema.size() == 20, "MCP tool schemas include capability discovery, commands and jobs");
         for (const auto& tool : schema) check(tool["inputSchema"]["type"] == "object", "object input schema");
         const auto withoutSkills = prefab_ai::editorToolSchemas();
         for (const auto& tool : withoutSkills) check(tool["name"] != "prefab_read_skill_resource", "hidden tool is absent from tools/list");

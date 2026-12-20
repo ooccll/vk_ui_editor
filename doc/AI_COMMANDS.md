@@ -10,7 +10,7 @@ AI 与菜单、快捷键共用现有编辑、搜索、预览、资源和导出�
 4. 后台操作返回 `jobId`。调用 `prefab_wait_job({turnId,jobId,timeoutMs})`，默认在宿主等待 10 秒，最多 30 秒，0 为立即查询。`loading=true` 表示仍未完成；失败返回真实错误和结果。可取消任务使用 `prefab_cancel_job`；不能中断的工作明确报告，不伪装成已取消。
 5. 完成所有编辑、检查、要求的保存和后台任务后，使用 `prefab_finish_task({turnId})`。它不自动保存。原 MCP 工具及 `prefab_finish_editing` 保持兼容；新连续任务避免提前封口。
 
-内置 AI 从空白分页发送时，`prefab_get_context` 返回 `hasDocument=false`、`documentId=null`。此时可按当前工程调用 `prefab_search_resources` 和 `prefab_locate_ui_query`，调用时省略 `documentId`。即使只绑定了一个参考预制，空白页也不会将它推断为编辑目标。新建界面时直接执行 `document.new`，首次创建会复用发起请求的空白分页。等待 `prefab_wait_job` 成功后，用 `result.documentId` 读取新预制的上下文并继续编辑。
+内置 AI 从空白分页发送时，`prefab_get_context` 返回 `hasDocument=false`、`documentId=null`。此时可按当前工程调用 `prefab_search_resources`，调用时省略 `documentId`。即使只绑定了一个参考预制，空白页也不会将它推断为编辑目标。新建界面时直接执行 `document.new`，首次创建会复用发起请求的空白分页。等待 `prefab_wait_job` 成功后，用 `result.documentId` 读取新预制的上下文并继续编辑。
 
 跨预制复制示例（ID、token、revision 均取自本轮实际读取结果）：
 
